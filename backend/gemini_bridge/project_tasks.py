@@ -100,13 +100,24 @@ class TaskRuns:
                 stop_session(proc)
         finally:
             if os.name == "nt":
-                proc.windows_job.Close()
-            entry["runtime"].close()
+                job = getattr(proc, "windows_job", None)
+                if job is not None:
+                    proc.windows_job = None
+                    try:
+                        job.Close()
+                    except Exception:
+                        pass
+            try:
+                entry["runtime"].close()
+            except Exception:
+                pass
             with self.lock:
-                meta.update(state=entry["reason"] or ("succeeded" if proc.returncode == 0 else "failed"),
-                            finished_at=time.time(), exit_code=proc.returncode)
-                write_record(self.base / (meta["job_id"] + ".json"), meta)
-                self.active.pop(meta["job_id"], None)
+                try:
+                    meta.update(state=entry["reason"] or ("succeeded" if proc.returncode == 0 else "failed"),
+                                finished_at=time.time(), exit_code=proc.returncode)
+                    write_record(self.base / (meta["job_id"] + ".json"), meta)
+                finally:
+                    self.active.pop(meta["job_id"], None)
 
     def status(self, tag, limit, item=None):
         if not re.fullmatch(TAG_PATTERN, tag):

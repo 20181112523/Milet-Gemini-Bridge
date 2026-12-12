@@ -295,10 +295,14 @@ class ServiceController:
             self._no_plugins = bool(initial_config.get("noPlugins", False))
             self._plugins = list(initial_config.get("plugins") or [])
             self._enable_power = bool(initial_config.get("enablePower", False))
+            self._approval_wait = initial_config.get("approvalWait")
+            self._tunnel_provider = initial_config.get("tunnelProvider")
         else:
             self._no_plugins = False
             self._plugins = []
             self._enable_power = False
+            self._approval_wait = None
+            self._tunnel_provider = None
         self._prefs = base
         self._lifecycle = "stopped"
         self._origin = ""
@@ -323,6 +327,11 @@ class ServiceController:
                 rt = read_json(self.directory / "runtime.json", {})
                 origin = rt.get("origin") or ""
                 mcp_path = rt.get("mcpPath") or "/mcp"
+            tunnel_warning = ""
+            if self._tunnel_proc is not None and self._tunnel_proc.poll() is None:
+                raw_warning = getattr(self._tunnel_proc, "_gb_tunnel_warning", None)
+                if isinstance(raw_warning, str):
+                    tunnel_warning = raw_warning
             return {
                 "lifecycle": lifecycle,
                 "mode": self._active_mode,
@@ -331,6 +340,7 @@ class ServiceController:
                 "mcpPath": mcp_path,
                 "mcpEndpoint": f"{origin}{mcp_path}" if (origin and mcp_path) else "",
                 "error": self._error,
+                "tunnelWarning": tunnel_warning,
                 "prefs": dict(self._prefs),
             }
 
@@ -338,6 +348,10 @@ class ServiceController:
         with self._lock:
             if config is not None:
                 self._prefs = save_desktop_prefs(self.directory, {**self._prefs, **config})
+                if "approvalWait" in config:
+                    self._approval_wait = config.get("approvalWait")
+                if "tunnelProvider" in config:
+                    self._tunnel_provider = config.get("tunnelProvider")
             else:
                 self._prefs = save_desktop_prefs(self.directory, self._prefs)
             if self._worker is not None and self._worker.is_alive():
@@ -347,6 +361,8 @@ class ServiceController:
                     "error": t("desktop.service_already_running", directory=self.directory),
                 }
             prefs = dict(self._prefs)
+            approval_wait = self._approval_wait
+            tunnel_provider = self._tunnel_provider
             self._run_seq += 1
             seq = self._run_seq
             stop_event = threading.Event()
@@ -369,6 +385,8 @@ class ServiceController:
                 no_plugins=self._no_plugins,
                 plugin=list(self._plugins) if self._plugins else None,
                 enable_power=self._enable_power,
+                approval_wait=approval_wait,
+                tunnel_provider=tunnel_provider,
             )
 
             def on_ready(origin, service, mcp_path="/mcp", auth_mode="oauth"):
@@ -402,23 +420,41 @@ class ServiceController:
                         if prefs["port"] is None and not os.environ.get("GEMINI_BRIDGE_PORT"):
                             import socket
 
-                            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-                                opt = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
-                                probe.setsockopt(socket.SOL_SOCKET, opt, 1)
-                                try:
-                                    probe.bind(("127.0.0.1", resolved_port))
-                                except OSError as exc:
-                                    if getattr(exc, "winerror", None) in (10013, 10048) or getattr(exc, "errno", None) == 98:
-                                        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as eph:
-                                            eph.setsockopt(socket.SOL_SOCKET, opt, 1)
-                                            eph.bind(("127.0.0.1", 0))
-                                            resolved_port = eph.getsockname()[1]
-                                        args.port = resolved_port
-                                    else:
+                            opt = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
+                            preferred_port = None
+                            with self._lock:
+                                if (
+                                    self._tunnel_proc is not None
+                                    and self._tunnel_proc.poll() is None
+                                    and self._tunnel_key is not None
+                                    and self._tunnel_origin
+                                ):
+                                    preferred_port = self._tunnel_key[0]
+
+                            def _can_bind(candidate_port: int) -> bool:
+                                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                                    probe.setsockopt(socket.SOL_SOCKET, opt, 1)
+                                    try:
+                                        probe.bind(("127.0.0.1", candidate_port))
+                                        return True
+                                    except OSError as exc:
+                                        if getattr(exc, "winerror", None) in (10013, 10048) or getattr(exc, "errno", None) == 98:
+                                            return False
                                         raise
+
+                            if preferred_port is not None and _can_bind(preferred_port):
+                                resolved_port = preferred_port
+                                args.port = resolved_port
+                            elif not _can_bind(resolved_port):
+                                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as eph:
+                                    eph.setsockopt(socket.SOL_SOCKET, opt, 1)
+                                    eph.bind(("127.0.0.1", 0))
+                                    resolved_port = eph.getsockname()[1]
+                                args.port = resolved_port
                         token_val = prefs["tunnelToken"] or os.environ.get("GEMINI_BRIDGE_TUNNEL_TOKEN") or ""
                         origin_val = prefs["origin"] or os.environ.get("GEMINI_BRIDGE_ORIGIN") or ""
-                        tkey = (resolved_port, token_val, origin_val if token_val else "")
+                        provider_key = "" if token_val else (tunnel_provider or "")
+                        tkey = (resolved_port, token_val, origin_val if token_val else "", provider_key)
                         with self._lock:
                             reusable = (
                                 self._tunnel_proc is not None
@@ -441,7 +477,10 @@ class ServiceController:
                                 )
                             else:
                                 t_origin, t_proc = start_quick_tunnel_process(
-                                    resolved_port, stop_event=stop_event, directory=self.directory
+                                    resolved_port,
+                                    stop_event=stop_event,
+                                    directory=self.directory,
+                                    provider=tunnel_provider,
                                 )
                             created_tunnel_proc = t_proc
                             with self._lock:
@@ -463,6 +502,24 @@ class ServiceController:
                             stop_event=stop_event,
                             external_tunnel=external_tunnel,
                         )
+                        tunnel_proc = external_tunnel[1]
+                        if tunnel_proc is not None and not stop_event.is_set():
+                            rc = tunnel_proc.poll()
+                            if rc is not None:
+                                from .cli import stop_tunnel_process
+
+                                with self._lock:
+                                    if self._tunnel_proc is tunnel_proc:
+                                        self._tunnel_proc = None
+                                        self._tunnel_origin = ""
+                                        self._tunnel_key = None
+                                stop_tunnel_process(tunnel_proc)
+                                if created_tunnel_proc is tunnel_proc:
+                                    created_tunnel_proc = None
+                                raise RuntimeError(
+                                    f"The managed HTTPS tunnel exited unexpectedly (exit code {rc}). "
+                                    "Check your network connection and restart the service."
+                                )
                     else:
                         run_fn(
                             self.directory,
@@ -481,6 +538,16 @@ class ServiceController:
                                 self._tunnel_origin = ""
                                 self._tunnel_key = None
                         stop_tunnel_process(created_tunnel_proc)
+                    elif external_tunnel is not None and external_tunnel[1] is not None and external_tunnel[1].poll() is not None:
+                        from .cli import stop_tunnel_process
+
+                        dead_proc = external_tunnel[1]
+                        with self._lock:
+                            if self._tunnel_proc is dead_proc:
+                                self._tunnel_proc = None
+                                self._tunnel_origin = ""
+                                self._tunnel_key = None
+                        stop_tunnel_process(dead_proc)
                     if not isinstance(exc, KeyboardInterrupt):
                         log_startup_failure(self.directory, exc)
                     with self._lock:
@@ -552,16 +619,42 @@ class ServiceController:
             return stopped
         return self.start(config)
 
+    @staticmethod
+    def _restore_secret_file(secret_path: Path, had_secret: bool, previous_bytes: bytes | None) -> None:
+        try:
+            if had_secret and previous_bytes is not None:
+                try:
+                    parsed = json.loads(previous_bytes.decode("utf-8"))
+                    write_json(secret_path, parsed)
+                except (ValueError, UnicodeDecodeError):
+                    tmp = secret_path.with_suffix(".tmp")
+                    tmp.write_bytes(previous_bytes)
+                    os.replace(tmp, secret_path)
+            else:
+                secret_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def rotate_secret(self) -> dict:
-        ensure_secret_url_token(self.directory, rotate=True)
+        secret_path = self.directory / "secret_url.json"
+        had_secret = secret_path.is_file()
+        previous_bytes = secret_path.read_bytes() if had_secret else None
         with self._lock:
             should_restart = (
                 self._worker is not None
                 and self._worker.is_alive()
                 and self._active_auth == "secret-url"
             )
+        ensure_secret_url_token(self.directory, rotate=True)
         if should_restart:
-            return self.restart()
+            try:
+                res = self.restart()
+            except BaseException:
+                self._restore_secret_file(secret_path, had_secret, previous_bytes)
+                raise
+            if not res.get("ok"):
+                self._restore_secret_file(secret_path, had_secret, previous_bytes)
+            return res
         return {"ok": True, **self.status()}
 
 
@@ -619,6 +712,7 @@ class DesktopBridgeApi:
                 "alwaysOnTop": self._user_pinned,
                 "skillDir": str(self._skill_dir) if self._skill_dir else "",
                 "startupError": st["error"],
+                "tunnelWarning": st.get("tunnelWarning") or "",
                 "managedService": True,
             }
         origin = runtime.get("origin") or self._managed_state.get("origin") or ""
@@ -638,6 +732,7 @@ class DesktopBridgeApi:
             "alwaysOnTop": self._user_pinned,
             "skillDir": str(self._skill_dir) if self._skill_dir else "",
             "startupError": self._managed_state.get("error") or "",
+            "tunnelWarning": self._managed_state.get("tunnelWarning") or "",
             "managedService": bool(self._managed_state.get("managed", False)),
         }
 
@@ -660,7 +755,9 @@ class DesktopBridgeApi:
         directory = self.directory
         if self._controller is not None:
             res = self._controller.rotate_secret()
-            return {"ok": True, "message": t("desktop.secret_rotated", directory=directory), **res}
+            if res.get("ok"):
+                return {"ok": True, "message": t("desktop.secret_rotated", directory=directory), **res}
+            return {"ok": False, **res}
         ensure_secret_url_token(directory, rotate=True)
         return {"ok": True, "message": t("desktop.secret_rotated_after_restart", directory=directory)}
 
@@ -785,6 +882,49 @@ class DesktopBridgeApi:
             return {"ok": False, "error": t("desktop.open_skill_folder_error", directory=self.directory, detail=exc)}
 
 
+@functools.lru_cache(maxsize=1)
+def _win32_kernel32():
+    import ctypes
+    from ctypes import wintypes
+
+    dll = ctypes.WinDLL("kernel32", use_last_error=True)
+    dll.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+    dll.CreateMutexW.restype = wintypes.HANDLE
+    dll.CloseHandle.argtypes = (wintypes.HANDLE,)
+    dll.CloseHandle.restype = wintypes.BOOL
+    return dll
+
+
+@functools.lru_cache(maxsize=1)
+def _win32_user32():
+    import ctypes
+    from ctypes import wintypes
+
+    dll = ctypes.WinDLL("user32", use_last_error=True)
+    dll.SetWindowPos.argtypes = (
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    )
+    dll.SetWindowPos.restype = wintypes.BOOL
+    return dll
+
+
+@functools.lru_cache(maxsize=1)
+def _win32_shell32():
+    import ctypes
+    from ctypes import wintypes
+
+    dll = ctypes.WinDLL("shell32", use_last_error=True)
+    dll.SetCurrentProcessExplicitAppUserModelID.argtypes = (wintypes.LPCWSTR,)
+    dll.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
+    return dll
+
+
 class SingleInstanceGuard:
     """防止桌面伴侣重复启动多份互相抢锁（Windows 用命名互斥锁，POSIX 用 fcntl.flock），重复启动时自动唤起已有窗口。"""
 
@@ -819,11 +959,15 @@ class SingleInstanceGuard:
 
         tag = hashlib.sha256(str(self.directory.resolve()).lower().encode("utf-8")).hexdigest()[:16]
         mutex_name = f"Local\\GeminiBridgeDesktopApp_{tag}"
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = _win32_kernel32()
+        ctypes.set_last_error(0)
         handle = kernel32.CreateMutexW(None, False, mutex_name)
-        last_err = kernel32.GetLastError()
+        last_err = ctypes.get_last_error()
         ERROR_ALREADY_EXISTS = 183
-        if handle and last_err == ERROR_ALREADY_EXISTS:
+        if not handle:
+            self.acquired = False
+            return False
+        if last_err == ERROR_ALREADY_EXISTS:
             kernel32.CloseHandle(handle)
             self.acquired = False
             return False
@@ -852,10 +996,8 @@ class SingleInstanceGuard:
                 pass
             self._lock_fh = None
         if self._handle and sys.platform == "win32":
-            import ctypes
-
             try:
-                ctypes.windll.kernel32.CloseHandle(self._handle)
+                _win32_kernel32().CloseHandle(self._handle)
             except Exception:
                 pass
             self._handle = None
@@ -963,7 +1105,7 @@ def set_window_on_top(window, enabled: bool) -> bool:
                 SWP_NOSIZE = 0x0001
                 SWP_NOMOVE = 0x0002
                 SWP_NOACTIVATE = 0x0010
-                user32 = ctypes.windll.user32
+                user32 = _win32_user32()
 
                 def _apply() -> None:
                     if getattr(form, "IsDisposed", False):
@@ -971,8 +1113,8 @@ def set_window_on_top(window, enabled: bool) -> bool:
                     hwnd = int(form.Handle.ToInt64())
                     insert_after = HWND_TOPMOST if target else HWND_NOTOPMOST
                     user32.SetWindowPos(
-                        ctypes.c_void_p(hwnd),
-                        ctypes.c_void_p(insert_after),
+                        hwnd,
+                        insert_after,
                         0,
                         0,
                         0,
@@ -1012,9 +1154,7 @@ def _set_windows_app_user_model_id(app_id: str = "GeminiBridge.DesktopCompanion"
     if sys.platform != "win32":
         return
     try:
-        import ctypes
-
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+        _win32_shell32().SetCurrentProcessExplicitAppUserModelID(app_id)
     except Exception:
         pass
 

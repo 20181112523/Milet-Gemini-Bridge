@@ -1,6 +1,7 @@
 """Run owner-approved local development commands and track their process sessions."""
 import asyncio
 from collections import OrderedDict
+import contextlib
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
@@ -24,6 +25,8 @@ ACTIONS = {"run_command", "command_status", "stop_command"}
 MAX_ACTIVE = 6
 MAX_HISTORY = 48
 LOG_LIMIT = 64_000
+WINDOWS_TERMINATE_TIMEOUT = 3.0
+WINDOWS_DRAIN_TIMEOUT = 1.5
 
 
 async def signal_tree(pid, sig):
@@ -83,6 +86,7 @@ class CommandJobs:
     def __init__(self):
         self.jobs = OrderedDict()
         self.starting = 0
+        self._watch_tasks = set()
 
     def lookup(self, job_id, cid):
         job = self.jobs.get(job_id)
@@ -128,7 +132,9 @@ class CommandJobs:
                         raise
                     job = Job(uuid.uuid4().hex, cid, project, cwd, proc, windows_job=handle)
                     self.jobs[job.id] = job
-                    asyncio.create_task(self.watch(job))
+                    watch_task = asyncio.create_task(self.watch(job))
+                    self._watch_tasks.add(watch_task)
+                    watch_task.add_done_callback(self._watch_tasks.discard)
                     if bind_job:
                         try:
                             bind_job(lambda: self.stop(job, "interrupted"), lambda: job.result(1).state)
@@ -160,9 +166,15 @@ class CommandJobs:
                 await asyncio.sleep(.05)
             if job.windows_job is not None:
                 job.windows_job.terminate()
-                while job.windows_job.active_processes():
+                deadline = time.monotonic() + WINDOWS_TERMINATE_TIMEOUT
+                while job.windows_job.active_processes() and time.monotonic() < deadline:
                     await asyncio.sleep(.03)
-                await drains
+                try:
+                    await asyncio.wait_for(drains, WINDOWS_DRAIN_TIMEOUT)
+                except TimeoutError:
+                    drains.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await drains
                 return
             await signal_tree(job.proc.pid, signal.SIGTERM)
             try:
@@ -185,6 +197,10 @@ class CommandJobs:
             job.stop_reason = "failed"
             job.stderr.extend(str(exc).encode("utf-8", "replace"))
         finally:
+            if not drains.done():
+                drains.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await drains
             if job.windows_job is not None:
                 job.windows_job.close()
             job.finished = time.monotonic()

@@ -116,7 +116,28 @@ foreach ($id in $allChromeIds) { $arguments += @('--chrome-id', $id) }
 Run $bridge $arguments
 $cliDir = Join-Path $install 'bin'
 New-Item -ItemType Directory -Force $cliDir | Out-Null
-Copy-Item $bridge (Join-Path $cliDir 'gemini-bridge.exe') -Force
+$cliBridgeExe = Join-Path $cliDir 'gemini-bridge.exe'
+$cliBridgeCmd = Join-Path $cliDir 'gemini-bridge.cmd'
+$exposedCli = $cliBridgeExe
+Copy-Item -LiteralPath $bridge -Destination $cliBridgeExe -Force
+$exeSelfCheckOk = $false
+try {
+    & $cliBridgeExe --version *> $null
+    if ($LASTEXITCODE -eq 0) { $exeSelfCheckOk = $true }
+} catch {
+    $exeSelfCheckOk = $false
+}
+if ($exeSelfCheckOk) {
+    if (Test-Path -LiteralPath $cliBridgeCmd) {
+        Remove-Item -LiteralPath $cliBridgeCmd -Force -ErrorAction SilentlyContinue
+    }
+} else {
+    Remove-Item -LiteralPath $cliBridgeExe -Force -ErrorAction SilentlyContinue
+    $pyEsc = $python.Replace('%', '%%')
+    $cmdBody = "@echo off`r`n`"$pyEsc`" -m gemini_bridge.cli %*`r`n"
+    [System.IO.File]::WriteAllBytes($cliBridgeCmd, [System.Text.Encoding]::ASCII.GetBytes($cmdBody))
+    $exposedCli = $cliBridgeCmd
+}
 $userPath = [Environment]::GetEnvironmentVariable('Path','User')
 if ($cliDir -notin ($userPath -split ';')) {
     [Environment]::SetEnvironmentVariable('Path', (($userPath, $cliDir | Where-Object { $_ }) -join ';'), 'User')
@@ -137,7 +158,7 @@ if ($Desktop -and $Shortcut) {
     $sc.Save()
     Write-Output "Created desktop shortcut: $lnkPath"
 }
-Write-Output "Installed $bridge. Open a new terminal to use gemini-bridge."
+Write-Output "Installed $exposedCli. Open a new terminal to use gemini-bridge."
 if ($Desktop) {
     Write-Output 'Run "gemini-bridge app" to launch MCP service + HTTPS tunnel + desktop approval companion together.'
 }

@@ -2,6 +2,7 @@
 import argparse
 import contextlib
 import csv
+import functools
 import io
 import json
 import os
@@ -125,6 +126,15 @@ def _find_cloudflared():
         for candidate in candidates:
             if candidate.is_file():
                 return str(candidate)
+    else:
+        candidates = []
+        env_bin = (os.environ.get("GEMINI_BRIDGE_BIN_DIR") or "").strip()
+        if env_bin:
+            candidates.append(Path(env_bin).expanduser() / "cloudflared")
+        candidates.append(Path.home() / ".local" / "bin" / "cloudflared")
+        for candidate in candidates:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
     return None
 
 
@@ -218,7 +228,173 @@ def _attach_windows_kill_on_close_job(proc):
         return None
 
 
-def _is_managed_tunnel_pid(pid, expected_process="cloudflared"):
+@functools.lru_cache(maxsize=1)
+def _win32_kernel32():
+    import ctypes
+    from ctypes import wintypes
+
+    dll = ctypes.WinDLL("kernel32", use_last_error=True)
+    dll.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    dll.OpenProcess.restype = wintypes.HANDLE
+    dll.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+    )
+    dll.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    dll.GetProcessTimes.argtypes = (
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+    )
+    dll.GetProcessTimes.restype = wintypes.BOOL
+    dll.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    dll.TerminateProcess.restype = wintypes.BOOL
+    dll.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    dll.WaitForSingleObject.restype = wintypes.DWORD
+    dll.CloseHandle.argtypes = (wintypes.HANDLE,)
+    dll.CloseHandle.restype = wintypes.BOOL
+    return dll
+
+
+@functools.lru_cache(maxsize=1)
+def _win32_ntdll():
+    import ctypes
+    from ctypes import wintypes
+
+    dll = ctypes.WinDLL("ntdll", use_last_error=True)
+    dll.NtQueryInformationProcess.argtypes = (
+        wintypes.HANDLE,
+        wintypes.ULONG,
+        ctypes.c_void_p,
+        wintypes.ULONG,
+        ctypes.POINTER(wintypes.ULONG),
+    )
+    dll.NtQueryInformationProcess.restype = ctypes.c_long
+    return dll
+
+
+def _win32_process_cmdline_from_handle(handle):
+    import ctypes
+    from ctypes import wintypes
+
+    class _UnicodeString(ctypes.Structure):
+        _fields_ = [
+            ("Length", wintypes.USHORT),
+            ("MaximumLength", wintypes.USHORT),
+            ("Buffer", ctypes.c_void_p),
+        ]
+
+    PROCESS_COMMAND_LINE_INFORMATION = 60
+    ntdll = _win32_ntdll()
+    needed = wintypes.ULONG(0)
+    ntdll.NtQueryInformationProcess(handle, PROCESS_COMMAND_LINE_INFORMATION, None, 0, ctypes.byref(needed))
+    size = max(int(needed.value), 512)
+    for _ in range(2):
+        buf = ctypes.create_string_buffer(size)
+        needed = wintypes.ULONG(0)
+        status = ntdll.NtQueryInformationProcess(
+            handle, PROCESS_COMMAND_LINE_INFORMATION, buf, size, ctypes.byref(needed)
+        )
+        if status == 0:
+            us = _UnicodeString.from_buffer(buf)
+            if not us.Buffer or not us.Length:
+                return ""
+            return ctypes.wstring_at(us.Buffer, us.Length // 2)
+        if needed.value > size:
+            size = int(needed.value) + 64
+            continue
+        return None
+    return None
+
+
+def _win32_process_start_token_from_handle(handle):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = _win32_kernel32()
+    creation = wintypes.FILETIME()
+    exit_t = wintypes.FILETIME()
+    kernel_t = wintypes.FILETIME()
+    user_t = wintypes.FILETIME()
+    if not kernel32.GetProcessTimes(
+        handle, ctypes.byref(creation), ctypes.byref(exit_t), ctypes.byref(kernel_t), ctypes.byref(user_t)
+    ):
+        return None
+    ticks = (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+    return str(ticks) if ticks > 0 else None
+
+
+def _process_start_token(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    if os.name == "nt":
+        try:
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            kernel32 = _win32_kernel32()
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return None
+            try:
+                return _win32_process_start_token_from_handle(handle)
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return None
+    if sys.platform.startswith("linux"):
+        try:
+            stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+            rparen = stat_text.rfind(")")
+            if rparen == -1:
+                return None
+            fields = stat_text[rparen + 2:].split()
+            return fields[19] if len(fields) > 19 else None
+        except OSError:
+            return None
+    try:
+        out = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True, timeout=2)
+        if out.returncode != 0:
+            return None
+        token = " ".join(out.stdout.strip().split())
+        return token or None
+    except Exception:
+        return None
+
+
+def _process_cmdline(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    if os.name == "nt":
+        try:
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            kernel32 = _win32_kernel32()
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return None
+            try:
+                return _win32_process_cmdline_from_handle(handle)
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return None
+    if sys.platform.startswith("linux"):
+        try:
+            raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+            if not raw:
+                return ""
+            return " ".join(part.decode("utf-8", errors="replace") for part in raw.split(b"\x00") if part)
+        except OSError:
+            return None
+    try:
+        out = subprocess.run(["ps", "-p", str(pid), "-o", "args="], capture_output=True, text=True, timeout=2)
+        if out.returncode != 0:
+            return None
+        return out.stdout.strip()
+    except Exception:
+        return None
+
+
+def _is_managed_tunnel_pid(pid, expected_process="cloudflared", *, expected_started_at=None):
     """校验指定 PID 仍存活且确为预期的托管隧道进程（cloudflared 或 ssh），防止 PID 复用误杀无关进程。"""
     if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
         return False
@@ -231,7 +407,7 @@ def _is_managed_tunnel_pid(pid, expected_process="cloudflared"):
             from ctypes import wintypes
 
             PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-            kernel32 = ctypes.windll.kernel32
+            kernel32 = _win32_kernel32()
             handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
             if not handle:
                 return False
@@ -240,7 +416,17 @@ def _is_managed_tunnel_pid(pid, expected_process="cloudflared"):
                 buf = ctypes.create_unicode_buffer(buf_len.value)
                 if not kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(buf_len)):
                     return False
-                return Path(buf.value).name.casefold() == f"{expected}.exe"
+                if Path(buf.value).name.casefold() != f"{expected}.exe":
+                    return False
+                if expected_started_at is not None:
+                    actual_started = _win32_process_start_token_from_handle(handle)
+                    if not actual_started or actual_started != str(expected_started_at):
+                        return False
+                if expected == "ssh":
+                    cmdline = _win32_process_cmdline_from_handle(handle)
+                    if not cmdline or "localhost.run" not in cmdline.casefold():
+                        return False
+                return True
             finally:
                 kernel32.CloseHandle(handle)
         except Exception:
@@ -248,21 +434,33 @@ def _is_managed_tunnel_pid(pid, expected_process="cloudflared"):
     if sys.platform.startswith("linux"):
         try:
             comm = Path(f"/proc/{pid}/comm").read_text(encoding="utf-8", errors="replace").strip()
-            return comm.casefold() == expected
+            if comm.casefold() != expected:
+                return False
         except OSError:
             return False
-    try:
-        out = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "comm="],
-            capture_output=True,
-            text=True,
-            timeout=2,
-        )
-        if out.returncode != 0:
+    else:
+        try:
+            out = subprocess.run(
+                ["ps", "-p", str(pid), "-o", "comm="],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            if out.returncode != 0:
+                return False
+            if Path(out.stdout.strip()).name.casefold() != expected:
+                return False
+        except Exception:
             return False
-        return Path(out.stdout.strip()).name.casefold() == expected
-    except Exception:
-        return False
+    if expected_started_at is not None:
+        actual_started = _process_start_token(pid)
+        if not actual_started or actual_started != str(expected_started_at):
+            return False
+    if expected == "ssh":
+        cmdline = _process_cmdline(pid)
+        if not cmdline or "localhost.run" not in cmdline.casefold():
+            return False
+    return True
 
 
 def _is_cloudflared_pid(pid):
@@ -270,17 +468,15 @@ def _is_cloudflared_pid(pid):
     return _is_managed_tunnel_pid(pid, "cloudflared")
 
 
-def _terminate_pid(pid, expected_process="cloudflared"):
+def _terminate_pid(pid, expected_process="cloudflared", *, expected_started_at=None):
     """安全终止已确认的旧版托管隧道进程。"""
-    if not _is_managed_tunnel_pid(pid, expected_process):
+    if not _is_managed_tunnel_pid(pid, expected_process, expected_started_at=expected_started_at):
         return False
     if os.name == "nt":
         try:
-            import ctypes
-
             PROCESS_TERMINATE = 0x0001
             SYNCHRONIZE = 0x00100000
-            kernel32 = ctypes.windll.kernel32
+            kernel32 = _win32_kernel32()
             handle = kernel32.OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, False, pid)
             if not handle:
                 return False
@@ -301,7 +497,7 @@ def _terminate_pid(pid, expected_process="cloudflared"):
         return False
     deadline = time.monotonic() + 1.5
     while time.monotonic() < deadline:
-        if not _is_managed_tunnel_pid(pid, expected_process):
+        if not _is_managed_tunnel_pid(pid, expected_process, expected_started_at=expected_started_at):
             return True
         time.sleep(0.05)
     try:
@@ -327,11 +523,14 @@ def _cleanup_stale_managed_tunnel(directory):
         meta = read_json(meta_path, {})
         pid = meta.get("pid") if isinstance(meta, dict) else None
         process_name = meta.get("process", "cloudflared") if isinstance(meta, dict) else "cloudflared"
+        start_token = meta.get("processStartToken") if isinstance(meta, dict) else None
         if isinstance(pid, int) and pid > 0:
-            if process_name == "cloudflared":
+            if process_name == "cloudflared" and start_token is None:
                 cleaned = _terminate_pid(pid)
-            else:
+            elif start_token is None:
                 cleaned = _terminate_pid(pid, process_name)
+            else:
+                cleaned = _terminate_pid(pid, process_name, expected_started_at=start_token)
     except Exception:
         cleaned = False
     finally:
@@ -349,10 +548,11 @@ def _record_managed_tunnel(directory, proc, kind, *, process_name="cloudflared")
         return
     try:
         if meta_path.parent.is_dir():
-            write_json(
-                meta_path,
-                {"pid": pid, "kind": kind, "process": process_name, "createdAt": int(time.time())},
-            )
+            payload = {"pid": pid, "kind": kind, "process": process_name, "createdAt": int(time.time())}
+            start_token = _process_start_token(pid)
+            if start_token:
+                payload["processStartToken"] = start_token
+            write_json(meta_path, payload)
             proc._gb_tunnel_meta_path = meta_path
     except OSError:
         pass
@@ -573,7 +773,7 @@ def start_quick_tunnel_process(port, *, stop_event=None, directory=None, provide
         return _start_cloudflare_quick_tunnel_process(port, stop_event=stop_event, directory=directory)
     try:
         return _start_cloudflare_quick_tunnel_process(port, stop_event=stop_event, directory=directory)
-    except ValueError as cf_exc:
+    except (ValueError, OSError) as cf_exc:
         if stop_event is not None and stop_event.is_set():
             raise
         if _find_ssh() is None:
@@ -582,8 +782,8 @@ def start_quick_tunnel_process(port, *, stop_event=None, directory=None, provide
         print(f"gemini-bridge: {notice}", file=sys.stderr, flush=True)
         try:
             return start_ssh_tunnel_process(port, stop_event=stop_event, directory=directory)
-        except ValueError:
-            raise cf_exc
+        except (ValueError, OSError) as ssh_exc:
+            raise ValueError(f"{cf_exc} | localhost.run fallback failed: {ssh_exc}") from ssh_exc
 
 
 def start_named_tunnel_process(token, origin, port, *, directory=None):
@@ -623,18 +823,23 @@ def start_named_tunnel_process(token, origin, port, *, directory=None):
         proc._gb_tunnel_warning = warning
     try:
         tail = bytearray()
+        tail_lock = threading.Lock()
 
         def drain():
             while chunk := proc.stdout.read1(4096):
-                tail.extend(chunk)
-                if len(tail) > 8192:
-                    del tail[:-8192]
+                with tail_lock:
+                    tail.extend(chunk)
+                    if len(tail) > 8192:
+                        del tail[:-8192]
 
-        threading.Thread(target=drain, daemon=True).start()
+        drain_thread = threading.Thread(target=drain, daemon=True)
+        drain_thread.start()
         deadline = threading.Event()
         for _ in range(15):
             if proc.poll() is not None:
-                detail = tail[-500:].decode(errors="replace").strip()
+                drain_thread.join(timeout=1.5)
+                with tail_lock:
+                    detail = tail[-500:].decode(errors="replace").strip()
                 if not detail:
                     detail = t("desktop.named_tunnel_exit_code", directory=directory, code=proc.returncode)
                 raise ValueError(t("desktop.named_tunnel_failed", directory=directory, detail=detail))
@@ -740,19 +945,21 @@ def run(directory, args, *, mode=None, on_ready=None, stop_event=None, external_
             })
             if on_ready is not None:
                 on_ready(origin, service, mcp_path, auth_mode)
+            run_finished = threading.Event()
             if cloudflared:
                 def watch():
-                    cloudflared.wait()
-                    service.should_exit = True
+                    while not run_finished.is_set():
+                        if cloudflared.poll() is not None:
+                            service.should_exit = True
+                            return
+                        run_finished.wait(0.2)
 
                 threading.Thread(target=watch, daemon=True).start()
             if stop_event is not None:
-                stopped_run = threading.Event()
-
                 def watch_stop():
                     stop_event.wait()
                     service.should_exit = True
-                    if not stopped_run.wait(timeout=2.0):
+                    if not run_finished.wait(timeout=2.0):
                         service.force_exit = True
 
                 threading.Thread(target=watch_stop, daemon=True).start()
@@ -760,8 +967,7 @@ def run(directory, args, *, mode=None, on_ready=None, stop_event=None, external_
                 print(f"MCP endpoint: {origin}{mcp_path}", flush=True)
                 service.run(sockets=[listener])
             finally:
-                if stop_event is not None:
-                    stopped_run.set()
+                run_finished.set()
                 runtime.unlink(missing_ok=True)
 
 
@@ -784,6 +990,8 @@ def run_app(directory, args):
         "noPlugins": bool(args.no_plugins),
         "plugins": list(args.plugin or []),
         "enablePower": bool(args.enable_power),
+        "approvalWait": args.approval_wait,
+        "tunnelProvider": args.tunnel_provider,
     }
     controller = ServiceController(directory, initial_config)
     if not args.no_autostart:
@@ -868,7 +1076,6 @@ def main(argv=None):
         )
         if name in ("tunnel", "app"):
             serve.add_argument("--tunnel-token", help="Cloudflare Named Tunnel token for a fixed HTTPS domain")
-        if name == "tunnel":
             serve.add_argument(
                 "--tunnel-provider",
                 choices=("auto", "cloudflare", "localhost.run"),

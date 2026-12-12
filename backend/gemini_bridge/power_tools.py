@@ -148,8 +148,18 @@ class PowerQueue:
                 self.current["state"] = "cancelled"
 
 
-def add_power_tools(mcp, queue=None, grant=lambda: (None, None)):
+def add_power_tools(mcp, queue=None, grant=lambda: (None, None), *, ctx=None):
     queue = queue or PowerQueue(Logind())
+    shutdown_hooks = getattr(ctx, "shutdown", None) if ctx is not None else None
+    if shutdown_hooks is None:
+        plugins = getattr(getattr(mcp, "permissions", None), "plugins", None)
+        shutdown_hooks = getattr(plugins, "shutdown", None)
+    if isinstance(shutdown_hooks, list):
+        async def _shutdown():
+            await asyncio.to_thread(queue.close)
+            atexit.unregister(queue.close)
+
+        shutdown_hooks.append(_shutdown)
     atexit.register(queue.close)
     power = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False)
 

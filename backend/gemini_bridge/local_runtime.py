@@ -1,4 +1,5 @@
 """Per-invocation local game/test environment; these are trusted project programs, not a sandbox."""
+import contextlib
 import os
 import secrets
 import select
@@ -62,8 +63,28 @@ def signal_session(proc, sig):
 def stop_session(proc):
     """Gate children (notably GNU timeout) may create their own process groups in the session."""
     if os.name == "nt":
-        proc.windows_job.Close()
-        proc.wait(timeout=5)
+        job = getattr(proc, "windows_job", None)
+        if job is not None:
+            proc.windows_job = None
+            try:
+                job.Close()
+            except Exception:
+                pass
+        elif proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=2)
         return
     if proc.poll() is not None:
         return
@@ -126,15 +147,27 @@ class LocalRun:
         with self._lock:
             if self._closed:
                 return
-            if self.display is not None:
-                if not self.display.stdout.closed:
-                    self.display.stdout.close()
-                if self.display.poll() is None:
-                    self.display.terminate()
+            try:
+                if self.display is not None:
                     try:
-                        self.display.wait(timeout=2)
-                    except subprocess.TimeoutExpired:
-                        self.display.kill()
-                        self.display.wait(timeout=2)
-            shutil.rmtree(self.dir)
-            self._closed = True
+                        if self.display.stdout is not None and not self.display.stdout.closed:
+                            self.display.stdout.close()
+                    except OSError:
+                        pass
+                    if self.display.poll() is None:
+                        try:
+                            self.display.terminate()
+                            try:
+                                self.display.wait(timeout=2)
+                            except subprocess.TimeoutExpired:
+                                self.display.kill()
+                                with contextlib.suppress(subprocess.TimeoutExpired):
+                                    self.display.wait(timeout=2)
+                        except OSError:
+                            pass
+                try:
+                    shutil.rmtree(self.dir, ignore_errors=True)
+                except OSError:
+                    pass
+            finally:
+                self._closed = True

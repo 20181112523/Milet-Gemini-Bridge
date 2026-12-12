@@ -57,10 +57,14 @@ def resolve_target(value, project_id, projects, *, account_access=False, directo
             raise RevealError("invalid_path", t("reveal.regular_only", directory=directory))
         return {"path": str(resolved), "kind": kind}
 
-    home = Path.home()
-    private = (home / ".config", home / ".ssh", home / ".gnupg", home / ".aws",
-               home / ".kube", home / ".mozilla", home / ".codex/auth.json",
-               home / ".local/state/gemini-bridge", home / "snap/firefox/common/.mozilla")
+    home = Path.home().resolve()
+    private = tuple(
+        p.resolve() for p in (
+            home / ".config", home / ".ssh", home / ".gnupg", home / ".aws",
+            home / ".kube", home / ".mozilla", home / ".codex/auth.json",
+            home / ".local/state/gemini-bridge", home / "snap/firefox/common/.mozilla",
+        )
+    )
     path = Path(value)
     if path.is_absolute():
         return _resolve_in_root(path, None)
@@ -93,6 +97,8 @@ def resolve_target(value, project_id, projects, *, account_access=False, directo
 def desktop_available():
     if sys.platform == "win32":
         return (Path(os.environ.get("SystemRoot", "")) / "explorer.exe").is_file()
+    if sys.platform == "darwin":
+        return bool(shutil.which("open"))
     return (sys.platform.startswith("linux") and bool(os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
             and bool(shutil.which("gdbus") or shutil.which("xdg-open")))
 
@@ -100,6 +106,8 @@ def desktop_available():
 def picker_available():
     if sys.platform == "win32":
         return desktop_available()
+    if sys.platform == "darwin":
+        return bool(shutil.which("osascript"))
     return (sys.platform.startswith("linux") and bool(os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
             and bool(shutil.which("kdialog") or shutil.which("zenity")))
 
@@ -266,6 +274,54 @@ def _pick_directory_linux(initial_path=None, *, title=None, directory=None):
     raise RevealError("unavailable", t("workspace.picker_failed", directory=directory))
 
 
+def _pick_directory_macos(initial_path=None, *, title=None, directory=None):
+    osascript = shutil.which("osascript")
+    if not osascript:
+        raise RevealError("unavailable", t("workspace.picker_unavailable", directory=directory))
+
+    start_dir = ""
+    if initial_path:
+        candidate = Path(initial_path)
+        if candidate.is_dir():
+            start_dir = str(candidate)
+        elif candidate.parent.is_dir():
+            start_dir = str(candidate.parent)
+
+    script = (
+        "on run argv\n"
+        "  set promptText to item 1 of argv\n"
+        "  set defaultDir to item 2 of argv\n"
+        "  if defaultDir is not \"\" then\n"
+        "    set chosen to choose folder with prompt promptText default location (POSIX file defaultDir)\n"
+        "  else\n"
+        "    set chosen to choose folder with prompt promptText\n"
+        "  end if\n"
+        "  return POSIX path of chosen\n"
+        "end run"
+    )
+    argv = [osascript, "-e", script, "--", str(title or ""), start_dir]
+    try:
+        result = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            timeout=300,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RevealError("unavailable", t("workspace.picker_failed", directory=directory)) from exc
+
+    if result.returncode == 0:
+        selected = result.stdout.strip()
+        return str(Path(selected)) if selected else None
+    stderr_text = (result.stderr or "").strip()
+    if result.returncode == 1 and ("-128" in stderr_text or "user canceled" in stderr_text.lower()):
+        return None
+    raise RevealError("unavailable", t("workspace.picker_failed", directory=directory))
+
+
 def pick_directory(initial_path=None, *, directory=None):
     if not picker_available():
         raise RevealError("unavailable", t("workspace.picker_unavailable", directory=directory))
@@ -276,6 +332,8 @@ def pick_directory(initial_path=None, *, directory=None):
     title = t("workspace.picker_title", directory=directory)
     if sys.platform == "win32":
         selected = _pick_directory_windows(initial_path, title=title, directory=directory)
+    elif sys.platform == "darwin":
+        selected = _pick_directory_macos(initial_path, title=title, directory=directory)
     else:
         selected = _pick_directory_linux(initial_path, title=title, directory=directory)
     return {"path": selected, "cancelled": selected is None}
@@ -319,6 +377,17 @@ def show_target(data, *, directory=None):
     quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if sys.platform == "win32":
         reveal_windows(path, kind, directory=directory)
+    elif sys.platform == "darwin":
+        opener = shutil.which("open")
+        if not opener:
+            raise RevealError("unavailable", t("reveal.no_manager", directory=directory))
+        cmd = [opener, "-R", str(path)] if kind == "file" else [opener, str(path)]
+        try:
+            reply = subprocess.run(cmd, timeout=5, **quiet)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RevealError("unavailable", t("reveal.manager_no_response", directory=directory)) from exc
+        if reply.returncode != 0:
+            raise RevealError("unavailable", t("reveal.manager_no_response", directory=directory))
     else:
         delivered = False
         if bus := shutil.which("gdbus"):

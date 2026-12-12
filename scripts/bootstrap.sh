@@ -116,9 +116,12 @@ resolve_latest_tag() {
     local effective=""
     if command -v curl >/dev/null 2>&1; then
         effective="$(curl -fsSLI -o /dev/null -w '%{url_effective}' -A "GeminiBridge-Bootstrap/1.0" "$url" 2>/dev/null || true)"
+    elif command -v wget >/dev/null 2>&1; then
+        effective="$(wget --spider --max-redirect=5 --user-agent="GeminiBridge-Bootstrap/1.0" "$url" 2>&1 | sed -n 's/^[[:space:]]*Location:[[:space:]]*\([^[:space:]]*\).*$/\1/p' | tr -d '\r' | tail -n 1 || true)"
     fi
     if [[ "$effective" == */releases/tag/* ]]; then
-        printf '%s\n' "${effective##*/releases/tag/}"
+        local tag="${effective##*/releases/tag/}"
+        printf '%s\n' "${tag%%[?#]*}"
         return 0
     fi
     warn "Could not resolve latest release tag; falling back to branch 'main'."

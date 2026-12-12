@@ -2,6 +2,7 @@
 
 import asyncio
 import ctypes
+import functools
 import io
 import json
 import re
@@ -28,18 +29,50 @@ MAX_WINDOW_PIXELS = 36_000_000
 _VALID_TITLE_RE = re.compile(r"^[^\x00-\x1f\x7f]+$")
 
 
+@functools.lru_cache(maxsize=1)
+def _win32_kernel32():
+    dll = ctypes.WinDLL("kernel32", use_last_error=True)
+    dll.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    dll.OpenProcess.restype = wintypes.HANDLE
+    dll.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+    )
+    dll.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    dll.CloseHandle.argtypes = (wintypes.HANDLE,)
+    dll.CloseHandle.restype = wintypes.BOOL
+    return dll
+
+
+@functools.lru_cache(maxsize=1)
+def _win32_user32():
+    dll = ctypes.WinDLL("user32", use_last_error=True)
+    dll.GetShellWindow.argtypes = ()
+    dll.GetShellWindow.restype = wintypes.HWND
+    dll.SetThreadDpiAwarenessContext.argtypes = (ctypes.c_void_p,)
+    dll.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    dll.PrintWindow.argtypes = (wintypes.HWND, wintypes.HDC, wintypes.UINT)
+    dll.PrintWindow.restype = wintypes.BOOL
+    return dll
+
+
+@functools.lru_cache(maxsize=1)
+def _win32_dwmapi():
+    dll = ctypes.WinDLL("dwmapi", use_last_error=True)
+    dll.DwmGetWindowAttribute.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
+    dll.DwmGetWindowAttribute.restype = ctypes.c_long
+    return dll
+
+
 def _is_visible_top_level_window(hwnd):
     import win32gui
 
-    get_shell_window = ctypes.windll.user32.GetShellWindow
-    get_shell_window.restype = wintypes.HWND
-    if (hwnd in (win32gui.GetDesktopWindow(), get_shell_window())
+    user32 = _win32_user32()
+    if (hwnd in (win32gui.GetDesktopWindow(), user32.GetShellWindow())
             or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd)):
         return False
     cloaked = wintypes.DWORD()
-    get_attribute = ctypes.windll.dwmapi.DwmGetWindowAttribute
-    get_attribute.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
-    if get_attribute(hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) == 0 and cloaked.value:
+    dwmapi = _win32_dwmapi()
+    if dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) == 0 and cloaked.value:
         return False
     return True
 
@@ -47,27 +80,18 @@ def _is_visible_top_level_window(hwnd):
 def _process_basename(pid):
     if not pid:
         return None
-    kernel32 = ctypes.windll.kernel32
-    open_process = kernel32.OpenProcess
-    open_process.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    open_process.restype = wintypes.HANDLE
-    query_name = kernel32.QueryFullProcessImageNameW
-    query_name.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
-    query_name.restype = wintypes.BOOL
-    close_handle = kernel32.CloseHandle
-    close_handle.argtypes = (wintypes.HANDLE,)
-    close_handle.restype = wintypes.BOOL
-    handle = open_process(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    kernel32 = _win32_kernel32()
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
         return None
     try:
         size = wintypes.DWORD(1024)
         buf = ctypes.create_unicode_buffer(size.value)
-        if not query_name(handle, 0, buf, ctypes.byref(size)):
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
             return None
         return Path(buf.value).name or None
     finally:
-        close_handle(handle)
+        kernel32.CloseHandle(handle)
 
 
 def _window_identity(hwnd, title):
@@ -155,11 +179,8 @@ def _capture(title, identity, *, lang=None):
     import win32ui
     from PIL import Image
 
-    user32 = ctypes.windll.user32
-    set_dpi = user32.SetThreadDpiAwarenessContext
-    set_dpi.argtypes = (ctypes.c_void_p,)
-    set_dpi.restype = ctypes.c_void_p
-    set_dpi(-4)
+    user32 = _win32_user32()
+    user32.SetThreadDpiAwarenessContext(-4)
 
     hwnd = identity[0]
     if find_window(title, lang=lang) != identity:
@@ -182,11 +203,8 @@ def _capture(title, identity, *, lang=None):
         bitmap.CreateCompatibleBitmap(source_dc, width, height)
         previous = memory_dc.SelectObject(bitmap)
         memory_dc.PatBlt((0, 0), (width, height), win32con.BLACKNESS)
-        print_window = user32.PrintWindow
-        print_window.argtypes = (wintypes.HWND, wintypes.HDC, wintypes.UINT)
-        print_window.restype = wintypes.BOOL
         print("print_window", file=sys.stderr, flush=True)
-        if not print_window(hwnd, memory_dc.GetSafeHdc(), 2):
+        if not user32.PrintWindow(hwnd, memory_dc.GetSafeHdc(), 2):
             raise OSError(t("screenshot.cannot_render", lang=lang))
         print("encode_png", file=sys.stderr, flush=True)
         if find_window(title, lang=lang) != identity:

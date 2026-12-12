@@ -1,6 +1,7 @@
 import asyncio
 import atexit
 import codecs
+import inspect
 import json
 import os
 import re
@@ -20,7 +21,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from gemini_bridge.files import build_path_guard, prepare_write_target, write_bytes_atomic
-from gemini_bridge.local_runtime import LocalRun
+from gemini_bridge.local_runtime import LocalRun, stop_session
 from .game_input import GameStep, play
 from .clip_tools import add_clip
 from .gopeak_runtime import RuntimeInspector, add_runtime_tool, inspection_args
@@ -79,22 +80,12 @@ def _tail_text(chunks: list[str], limit: int) -> str:
 
 
 def _terminate_process(proc: subprocess.Popen) -> None:
+    if os.name == "nt":
+        stop_session(proc)
+        return
     if proc.poll() is not None:
         return
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    deadline = time.monotonic() + 2.0
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            return
-        time.sleep(0.05)
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        return
-    proc.wait(timeout=2.0)
+    stop_session(proc)
 
 
 @dataclass
@@ -187,14 +178,29 @@ class GodotRunner:
                     self._sessions.pop(sid, None)
 
             runtime = LocalRun(self.base, private_display)
+            job = None
             try:
                 inspector = RuntimeInspector(runtime) if inspect_runtime else None
                 if locale:
                     runtime.env.update(LANG=locale + ".UTF-8", LC_ALL=locale + ".UTF-8")
-                proc = subprocess.Popen(command, cwd=str(project_dir), stdin=subprocess.DEVNULL,
+                spawn_cmd = command
+                if os.name == "nt":
+                    from gemini_bridge.windows_jobs import contained
+
+                    job, spawn_cmd = contained(command)
+                    options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+                else:
+                    options = {"start_new_session": True}
+                proc = subprocess.Popen(spawn_cmd, cwd=str(project_dir), stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        start_new_session=True, env=runtime.env)
+                                        env=runtime.env, **options)
+                proc.windows_job = job
             except BaseException:
+                if job is not None:
+                    try:
+                        job.Close()
+                    except Exception:
+                        pass
                 runtime.close()
                 raise
             sid = secrets.token_urlsafe(8)
@@ -210,6 +216,14 @@ class GodotRunner:
                         session.expired = True
                         _terminate_process(proc)
                 finally:
+                    if os.name == "nt":
+                        win_job = getattr(proc, "windows_job", None)
+                        if win_job is not None:
+                            proc.windows_job = None
+                            try:
+                                win_job.Close()
+                            except Exception:
+                                pass
                     try:
                         runtime.close()
                     finally:
@@ -364,6 +378,28 @@ def _build_download_fields(
     }
 
 
+def _find_shutdown_hooks(mcp, ctx=None):
+    if ctx is not None:
+        hooks = getattr(ctx, "shutdown", None)
+        if isinstance(hooks, list):
+            return hooks
+    plugins = getattr(getattr(mcp, "permissions", None), "plugins", None)
+    hooks = getattr(plugins, "shutdown", None)
+    if isinstance(hooks, list):
+        return hooks
+    frame = inspect.currentframe()
+    try:
+        caller = frame.f_back.f_back if frame and frame.f_back else None
+        candidate = caller.f_locals.get("ctx") if caller else None
+        if candidate is not None and getattr(candidate, "mcp", None) is mcp:
+            hooks = getattr(candidate, "shutdown", None)
+            if isinstance(hooks, list):
+                return hooks
+    finally:
+        del frame
+    return None
+
+
 def add_godot_tools(
     mcp,
     root: Path,
@@ -371,6 +407,8 @@ def add_godot_tools(
     output: Path,
     download_issuer: str | None = None,
     create_download_ticket=None,
+    *,
+    ctx=None,
 ) -> GodotRunner:
     """Register dedicated Godot runner and X11 window screenshot tools."""
     get_path, _ = build_path_guard(root, bridge_dir)
@@ -380,6 +418,13 @@ def add_godot_tools(
         return _save_screenshot(output, data, path, overwrite, fmt)
 
     runner = GodotRunner(bridge_dir / ".runs")
+    shutdown_hooks = _find_shutdown_hooks(mcp, ctx=ctx)
+    if shutdown_hooks is not None:
+        async def _shutdown():
+            await asyncio.to_thread(runner.cleanup_all)
+            atexit.unregister(runner.cleanup_all)
+
+        shutdown_hooks.append(_shutdown)
     atexit.register(runner.cleanup_all)
 
     @mcp.tool(annotations=mutating)
