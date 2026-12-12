@@ -10,7 +10,7 @@ const transport = {
   browserKind: "chromium",
   extensionId: "",
   iconUrl: "icons/icon.svg",
-  getDashboard: () => mock.getDashboard(),
+  getDashboard: (options = null) => mock.getDashboard(options),
   saveProjectPolicy: (projectId, policy, revision) =>
     mock.saveProjectPolicy(projectId, policy, revision),
   listApprovals: () => mock.listApprovals(),
@@ -18,11 +18,43 @@ const transport = {
   listActivity: (cursor = null) => mock.listActivity(cursor),
   pickWorkspaceDirectory: (initialPath = "") => mock.pickWorkspaceDirectory(initialPath),
   addWorkspace: (path, name = "", makeDefault = false) => mock.addWorkspace(path, name, makeDefault),
+  removeWorkspace: (projectId) => mock.removeWorkspace(projectId),
+  stopCall: () => Promise.resolve({ ok: true }),
   revealPath: (path, projectId = null) => mock.revealPath(path, projectId),
-  enqueueNote: (text, mode = "note", cid = "*") => mock.enqueueNote(text, mode, cid),
+  resolveFileCard: (fileRef) =>
+    Promise.resolve({
+      path: `/workspace/acme-web/${String(fileRef ?? "").replace(/^\/+/, "")}`,
+      kind: "file",
+    }),
+  revealFileCard: (fileRef) => mock.revealPath(String(fileRef ?? ""), "acme-web"),
+  enqueueNote: (text, mode = "note", cid = "*", options = {}) => mock.enqueueNote(text, mode, cid, options),
   cancelNote: (id) => mock.cancelNote(id),
+  chatTicket: (cid, path, draftToken, lookupOnly = false) =>
+    Promise.resolve({
+      sessionToken: draftToken || "preview-token-0001",
+      cid,
+      path,
+      lookupOnly: Boolean(lookupOnly),
+    }),
   setSessionMode: (cid, path, mode) => mock.setSessionMode(cid, path, mode),
   setSessionProject: (cid, path, project) => mock.setSessionProject(cid, path, project),
+  setLanguage: (lang) =>
+    Promise.resolve({
+      uiLanguage: {
+        pref: String(lang ?? "auto"),
+        effective: lang === "en" ? "en" : lang === "zh-CN" ? "zh-CN" : "en",
+        supported: ["en", "zh-CN"],
+      },
+    }),
+  checkUpdate: () =>
+    Promise.resolve({
+      ok: true,
+      currentVersion: "0.2.0",
+      latestVersion: "0.2.0",
+      hasUpdate: false,
+      repoUrl: "https://github.com/Sword-New-New/Gemini-Bridge",
+      releaseUrl: "https://github.com/Sword-New-New/Gemini-Bridge/releases/latest",
+    }),
 };
 
 const overlay = mountGeminiBridgeOverlay({

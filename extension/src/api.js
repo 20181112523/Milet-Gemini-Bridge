@@ -118,7 +118,13 @@ async function request(op, fields = {}) {
 }
 
 let supportsDashboardChatPath = true;
-export async function getDashboard(chatPath) {
+export async function getDashboard(options = null) {
+  const chatPath =
+    typeof options === "string"
+      ? options
+      : typeof options?.chatPath === "string"
+        ? options.chatPath
+        : "";
   if (chatPath && supportsDashboardChatPath) {
     try {
       return await request("dashboard.get", { chatPath });

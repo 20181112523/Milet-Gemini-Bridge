@@ -118,6 +118,18 @@ export async function loadCachedLangPref() {
   return currentPref;
 }
 
+function shouldSyncDocumentLang() {
+  try {
+    const host = String(globalThis.location?.hostname ?? "").toLowerCase();
+    if (host === "gemini.google.com" || host.endsWith(".gemini.google.com")) {
+      return false;
+    }
+    return Boolean(globalThis.document?.documentElement);
+  } catch {
+    return false;
+  }
+}
+
 export function setLangPref(pref, { persistLocal = true, silent = false } = {}) {
   const norm = normalizeLangPref(pref);
   const nextEffective = resolveLang(norm);
@@ -128,7 +140,7 @@ export function setLangPref(pref, { persistLocal = true, silent = false } = {}) 
     writeCachedPref(norm);
   }
   try {
-    if (globalThis.document?.documentElement) {
+    if (shouldSyncDocumentLang()) {
       globalThis.document.documentElement.lang = currentEffective;
     }
   } catch {}
@@ -154,7 +166,7 @@ export function syncLangFromDashboard(uiLanguage) {
   currentEffective = effective;
   writeCachedPref(pref);
   try {
-    if (globalThis.document?.documentElement) {
+    if (shouldSyncDocumentLang()) {
       globalThis.document.documentElement.lang = currentEffective;
     }
   } catch {}

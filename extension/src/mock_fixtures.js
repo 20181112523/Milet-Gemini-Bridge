@@ -526,7 +526,7 @@ export class MockWorkbenchBackend {
     return clone(existing);
   }
 
-  async enqueueNote(text, mode = "note", cid = "*") {
+  async enqueueNote(text, mode = "note", cid = "*", options = {}) {
     await new Promise((r) => setTimeout(r, 90));
     this._checkTransport();
     const dash = this.state.dashboard;
@@ -542,11 +542,21 @@ export class MockWorkbenchBackend {
       throw makeErr("invalid_request", "Unknown owner note mode.");
     }
     if (!Array.isArray(dash.ownerNotes)) dash.ownerNotes = [];
+    const sessionPath = typeof options?.sessionPath === "string" ? options.sessionPath.trim() : "";
+    const scope =
+      options?.scope === "global" || options?.scope === "session"
+        ? options.scope
+        : sessionPath
+          ? "session"
+          : "global";
     const note = {
       id: `note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       cid: cleanCid,
       text: cleanText,
       mode,
+      scope,
+      ...(sessionPath ? { sessionPath } : {}),
+      ...(options?.from ? { from: String(options.from) } : {}),
       status: "queued",
       createdAt: new Date().toISOString(),
       deliveredAt: null,
@@ -565,7 +575,13 @@ export class MockWorkbenchBackend {
       throw makeErr("unavailable", "本机权限服务未就绪。");
     }
     if (!Array.isArray(dash.ownerNotes)) dash.ownerNotes = [];
-    const found = dash.ownerNotes.find((n) => n.id === id && n.status === "queued");
+    const found = dash.ownerNotes.find(
+      (n) =>
+        n.id === id &&
+        (n.status === "queued" ||
+          n.status === "unassigned" ||
+          (n.scope === "global" && n.status === "delivered"))
+    );
     if (!found) return { note: null };
     found.status = "cancelled";
     return { note: clone(found) };
