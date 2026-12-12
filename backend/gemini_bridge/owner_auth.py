@@ -66,13 +66,20 @@ class OwnerAuth:
         self.scope_hint = scope_hint
         self.ticket_binding = None
         self.extra_connections = dict(extra_connections or {})
+        with closing(sqlite3.connect(self.database, timeout=5, isolation_level=None)) as db:
+            db.execute("PRAGMA busy_timeout=5000")
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=NORMAL")
         with self.tx() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS records(
                 kind TEXT, k TEXT, client TEXT, expiry INTEGER, data TEXT,
                 PRIMARY KEY(kind,k))""")
 
     def db(self):
-        return sqlite3.connect(self.database, timeout=5)
+        conn = sqlite3.connect(self.database, timeout=5)
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        return conn
 
     @contextmanager
     def tx(self):
@@ -254,9 +261,40 @@ class OwnerAuth:
         return access if access and str(access.resource) == self.resource else None
 
     async def revoke_token(self, token):
+        subject = getattr(token, "subject", None)
+        raw_token = getattr(token, "token", None)
+        keys = tuple(
+            dict.fromkeys(
+                k for k in (raw_token, digest(raw_token) if isinstance(raw_token, str) else None) if k
+            )
+        )
         with self.tx() as db:
-            db.execute("DELETE FROM records WHERE client=? AND kind IN ('access','refresh','code','pending')",
-                       (token.client_id,))
+            db.execute("BEGIN IMMEDIATE")
+            if isinstance(token, AccessToken):
+                if keys:
+                    placeholders = ",".join("?" for _ in keys)
+                    db.execute(
+                        f"DELETE FROM records WHERE client=? AND kind='access' AND k IN ({placeholders})",
+                        (token.client_id, *keys),
+                    )
+                elif subject:
+                    db.execute(
+                        "DELETE FROM records WHERE client=? AND kind='access' AND json_extract(data,'$.subject')=?",
+                        (token.client_id, subject),
+                    )
+                return
+            if subject:
+                db.execute(
+                    "DELETE FROM records WHERE client=? AND kind IN ('access','refresh') "
+                    "AND json_extract(data,'$.subject')=?",
+                    (token.client_id, subject),
+                )
+            if keys:
+                placeholders = ",".join("?" for _ in keys)
+                db.execute(
+                    f"DELETE FROM records WHERE client=? AND kind='refresh' AND k IN ({placeholders})",
+                    (token.client_id, *keys),
+                )
 
     def purge_expired(self) -> int:
         """Delete expired records from SQLite and return removed row count."""

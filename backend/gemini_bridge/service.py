@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import hmac
 import logging
+import sqlite3
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -197,7 +198,8 @@ def build_app(
     @mcp.custom_route("/healthz", methods=["GET"])
     async def health(request):
         # The native host reads this nonce from state readable by the local owner only.
-        if request.headers.get("x-gemini-bridge-check") != nonce:
+        check = request.headers.get("x-gemini-bridge-check") or ""
+        if not hmac.compare_digest(check, nonce):
             return PlainTextResponse("ready\n", headers={"Cache-Control": "no-store"})
         return PlainTextResponse("ready\n", headers={
             "Cache-Control": "no-store", "X-Gemini-Bridge-Enforcement": "v1",
@@ -218,7 +220,7 @@ def build_app(
             for operation in (auth.purge_expired, *extensions.cleanup):
                 try:
                     await asyncio.to_thread(operation)
-                except OSError:
+                except (OSError, sqlite3.Error):
                     logging.getLogger(__name__).exception("Periodic cleanup failed")
             await asyncio.sleep(300)
 

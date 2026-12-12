@@ -108,9 +108,19 @@ class NoteRouting:
             return self._note(db, row) if row else None
 
     def list_notes(self, limit=10):
-        with self.tx() as db:
-            db.execute("UPDATE owner_notes SET status='expired' WHERE instance=? AND status='queued' AND created_at<?",
-                       (self.note_instance, time.time() - NOTE_TTL))
+        cutoff = time.time() - NOTE_TTL
+        with self.read_tx() as db:
+            has_expired = db.execute(
+                "SELECT 1 FROM owner_notes WHERE instance=? AND status='queued' AND created_at<? LIMIT 1",
+                (self.note_instance, cutoff),
+            ).fetchone() is not None
+        if has_expired:
+            with self.tx() as db:
+                db.execute(
+                    "UPDATE owner_notes SET status='expired' WHERE instance=? AND status='queued' AND created_at<?",
+                    (self.note_instance, cutoff),
+                )
+        with self.read_tx() as db:
             rows = db.execute("SELECT * FROM owner_notes WHERE instance=? ORDER BY created_at DESC,rowid DESC LIMIT ?",
                               (self.note_instance, limit))
             return [self._note(db, row) for row in rows]

@@ -113,8 +113,10 @@ def load_ui_lang_pref(directory: Path | None) -> str:
 def save_ui_lang_pref(directory: Path, raw_pref: object) -> str:
     """Validate and persist UI language preference into <state_dir>/ui_prefs.json."""
     pref = normalize_lang_pref(raw_pref, strict=True, directory=directory)
-    target = Path(directory) / UI_PREFS_FILENAME
-    existing = _read_prefs(directory)
+    folder = Path(directory)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = folder / UI_PREFS_FILENAME
+    existing = _read_prefs(folder)
     existing["uiLang"] = pref
     write_json(target, existing)
     return pref

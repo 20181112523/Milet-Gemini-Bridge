@@ -29,7 +29,16 @@ class OwnerNotesTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.state = Path(folder.name) / "state"
+        root = Path(folder.name)
+        if os.name == "nt":
+            for sub in ("_fake_home", "_local", "_roaming"):
+                (root / sub).mkdir(exist_ok=True)
+            self.enterContext(patch.object(Path, "home", return_value=root / "_fake_home"))
+            self.enterContext(patch.dict(os.environ, {
+                "LOCALAPPDATA": str(root / "_local"),
+                "APPDATA": str(root / "_roaming"),
+            }))
+        self.state = root / "state"
         self.state.mkdir()
         self.store = Store(self.state / "control.sqlite3")
 

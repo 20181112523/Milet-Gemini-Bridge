@@ -33,7 +33,6 @@ _EXEC_SUBCOMMANDS = {
     "branch",
     "checkout",
     "cherry-pick",
-    "clone",
     "commit",
     "fetch",
     "init",
@@ -44,7 +43,6 @@ _EXEC_SUBCOMMANDS = {
     "reset",
     "restore",
     "rm",
-    "stash",
     "switch",
     "tag",
 }
@@ -69,8 +67,43 @@ _BLOCKED_FLAG_PREFIXES = (
 )
 
 
+_GIT_ENV_ALLOWLIST = (
+    "HOME",
+    "PATH",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "SSH_AUTH_SOCK",
+    "SSH_AGENT_PID",
+    "GPG_TTY",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+)
+
+
 def _build_git_env() -> dict[str, str]:
-    env = os.environ.copy()
+    if os.name == "nt":
+        from .windows_jobs import environment
+        env = environment()
+        for key in _GIT_ENV_ALLOWLIST:
+            if key in os.environ and key not in env:
+                env[key] = os.environ[key]
+    else:
+        env = {key: os.environ[key] for key in _GIT_ENV_ALLOWLIST if key in os.environ}
     extra_bins = [str(Path.home() / "bin"), str(Path.home() / ".local/bin")]
     path_parts = [p for p in env.get("PATH", "").split(os.pathsep) if p]
     for b in reversed(extra_bins):
@@ -82,12 +115,28 @@ def _build_git_env() -> dict[str, str]:
     return env
 
 
-def _validate_args(args: list[str], blocked: tuple[Path, ...]) -> None:
+def _validate_args(args: list[str], blocked: tuple[Path, ...], *, subcommand: str | None = None) -> None:
+    after_double_dash = False
+    skip_flag_check = False
     for arg in args:
-        if any(arg == p or arg.startswith(p + "=") or (len(p) == 2 and arg.startswith(p)) for p in _BLOCKED_FLAG_PREFIXES):
-            raise ValueError(f"Disallowed git flag for security reasons: {arg}")
+        is_message_value = False
+        if skip_flag_check:
+            skip_flag_check = False
+            is_message_value = True
+        elif after_double_dash:
+            pass
+        elif arg == "--":
+            after_double_dash = True
+        else:
+            if any(
+                arg == p or arg.startswith(p + "=") or (len(p) == 2 and arg.startswith(p))
+                for p in _BLOCKED_FLAG_PREFIXES
+            ):
+                raise ValueError(f"Disallowed git flag for security reasons: {arg}")
+            if subcommand in (None, "commit", "tag", "merge") and arg in ("-m", "--message"):
+                skip_flag_check = True
         low = arg.lower()
-        if "file://" in low:
+        if not after_double_dash and not is_message_value and "file://" in low:
             raise ValueError("file:// remotes are not allowed.")
         for b in blocked:
             if str(b) in arg:
@@ -173,7 +222,7 @@ def add_git_tools(mcp, root: Path, bridge_dir: Path, projects) -> None:
         repo_dir = projects.file_path(repo_path)
         if not repo_dir.is_dir():
             raise FileNotFoundError(f"Repository directory does not exist: {repo_dir}")
-        _validate_args(args, blocked)
+        _validate_args(args, blocked, subcommand=action)
         base_args = list(_READ_SUBCOMMANDS[action])
         # Keep branches/remotes/tags/stash_list strictly read-only by ignoring extra mutating flags unless simple refs/format
         if action in ("branches", "remotes", "tags", "stash_list") and args:
@@ -191,7 +240,6 @@ def add_git_tools(mcp, root: Path, bridge_dir: Path, projects) -> None:
             "branch",
             "checkout",
             "cherry-pick",
-            "clone",
             "commit",
             "fetch",
             "init",
@@ -202,7 +250,6 @@ def add_git_tools(mcp, root: Path, bridge_dir: Path, projects) -> None:
             "reset",
             "restore",
             "rm",
-            "stash",
             "switch",
             "tag",
         ],
@@ -216,7 +263,7 @@ def add_git_tools(mcp, root: Path, bridge_dir: Path, projects) -> None:
         repo_dir = projects.file_path(repo_path)
         if not repo_dir.is_dir():
             raise FileNotFoundError(f"Repository directory does not exist: {repo_dir}")
-        _validate_args(args, blocked)
+        _validate_args(args, blocked, subcommand=subcommand)
         git_bin = require_git()
         return await asyncio.to_thread(
             _run_git_sync, git_bin, repo_dir, [subcommand, *args], timeout_seconds, max_output_chars

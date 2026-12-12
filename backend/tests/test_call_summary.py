@@ -1,6 +1,7 @@
 """Tool execution summaries and per-resolution worktree freshness."""
 import asyncio
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -29,6 +30,12 @@ class ToolSummaryTests(unittest.IsolatedAsyncioTestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
+        if os.name == "nt":
+            self.enterContext(patch.object(Path, "home", return_value=root / "_fake_home"))
+            self.enterContext(patch.dict(os.environ, {
+                "LOCALAPPDATA": str(root / "_local"),
+                "APPDATA": str(root / "_roaming"),
+            }))
         self.bridge = root / "bridge"
         self.bridge.mkdir()
         project = root / "project"
@@ -252,6 +259,12 @@ class WorktreeResolutionTests(unittest.TestCase):
     def test_batch_checks_each_repository_once_and_reloads_removed_worktree(self):
         with TemporaryDirectory() as name:
             root = Path(name)
+            if os.name == "nt":
+                self.enterContext(patch.object(Path, "home", return_value=root / "_fake_home"))
+                self.enterContext(patch.dict(os.environ, {
+                    "LOCALAPPDATA": str(root / "_local"),
+                    "APPDATA": str(root / "_roaming"),
+                }))
             bridge = root / "bridge"
             bridge.mkdir()
             registered = {}

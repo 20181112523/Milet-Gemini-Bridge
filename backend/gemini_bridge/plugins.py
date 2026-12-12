@@ -5,6 +5,8 @@ import re
 
 from .files import write_bytes_atomic
 
+RESERVED_TOOL_PARAMS = frozenset({"session_id", "session_token"})
+
 
 @dataclass(frozen=True)
 class PluginTool:
@@ -32,8 +34,25 @@ class PluginContext:
 
     def register_tools(self, tools, resolver, *, on_result=None, protects_publish=()):
         for name in tools:
-            if name in self.tools or not self.mcp._tool_manager.get_tool(name):
+            tool = self.mcp._tool_manager.get_tool(name)
+            if name in self.tools or not tool:
                 raise ValueError(f"Invalid or duplicate plugin tool {name!r}.")
+            params = (
+                set(tool.parameters.get("properties", ()))
+                if isinstance(getattr(tool, "parameters", None), dict)
+                else set()
+            )
+            arg_model = getattr(getattr(tool, "fn_metadata", None), "arg_model", None)
+            if arg_model is not None and hasattr(arg_model, "model_fields"):
+                params.update(arg_model.model_fields.keys())
+                for field in arg_model.model_fields.values():
+                    if getattr(field, "alias", None):
+                        params.add(field.alias)
+            conflicts = sorted(params & RESERVED_TOOL_PARAMS)
+            if conflicts:
+                raise ValueError(
+                    f"Plugin tool {name!r} declares reserved parameter(s): {', '.join(conflicts)}."
+                )
             self.tools[name] = PluginTool(resolver, on_result, name in protects_publish)
 
     def generated_downloads(self, permission_key, directory, *, core_permission=None):

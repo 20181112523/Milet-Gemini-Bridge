@@ -110,6 +110,18 @@ class I18nTests(unittest.TestCase):
             self.assertEqual(bad["error"]["code"], "invalid_request")
             self.assertEqual(bad["error"]["message"], "不支持的语言：'xx-XX'")
 
+    def test_save_ui_lang_pref_creates_missing_parent_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            nested = Path(tmp) / "fresh" / "state"
+            self.assertFalse(nested.exists())
+            with self.assertRaises(ValueError):
+                save_ui_lang_pref(nested, "xx-XX")
+            self.assertFalse(nested.exists())
+            saved = save_ui_lang_pref(nested, "en")
+            self.assertEqual(saved, "en")
+            self.assertTrue((nested / "ui_prefs.json").is_file())
+            self.assertEqual(load_ui_lang_pref(nested), "en")
+
 
 if __name__ == "__main__":
     unittest.main()

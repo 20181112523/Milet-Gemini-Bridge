@@ -17,7 +17,7 @@ from .agent_cli_adapters import approval_notice, prepare_dispatch, reply_session
 from .control_store import Problem, Store
 from .files import before_publish, path_bindings
 from .i18n import t
-from .permission_scope import Resolver, Scope, file_stamp, preview
+from .permission_scope import Resolver, Scope, current_session, file_stamp, preview
 
 active_call = contextvars.ContextVar("bridge_authorized_call")
 logger = logging.getLogger(__name__)
@@ -145,7 +145,7 @@ class Permissions:
         def still_allowed():
             if cid not in self.auth.connections():
                 return False
-            with self.store.tx() as db:
+            with self.store.read_tx() as db:
                 current, policy = self.store.policy(db, cid, scope.project)
             return revision == current and scope.mode(policy) != "deny"
 
@@ -158,29 +158,55 @@ class Permissions:
         cid, scope, revision = active_call.get()
         if not self.target_allowed(path, scope):
             raise PermissionError(self._text("permission.transfer_target_changed"))
-        return {
+        binding = {
             "cid": cid,
             "project": scope.project,
             "rights": scope.permissions,
             "revision": revision,
             "stamp": file_stamp(Path(path)),
         }
+        session = current_session.get()
+        if isinstance(session, dict) and session.get("token"):
+            binding["session"] = {
+                "token": session["token"],
+                "revision": session["revision"],
+                "mode": session["mode"],
+            }
+        return binding
 
     def verify_ticket(self, info):
         b = info.get("binding")
         if not b or b["cid"] not in self.auth.connections():
             raise PermissionError(self._text("permission.transfer_expired"))
-        with self.store.tx() as db:
+        sess_binding = b.get("session")
+        with self.store.read_tx() as db:
             revision, policy = self.store.policy(db, b["cid"], b["project"])
+            cur_sess = (
+                self.store.resolve_chat_session(db, b["cid"], sess_binding.get("token"))
+                if isinstance(sess_binding, dict) and sess_binding.get("token")
+                else None
+            )
         path = Path(info["path"])
         generated = self.plugins.allows_download(path, b["rights"])
         if not generated and self.resolver.owner(path) != b["project"]:
             raise PermissionError(self._text("permission.transfer_project_changed"))
+        scope = Scope(b["project"], tuple(b["rights"]), [], "")
+        project_mode = scope.mode(policy)
+        session_invalid = False
+        if isinstance(sess_binding, dict) and sess_binding.get("token"):
+            if (
+                not cur_sess
+                or cur_sess["revision"] != sess_binding.get("revision")
+                or cur_sess["mode"] != sess_binding.get("mode")
+                or self.effective_mode(project_mode, scope, cur_sess["mode"])[0] == "deny"
+            ):
+                session_invalid = True
         if (
             path.resolve() != path
             or file_stamp(path) != b["stamp"]
             or revision != b["revision"]
-            or Scope(b["project"], b["rights"], [], "").mode(policy) == "deny"
+            or project_mode == "deny"
+            or session_invalid
         ):
             raise PermissionError(self._text("permission.transfer_target_or_grant_changed"))
 
@@ -219,17 +245,21 @@ class Permissions:
         session_id = arguments.pop("session_id", None)
         legacy_token = arguments.pop("session_token", None)
         session = self.store.check_chat_ticket(cid, session_id if session_id is not None else legacy_token)
-        with self.projects.snapshot(default_project=self._bound_project(session)):
-            try:
-                return await self._snapshot_call(cid, name, arguments, session=session)
-            except Exception as exc:
-                notes = self.store.claim_pending_notes(
-                    self._session_cid(cid, session), name, session["token"] if session else None
-                )
-                if not notes:
-                    raise
-                result = types.CallToolResult(isError=True, content=[types.TextContent(type="text", text=str(exc))])
-                return self.attach_notes(result, notes)
+        sess_ctx = current_session.set(session)
+        try:
+            with self.projects.snapshot(default_project=self._bound_project(session)):
+                try:
+                    return await self._snapshot_call(cid, name, arguments, session=session)
+                except Exception as exc:
+                    notes = self.store.claim_pending_notes(
+                        self._session_cid(cid, session), name, session["token"] if session else None
+                    )
+                    if not notes:
+                        raise
+                    result = types.CallToolResult(isError=True, content=[types.TextContent(type="text", text=str(exc))])
+                    return self.attach_notes(result, notes)
+        finally:
+            current_session.reset(sess_ctx)
 
     @staticmethod
     def attach_notes(result, notes, raw=None):
@@ -278,14 +308,14 @@ class Permissions:
         )
         if name == "approval_status":
             wait_seconds = resolve_approval_wait_seconds(self.approval_wait)
-            await self._wait_for_approval(cid, a["id"], wait_seconds)
-            result = self.status(cid, a["id"])
+            await self._wait_for_approval(cid, a["id"], wait_seconds, session=session)
+            result = self.status(cid, a["id"], session=session)
             return self.attach_notes(
                 result,
                 self.store.claim_pending_notes(self._session_cid(cid, session), name, session["token"] if session else None),
             )
         if name == "cancel_approval":
-            row = self.store.decide(a["id"], "cancel", cid)
+            row = self.store.decide(a["id"], "cancel", cid, session=session)
             result = {"id": row["id"], "status": row["status"]}
             return self.attach_notes(
                 result,
@@ -367,7 +397,7 @@ class Permissions:
                     db, self._session_cid(cid, session), name, time.time(), session["token"] if session else None
                 )
             wait_seconds = resolve_approval_wait_seconds(self.approval_wait)
-            final_row = await self._wait_for_approval(cid, aid, wait_seconds)
+            final_row = await self._wait_for_approval(cid, aid, wait_seconds, session=session)
             if final_row and final_row["status"] not in _ACTIVE_APPROVAL_STATES:
                 lang = self.store.language()
                 extra_notes = self.store.claim_pending_notes(
@@ -376,8 +406,8 @@ class Permissions:
                 combined_notes = [*(notes or []), *(extra_notes or [])]
                 error_type = PermissionError
                 if final_row["result"]:
-                    with self.store.tx() as db:
-                        policy_match = self.store.policy(db, cid, final_row["project"])[0] == final_row["revision"]
+                    with self.store.read_tx() as db:
+                        policy_match = self.store.policy(db, final_row["cid"], final_row["project"])[0] == final_row["revision"]
                     if policy_match:
                         original = types.CallToolResult.model_validate_json(final_row["result"])
                         return self.attach_notes(original, combined_notes)
@@ -568,7 +598,7 @@ class Permissions:
                 raise PermissionError(self._text("permission.file_changed"))
             if cid not in self.auth.connections():
                 raise PermissionError(self._text("permission.connection_revoked"))
-            with self.store.tx() as db:
+            with self.store.read_tx() as db:
                 if self.store.policy(db, cid, scope.project)[0] != revision:
                     raise PermissionError(self._text("permission.grant_changed"))
                 if session is not None:
@@ -577,6 +607,7 @@ class Permissions:
                         raise PermissionError(self._text("permission.session_changed_abort"))
 
         context = active_call.set((cid, scope, revision))
+        sess_ctx = current_session.set(session)
         plugin_tool = self.plugins.tools.get(name)
         publishes = name in {"apply_patch", "write_file", "patch_project_files", "write_project_files"} or (
             plugin_tool and plugin_tool.protects_publish
@@ -588,18 +619,23 @@ class Permissions:
         finally:
             reply_session.reset(binding)
             before_publish.reset(publish_token)
+            current_session.reset(sess_ctx)
             active_call.reset(context)
         if name == "file_access_scope":
-            with self.store.tx() as db:
+            with self.store.read_tx() as db:
                 raw["registered_projects"] = [
                     p
                     for p in self.projects.config["projects"]
                     if self.store.policy(db, cid, p)[1].get("read", "deny") != "deny"
                 ]
         if name == "run_task":
-            self.remember_handle(raw["job_id"], "task", cid, scope)
+            self.remember_handle(raw["job_id"], "task", cid, scope, session=session)
         if plugin_tool and plugin_tool.on_result:
-            plugin_tool.on_result(self, cid, name, scope, raw)
+            sess_ctx2 = current_session.set(session)
+            try:
+                plugin_tool.on_result(self, cid, name, scope, raw)
+            finally:
+                current_session.reset(sess_ctx2)
         if file_cards := getattr(self, "file_cards", None):
             file_cards.publish(name, raw, session)
         converted = tool.fn_metadata.convert_result(raw)
@@ -616,14 +652,16 @@ class Permissions:
             )
         return result
 
-    def remember_handle(self, key, kind, cid, scope):
+    def remember_handle(self, key, kind, cid, scope, *, session=None):
+        sess = session if session is not None else current_session.get()
+        sess_token = sess["token"] if isinstance(sess, dict) else None
         with self.store.tx() as db:
             db.execute(
-                "INSERT INTO handles VALUES (?,?,?,?,?,?)",
-                (key, kind, cid, scope.project, scope.permissions[0], scope.targets[0]),
+                "INSERT INTO handles(id,kind,cid,project,permission,target,session_token) VALUES (?,?,?,?,?,?,?)",
+                (key, kind, cid, scope.project, scope.permissions[0], scope.targets[0], sess_token),
             )
 
-    async def _wait_for_approval(self, cid, aid, wait_seconds):
+    async def _wait_for_approval(self, cid, aid, wait_seconds, *, session=None):
         """Poll SQLite briefly so quick local approvals finish within the same MCP round-trip."""
         if wait_seconds <= 0:
             return None
@@ -631,24 +669,26 @@ class Permissions:
         while True:
             if cid not in self.auth.connections():
                 raise PermissionError(self._text("permission.connection_expired"))
-            with self.store.tx() as db:
-                self.store.expire(db)
-                row = db.execute("SELECT * FROM approvals WHERE id=? AND cid=?", (aid, cid)).fetchone()
-                if not row or row["status"] not in _ACTIVE_APPROVAL_STATES:
+            self.store.expire_if_needed()
+            with self.store.read_tx() as db:
+                row = db.execute("SELECT * FROM approvals WHERE id=?", (aid,)).fetchone()
+                if not row or not self.store.approval_accessible(db, row, cid, session=session):
+                    return None
+                if row["status"] not in _ACTIVE_APPROVAL_STATES:
                     return row
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return row
             await asyncio.sleep(min(0.2, remaining))
 
-    def status(self, cid, aid):
-        with self.store.tx() as db:
-            self.store.expire(db)
-            row = db.execute("SELECT * FROM approvals WHERE id=? AND cid=?", (aid, cid)).fetchone()
-            if not row:
+    def status(self, cid, aid, *, session=None):
+        self.store.expire_if_needed()
+        with self.store.read_tx() as db:
+            row = db.execute("SELECT * FROM approvals WHERE id=?", (aid,)).fetchone()
+            if not row or not self.store.approval_accessible(db, row, cid, session=session):
                 raise Problem("not_found", self._text("approval.unknown_request"))
             reply = {"id": aid, "status": "running" if row["status"] == "approved" else row["status"]}
-            if row["result"] and self.store.policy(db, cid, row["project"])[0] == row["revision"]:
+            if row["result"] and self.store.policy(db, row["cid"], row["project"])[0] == row["revision"]:
                 original = types.CallToolResult.model_validate_json(row["result"])
                 reply["result"] = original.structuredContent
                 if original.structuredContent and original.structuredContent.get("interrupted_by_owner"):
@@ -661,6 +701,7 @@ class Permissions:
 
     async def run_approved(self, row):
         session_project = None
+        cur_sess = None
         try:
             snapshot = json.loads(row["snapshot"]) if row["snapshot"] else None
         except ValueError:
@@ -668,11 +709,15 @@ class Permissions:
         if isinstance(snapshot, dict) and isinstance(snapshot.get("session"), dict):
             sess_token = snapshot["session"].get("token")
             if sess_token:
-                with self.store.tx() as db:
+                with self.store.read_tx() as db:
                     cur_sess = self.store.resolve_chat_session(db, row["cid"], sess_token)
                 session_project = self._bound_project(cur_sess)
-        with self.projects.snapshot(default_project=session_project):
-            return await self._snapshot_run_approved(row)
+        sess_ctx = current_session.set(cur_sess)
+        try:
+            with self.projects.snapshot(default_project=session_project):
+                return await self._snapshot_run_approved(row)
+        finally:
+            current_session.reset(sess_ctx)
 
     async def _snapshot_run_approved(self, row):
         aid, cid, name = row["id"], row["cid"], row["action"]

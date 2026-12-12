@@ -82,7 +82,7 @@ def dashboard(directory, store, instance, service, chat_path=None):
         "capabilities": capabilities,
         "uiLanguage": ui_language_payload(directory),
         "ownerNotes": store.list_notes(10) if store else [],
-        "chatSessions": store.list_chat_sessions(instance, chat_path) if store else [],
+        "chatSessions": store.list_chat_sessions(instance, chat_path=chat_path) if store else [],
         **summary,
     }
 
@@ -138,7 +138,7 @@ def dispatch(request, directory=None):
             chat_path = request.get("chatPath")
             if "chatPath" in request and (not isinstance(chat_path, str) or not chat_path.startswith("/")):
                 return error("invalid_request", t("native.invalid_fields", directory=directory))
-            data = dashboard(directory, store, instance, service, chat_path)
+            data = dashboard(directory, store, instance, service, chat_path=chat_path)
         elif op == "prefs.setLanguage":
             try:
                 save_ui_lang_pref(directory, request["lang"])

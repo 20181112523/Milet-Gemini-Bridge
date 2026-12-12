@@ -102,7 +102,7 @@ class FileCards:
         if (not isinstance(ref, str) or not _REFERENCE.fullmatch(ref)
                 or not isinstance(chat_path, str) or not _CHAT_PATH.fullmatch(chat_path)):
             return None
-        with self.store.tx() as db:
+        with self.store.read_tx() as db:
             row = db.execute(
                 "SELECT path FROM file_card_refs WHERE ref=? AND instance=? AND chat_path=?",
                 (ref, self.instance, chat_path),

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -10,7 +11,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from gemini_bridge import project_edit
 from gemini_bridge.control_store import KEYS
 from gemini_bridge.permission_engine import Permissions, ProtectedMCP
-from gemini_bridge.permission_scope import preview
+from gemini_bridge.permission_scope import file_stamp, preview, tree_stamp
 from gemini_bridge.plugins import PluginContext
 from gemini_bridge.project_registry import Projects
 
@@ -38,6 +39,12 @@ class BatchProjectFileTests(unittest.IsolatedAsyncioTestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name).resolve()
+        if os.name == "nt":
+            self.enterContext(patch.object(Path, "home", return_value=root / "_fake_home"))
+            self.enterContext(patch.dict(os.environ, {
+                "LOCALAPPDATA": str(root / "_local"),
+                "APPDATA": str(root / "_roaming"),
+            }))
         self.checkout = root / "demo"
         self.checkout.mkdir()
         state = root / "state"
@@ -451,3 +458,62 @@ class BatchProjectFileTests(unittest.IsolatedAsyncioTestCase):
                 }],
             )
         self.assertNotIn("line(s) 2", str(escaped_err.exception))
+
+    async def test_patch_indented_replacement_mismatch_hint_and_nul_guard(self):
+        self.policy(read="allow", write="allow")
+        mixed = self.checkout / "mixed.py"
+        content = "header = 1\n    if ok:\n        run()\n"
+        mixed.write_bytes(content.encode("utf-8"))
+        # Tab-indented old_text matches spaces-indented block at line 2, while space-only new_text cannot be reindented.
+        edits = [project_edit.Edit(old_text="\tif ok:\n\t    run()", new_text="  if ok:\n      stop()")]
+        with self.assertRaisesRegex(ValueError, r"Matched block at line 2.*incompatible indentation"):
+            project_edit.make_edit(content, edits, include_hints=True)
+        with self.assertRaises(ValueError) as hidden:
+            project_edit.make_edit(content, edits, include_hints=False)
+        self.assertNotIn("line 2", str(hidden.exception))
+        self.assertNotIn("incompatible indentation", str(hidden.exception))
+
+        # patch_at rejects NUL bytes just like plan_patches
+        with self.assertRaisesRegex(ValueError, "NUL bytes"):
+            project_edit.patch_at(
+                mixed,
+                "mixed.py",
+                sha(content),
+                [project_edit.Edit(old_text="header = 1", new_text="header = \x00")],
+                False,
+            )
+        with self.assertRaisesRegex(ToolError, "NUL bytes"):
+            await self.call(
+                "apply_patch",
+                path="mixed.py",
+                expected_sha256=sha(content),
+                edits=[{"old_text": "header = 1", "new_text": "header = \x00"}],
+            )
+        self.assertEqual(mixed.read_bytes(), content.encode("utf-8"))
+
+    def test_windows_file_and_tree_stamps_exclude_ctime(self):
+        class FakeStat:
+            def __init__(self, ctime_ns):
+                self.st_dev = 1
+                self.st_ino = 2
+                self.st_mode = 0o100644
+                self.st_size = 10
+                self.st_mtime_ns = 123456
+                self.st_ctime_ns = ctime_ns
+                self.st_file_attributes = 0
+
+        target = self.checkout / "stamp.txt"
+        target.write_text("hello", encoding="utf-8")
+        with patch("gemini_bridge.permission_scope.os.name", "nt"):
+            with patch.object(Path, "stat", return_value=FakeStat(100)):
+                first_file = file_stamp(target)
+            with patch.object(Path, "stat", return_value=FakeStat(999)):
+                second_file = file_stamp(target)
+            self.assertEqual(len(first_file), 5)
+            self.assertEqual(first_file, second_file)
+
+            with patch.object(Path, "lstat", return_value=FakeStat(100)):
+                first_tree = tree_stamp(self.checkout)
+            with patch.object(Path, "lstat", return_value=FakeStat(999)):
+                second_tree = tree_stamp(self.checkout)
+            self.assertEqual(first_tree, second_tree)

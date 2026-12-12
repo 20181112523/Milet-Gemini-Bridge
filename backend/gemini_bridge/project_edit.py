@@ -330,6 +330,7 @@ def make_edit(original, edits, *, include_hints=True):
                     active_pattern = fallback
                     match = fb_match
         span_start = span_end = None
+        indented_mismatch_line = None
         replacement_text = edit.new_text.replace("\r\n", "\n")
         if match and (edit.start_line is None or match.start() < end):
             second = active_pattern.search(original, match.start() + 1)
@@ -359,16 +360,25 @@ def make_edit(original, edits, *, include_hints=True):
                     locs = ""
                 raise ValueError(f"Edit {i}: old_text is ambiguous{locs}; include context or a start_line.")
             if len(indented) == 1:
-                cand_start, cand_end, _, needle_base, cand_base = indented[0]
+                cand_start, cand_end, cand_line, needle_base, cand_base = indented[0]
                 reindented = _reindent_replacement(edit.new_text, needle_base, cand_base)
                 if reindented is not None:
                     span_start, span_end = cand_start, cand_end
                     replacement_text = reindented
+                else:
+                    indented_mismatch_line = cand_line
         if span_start is None:
-            hint = (
-                _closest_lines_hint(original, offsets, needle, pattern, fallback, edit.start_line)
-                if include_hints else ""
-            )
+            if indented_mismatch_line is not None:
+                hint = (
+                    f" Matched block at line {indented_mismatch_line} with different indentation, "
+                    "but new_text uses incompatible indentation (e.g. mixed tabs/spaces)."
+                    if include_hints else ""
+                )
+            else:
+                hint = (
+                    _closest_lines_hint(original, offsets, needle, pattern, fallback, edit.start_line)
+                    if include_hints else ""
+                )
             raise ValueError(f"Edit {i}: old_text does not match; read_lines again.{hint}")
         # Preserve the local newline convention even when the client supplied LF.
         line_idx = bisect.bisect_right(offsets, span_start) - 1
@@ -401,9 +411,11 @@ def patch_at(path, name, expected, edits, dry_run):
         if sha != expected:
             raise ValueError(f"Stale sha256. Current sha256={sha}; re-read before editing.")
         after = make_edit(before, edits)
-        data = after.encode()
+        data = after.encode("utf-8")
         if len(data) > MAX_FILE:
             raise ValueError("Result would exceed the 8 MiB project text limit.")
+        if b"\x00" in data:
+            raise ValueError("A text patch cannot contain NUL bytes.")
         diff = unified(before, after, name)
         changed = before != after
         if changed and not dry_run:

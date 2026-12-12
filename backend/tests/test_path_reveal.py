@@ -23,6 +23,12 @@ class RevealTests(unittest.IsolatedAsyncioTestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        if os.name == "nt":
+            self.enterContext(patch.object(Path, "home", return_value=self.root / "_fake_home"))
+            self.enterContext(patch.dict(os.environ, {
+                "LOCALAPPDATA": str(self.root / "_local"),
+                "APPDATA": str(self.root / "_roaming"),
+            }))
         self.workspace = self.root / "demo"
         self.workspace.mkdir()
         self.state = self.root / "state"

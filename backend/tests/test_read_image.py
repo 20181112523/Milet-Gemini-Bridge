@@ -1,10 +1,11 @@
 import base64
 import json
+import os
 from pathlib import Path
 import shlex
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import httpx
 from mcp.types import ImageContent
@@ -31,13 +32,18 @@ class ReadImageTests(unittest.IsolatedAsyncioTestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
+        if os.name == "nt":
+            self.enterContext(patch.object(Path, "home", return_value=root / "_fake_home"))
+            self.enterContext(patch.dict(os.environ, {
+                "LOCALAPPDATA": str(root / "_local"),
+                "APPDATA": str(root / "_roaming"),
+            }))
         self.project = root / "project"
         self.project.mkdir()
         state = root / "state"
         state.mkdir()
         outside = root / "unregistered.png"
         outside.write_bytes(PNG)
-        (self.project / "escape.png").symlink_to(outside)
         (self.project / "ok.png").write_bytes(PNG)
         (self.project / "fake.png").write_text("not an image")
         registry = {"default": "demo", "projects": {
@@ -104,7 +110,17 @@ class ReadImageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_outside_project_and_symlink_are_denied(self):
         engine = self.make_engine()
-        for path in ("escape.png", str(self.project.parent / "unregistered.png")):
+        outside = self.project.parent / "unregistered.png"
+        paths = [str(outside)]
+        escape = self.project / "escape.png"
+        try:
+            escape.symlink_to(outside)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+        else:
+            paths.insert(0, "escape.png")
+        for path in paths:
             with self.subTest(path=path), self.assertRaises(PermissionError):
                 await engine.call("fixture-link", "read_image", {"path": path})
 

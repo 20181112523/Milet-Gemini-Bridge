@@ -1,5 +1,6 @@
 """Resolve validated MCP arguments against the owner's registry before touching tool data."""
 
+import contextvars
 import hashlib
 import json
 import os
@@ -11,6 +12,8 @@ from pathlib import Path
 from .i18n import t
 from .project_edit import Edit, PatchFile, batch_paths, batch_write_data, make_edit, plan_patches, read_text, unified
 from .project_registry import git
+
+current_session = contextvars.ContextVar("bridge_current_session", default=None)
 
 BATCH_EDIT_TOOLS = {"patch_project_files", "write_project_files"}
 PROJECT_TOOLS = {
@@ -98,6 +101,9 @@ def file_stamp(path):
         s = path.stat()
     except (FileNotFoundError, NotADirectoryError):
         return None
+    if os.name == "nt":
+        # Match project_trash.signature: exclude st_ctime_ns on Windows to avoid NTFS metadata drift.
+        return [s.st_dev, s.st_ino, s.st_mode, s.st_size, s.st_mtime_ns]
     return [s.st_dev, s.st_ino, s.st_mode, s.st_size, s.st_mtime_ns, s.st_ctime_ns]
 
 
@@ -115,7 +121,12 @@ def tree_stamp(folder):
             p = Path(base) / name
             s = p.lstat()
             h.update(os.fsencode(p))
-            h.update(str((s.st_ino, s.st_mode, s.st_size, s.st_mtime_ns, s.st_ctime_ns)).encode())
+            fields = (
+                (s.st_ino, s.st_mode, s.st_size, s.st_mtime_ns)
+                if os.name == "nt"
+                else (s.st_ino, s.st_mode, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+            )
+            h.update(str(fields).encode())
     return h.hexdigest()
 
 
@@ -294,12 +305,25 @@ class Resolver:
             raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
         return matches.pop()
 
-    def handle(self, cid, kind, key):
-        with self.store.tx() as db:
+    def handle(self, cid, kind, key, *, session=None):
+        sess = session if session is not None else current_session.get()
+        with self.store.read_tx() as db:
             row = db.execute(
-                "SELECT * FROM handles WHERE id=? AND kind=? AND cid=?", (key, kind, cid)
+                "SELECT * FROM handles WHERE id=? AND kind=?", (key, kind)
             ).fetchone()
-        if not row:
+            allowed = False
+            if row:
+                if row["cid"] == cid:
+                    allowed = True
+                elif (
+                    isinstance(sess, dict)
+                    and sess.get("token")
+                    and row["session_token"] == sess["token"]
+                    and self.store.is_gemini_sibling(db, cid, row["cid"])
+                    and self.store.resolve_chat_session(db, cid, sess["token"]) is not None
+                ):
+                    allowed = True
+        if not row or not allowed:
             raise PermissionError(t("approval.scope.unknown_handle", directory=self.store.directory))
         return row
 
