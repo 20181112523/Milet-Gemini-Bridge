@@ -2,13 +2,13 @@
 
 [English](README.md) | **简体中文**
 
-让 Gemini 网页与官方 Gemini 桌面客户端在你的 **Linux 或 Windows** 电脑上读项目、改文件和运行命令。你可以在对话中查看改动、批准一次，或停止正在运行的本机命令。
+让 Gemini 网页与官方 Gemini 桌面客户端在你的 **Linux、macOS 或 Windows** 电脑上读项目、改文件和运行命令。你可以在对话中查看改动、批准一次，或停止正在运行的本机命令。
 
 ## 复制给本机 Agent 安装
 
 > 请帮我安装 https://github.com/Sword-New-New/Gemini-Bridge 的最新正式版，优先使用仓库里的「一键安装」脚本（Windows 用 `scripts/bootstrap.ps1`，Linux/macOS 用 `scripts/bootstrap.sh`），不要手动复制扩展 ID（v0.2.0 起已固定并自动预注册）。安装完成后让我选择一个测试目录，带我完成 Gemini 配对（如果 Cloudflare 临时隧道 429，直接用内置自动降级或 `--tunnel-provider localhost.run`）。把测试项目的读取设为允许、写入设为每次询问。最后用一个新文件验证：批准前文件不存在，点「允许一次」后才能读回预期内容。登录和授权确认由我自己完成。
 
-支持 **Linux 和 Windows**。网页预览可选安装，Godot 试玩与录制在 Linux 上验证。网页截图可保存并返回诊断信息；实测中 Gemini 网页有时无法识别 MCP 返回的图片内容，此时可以把保存的图片直接附到对话。
+支持 **Linux、macOS 和 Windows**。网页预览可选安装，独立桌面伴侣主要面向 Windows，Godot 试玩与录制在 Linux 上验证。网页截图可保存并返回诊断信息；实测中 Gemini 网页有时无法识别 MCP 返回的图片内容，此时可以把保存的图片直接附到对话。
 
 ## 核心特性
 
@@ -22,7 +22,11 @@
   - 每次打开权限设置默认仅显示摘要（**审批** / **自动放行（完全放开）** + 独立的「自动跳过网页权限确认」开关，跨标签页自动同步），细粒度三态控制收纳在默认折叠的「更多设置」中（已放行的同类命令前缀支持一键撤销）；
   - 若高危操作、命令行、预设任务或插件存在自定义例外，摘要区会显式标出（如 `自定义 · 删除自动放行`、`自定义 · npm 命令自动放行`），避免误判当前风险状态；
   - 「自动跳过网页权限确认」**默认关闭**且与「完全放开」独立管控（开启后会跳过当前 Gemini 网页中的全部确认卡，含其他云端应用与运行命令确认卡）。手动开启该开关或「完全放开」均需阅读风险提示并勾选确认。
-- **一码双端浏览器扩展**：同一份前端源码零依赖构建出 **Firefox** 与 **Chrome / Edge / Brave** 双端 MV3 扩展包（附备用侧栏），权限最小化（仅限 `https://gemini.google.com/*`、`nativeMessaging` 与扩展私有 `storage`），**零遥测、零数据收集**。
+- **按聊天独立绑定工作区与会话收紧模式**：不同 Gemini 聊天标签页可各自绑定不同的已登记工作区（不改变全局默认），并独立设置单会话收紧模式（**沿用项目策略 / 仅只读 / 每次询问 / 暂停工具**）。
+- **中途插话、转向指令与本机回执（`note` / `steer`）**：模型执行任务期间可随时向当前聊天或全部会话发送补充留言或转向指令，本机脚本也可通过 `gemini-bridge reply` 回传执行回执。
+- **交互式文件卡片（`GB_FILES_V1`）**：文件工具返回的会话级 `fileRef` 会在回复末尾自动渲染为可点击文件卡片，一键在系统文件管理器中高亮定位本机文件或目录（仅定位、绝不执行）。
+- **中英文双语界面（EN / 简体中文）**：支持 `auto` / `en` / `zh-CN` 统一语言偏好，在浏览器扩展、侧边栏与桌面伴侣之间实时同步。
+- **一码双端浏览器扩展**：同一份前端源码零依赖构建出 **Firefox** 与 **Chrome / Edge / Brave** 双端 MV3 扩展包（附备用侧栏），权限最小化（仅限 `https://gemini.google.com/*`、`nativeMessaging`、扩展私有 `storage`，以及 Chromium 端的 `sidePanel`），**零遥测、零数据收集**。
 - **插件化架构（通用核心 + 可选扩展）**：未安装领域插件时核心保持极简通用；安装如 `plugins/web`（本机无头 Chromium 网页截图与报错诊断）或 `plugins/godot` 等可选插件后，后端自动上报插件权限分组，前端「更多设置」动态呈现对应开关。
 - **独立桌面审批伴侣（支持官方桌面客户端）**：可选运行 `gemini-bridge app` 启动原生窗口与系统托盘（通过同进程桥接复用本机控制面、不额外暴露 HTTP 控制端口），支持界面内静默启停 `tunnel` / `serve`、Cloudflare Named Tunnel 固定域名、以及可选的 256 位私密网址直连模式（免外部浏览器 OAuth 跳转，兼容官方 Windows Gemini 桌面客户端直接绑定）。
 
@@ -41,12 +45,13 @@
 ├── plugins/
 │   ├── web/            # 可选插件包：本机回环 Web 预览、交互、截图与报错诊断（按需安装）
 │   └── godot/          # 可选插件包：Godot 试玩、录屏与运行时诊断（按需安装）
-├── scripts/            # Linux / Windows 安装脚本与统一验证脚本（check.py）
+├── scripts/            # Linux / macOS / Windows 安装脚本与统一验证脚本（check.py）
 ├── skills/
 │   └── gemini-bridge-local-code/
 │       └── SKILL.md    # 可选轻量 Skill 模板：帮助助手在新会话里更稳定触发本机代码 MCP
 └── docs/
-    └── PROTOCOL.md     # 前后端 Native Messaging v1 与插件扩展契约
+    ├── PROTOCOL.md                # 前后端 Native Messaging v1 与插件扩展契约
+    └── CLOUDFLARE_NAMED_TUNNEL.md # Cloudflare Named Tunnel 固定域名接入指南
 ```
 
 ---
@@ -121,7 +126,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Desktop -Shortcu
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 ```
 
-安装结束后新开一个终端。Linux 使用以下命令：
+安装结束后新开一个终端。Linux / macOS 使用以下命令：
 
 ```bash
 # 通用安装（自动注册 Firefox 与固定 ID 的 Chromium 扩展）
@@ -140,15 +145,19 @@ bash scripts/install.sh --godot
 # 登记允许 Gemini 访问的项目目录（可选 --tasks-file 配置预设任务）
 gemini-bridge add /path/to/your-project
 
-# 一键同时启动本机服务与免费 Cloudflare HTTPS 隧道（需本机安装 cloudflared）
+# 一键同时启动本机服务与免费临时 HTTPS 隧道
+# （默认先试 Cloudflare Quick Tunnel，若未装 cloudflared 或遇 429 自动降级到 localhost.run SSH 隧道）
 gemini-bridge tunnel
+
+# 也可显式指定临时隧道提供方：auto | cloudflare | localhost.run
+gemini-bridge tunnel --tunnel-provider localhost.run
 ```
 
-Windows 登记项目时可用 `gemini-bridge add "D:\我的项目"`。临时隧道重启后地址可能变化，需要在 Gemini 重新连接。
+Windows 登记项目时可用 `gemini-bridge add "D:\我的项目"`（服务运行中也可直接在扩展或桌面伴侣界面动态增删工作区）。临时隧道重启后 `/mcp` 地址会变化，需要在 Gemini 中更新连接；**已有旧聊天无需重开，支持自动/一键会话凭证重绑**：重新连接后，在原聊天打开或点击「填入凭证」/「激活工具」即可自动把该聊天的原凭证、会话收紧模式和已绑定的工作区平滑重绑到新连接。
 
 将终端打印的 `/mcp` HTTPS 地址填入 Gemini 网页端的 MCP 连接配置，首次配对时按提示在终端执行一次 `gemini-bridge approve <配对码>` 完成本机确认；刷新 Gemini 页面后浮岛控制条自动亮绿灯即可使用。
 
-> 如你有自己的 HTTPS 反向代理或仅需纯回环监听，可改用 `gemini-bridge serve --origin https://your-domain.example`；若免费临时隧道遇到 **429 限流**或希望使用固定公网域名，可在 `tunnel` / `app` 传入 `--tunnel-token <TOKEN> --origin https://your-domain.example`（完整图文步骤与避坑指南见 [Cloudflare Named Tunnel 固定域名接入指南](docs/CLOUDFLARE_NAMED_TUNNEL.md)）。
+> 如你有自己的 HTTPS 反向代理或仅需纯回环监听，可改用 `gemini-bridge serve --origin https://your-domain.example`；若免费临时隧道遇到 **429 限流**且希望长期使用**固定公网域名**（免每次重启更换地址，而非仅用 `localhost.run` 临时降级），可在 `tunnel` / `app` 传入 `--tunnel-token <TOKEN> --origin https://your-domain.example`（完整图文步骤与避坑指南见 [Cloudflare Named Tunnel 固定域名接入指南](docs/CLOUDFLARE_NAMED_TUNNEL.md)）。
 > 使用官方桌面客户端时，可直接运行 `gemini-bridge app`（或双击桌面快捷方式）打开独立审批伴侣（目前主要面向 Windows，Linux 仍推荐浏览器扩展），在界面内静默启停 `tunnel` / `serve`、按需勾选「兼容客户端授权（私密网址，免浏览器跳转）」并一键复制 MCP 网址完成绑定。请注意不要将本机状态目录同步到网盘，Named Tunnel 令牌建议优先通过 `GEMINI_BRIDGE_TUNNEL_TOKEN` 环境变量传入；更多命令行与回归测试说明详见 [backend/README.md](backend/README.md)。
 
 ### 4. 在新对话中一键激活与验证
@@ -181,7 +190,7 @@ python3 -m http.server 18765 --bind 127.0.0.1 --directory extension/src
 
 核心不包含任何浏览器引擎或游戏引擎依赖，可按需通过安装脚本组合启用：
 
-- **Web 预览与截图（`plugins/web`）**：运行 `bash scripts/install.sh --web`，提供 `web_screenshot` / `web_open` / `web_interact` / `web_close`。底层使用独立沙盒无头 Chromium，严格限定同源本机回环地址（拦截跨端口、外网与 `file://` 跳转），一次返回高清 WebP 截图与 Console/页面/网络报错；详见 [plugins/web/README.md](plugins/web/README.md)。
+- **Web 预览与截图（`plugins/web`）**：Linux / macOS 运行 `bash scripts/install.sh --web`，Windows 运行 `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Web`（一键脚本安装时可提前设置 `$env:GEMINI_BRIDGE_WEB = '1'`），提供 `web_screenshot` / `web_open` / `web_interact` / `web_close`。底层使用独立沙盒无头 Chromium，严格限定同源本机回环地址（拦截跨端口、外网与 `file://` 跳转），一次返回高清 WebP 截图与 Console/页面/网络报错；详见 [plugins/web/README.md](plugins/web/README.md)。
 - **Godot 试玩与诊断（`plugins/godot`）**：运行 `bash scripts/install.sh --godot`，支持在隔离窗口中试玩、截屏、录动图与只读场景诊断；详见 [plugins/godot/README.md](plugins/godot/README.md)。
 
 安装并重启 `gemini-bridge serve` / `tunnel` 后，权限设置的「更多设置」中会自动出现对应插件的三态开关。

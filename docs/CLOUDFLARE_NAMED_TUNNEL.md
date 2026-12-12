@@ -2,9 +2,9 @@
 
 > **English summary below** | **简体中文**
 
-当你使用默认的免费临时隧道（`gemini-bridge tunnel` / `trycloudflare.com`）遇到 **HTTP 429 限流**（常见于共享代理/机场出口 IP），或者不想每次重启服务都在 Gemini 里重新绑定 `/mcp` 地址与重新 `approve` 时，推荐使用 **Cloudflare Named Tunnel（固定域名隧道）**。
+当你使用默认的免费临时隧道（`gemini-bridge tunnel` / `trycloudflare.com`）遇到 **HTTP 429 限流**（常见于共享代理/机场出口 IP）时，`gemini-bridge tunnel` 已内置**自动降级到 `localhost.run` SSH 临时隧道**（也可通过 `--tunnel-provider localhost.run` 直接指定），可满足快速恢复连接的需求。
 
-Named Tunnel 走你自己的 Cloudflare 账号配额，**无 429 匿名限流，且公网 HTTPS 域名永久固定**。
+但如果你希望**公网 HTTPS 域名永久固定**、不再受临时隧道重启换址影响（无需每次重启都在 Gemini 中更新 `/mcp` 地址与重新 `approve`），推荐使用 **Cloudflare Named Tunnel（固定域名隧道）**。Named Tunnel 走你自己的 Cloudflare 账号配额，**无 429 匿名限流，且域名永久不变**。
 
 ---
 
@@ -16,7 +16,7 @@ Named Tunnel 走你自己的 Cloudflare 账号配额，**无 429 匿名限流，
    - 若在配置路由时下拉框显示 **`No zones found`**，说明当前 Cloudflare 账号下还没有已激活的域名（Zone），需先在 Cloudflare 控制台 **Websites / Onboard a domain** 添加域名并把域名商处的 NS 服务器改为 Cloudflare 提供的地址。
 3. **本机已安装 `cloudflared`**：
    - Windows：`winget install Cloudflare.cloudflared`（安装后重开终端，或确保在 `PATH` 中）。
-   - Linux：参考 [Cloudflare 官方安装源](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) 安装 `cloudflared`。
+   - Linux / macOS：参考 [Cloudflare 官方安装源](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) 安装 `cloudflared`。
 
 ---
 
@@ -107,7 +107,9 @@ gemini-bridge tunnel --tunnel-token "eyJhIjoi..." --origin "https://bridge.examp
 
 # Cloudflare Named Tunnel (CFNT) Guide (English)
 
-Use a **Cloudflare Named Tunnel** when Quick Tunnel (`trycloudflare.com`) hits **HTTP 429 rate limits** (common behind shared VPN/proxy exit IPs) or when you want a **permanent HTTPS URL** that survives restarts without re-pairing Gemini.
+When Quick Tunnel (`trycloudflare.com`) hits **HTTP 429 rate limits** (common behind shared VPN/proxy exit IPs), `gemini-bridge tunnel` automatically falls back to a temporary **`localhost.run` SSH tunnel** for quick recovery (or you can select it directly with `--tunnel-provider localhost.run`).
+
+For a **permanent custom HTTPS domain** that never hits anonymous 429 limits and survives restarts without updating `/mcp` or re-pairing Gemini, use a **Cloudflare Named Tunnel** instead.
 
 ## Prerequisites
 

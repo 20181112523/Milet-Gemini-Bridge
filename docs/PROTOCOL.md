@@ -9,9 +9,10 @@
 - **产品名称**：`Gemini Bridge`
 - **Native Messaging Host 名称**：`com.geminibridge.host`
 - **Firefox 扩展 ID**：`gemini-bridge@geminibridge.local`
+- **Chromium 固定扩展 ID**：`emacdnjklablpggjeffmmnmjpfdjieal`（由 `extension/manifest.chromium.json` 内固定公钥推导，安装脚本自动预注册）
 - **网页作用域**：仅限 `https://gemini.google.com/*`（`all_frames: false`），绝不申请 `<all_urls>`。
 - **本机控制面**：所有权限修改与审批决议均**仅通过本机 Native Messaging** 到达 `native_host.py`，绝不暴露公网 HTTP 控制接口。
-- **默认监听**：本机 MCP 服务仅监听 `127.0.0.1`（默认端口 `47645`，可通过 `GEMINI_BRIDGE_PORT` 覆盖）；公网 HTTPS 访问通过用户显式启动的隧道（如 Cloudflare Quick Tunnel）或自带反向代理接入。
+- **默认监听**：本机 MCP 服务仅监听 `127.0.0.1`（默认端口 `47645`，可通过 `GEMINI_BRIDGE_PORT` 覆盖）；公网 HTTPS 访问通过用户显式启动的临时隧道（Cloudflare Quick Tunnel，遇 429 或不可用时自动降级到 `localhost.run` SSH 隧道，亦可通过 `--tunnel-provider` 指定）、Cloudflare Named Tunnel 固定域名隧道或自带反向代理接入。
 - **零私有残留**：仓库内严禁包含个人 IP、域名、路径、密钥、凭证，以及任何私有部署的历史旧名。
 
 ---
@@ -25,14 +26,14 @@
 - 错误响应：`{ "v": 1, "ok": false, "error": { "code": "<string>", "message": "<string>" } }`
 
 ### 2.1 `dashboard.get`
-请求：`{ "v": 1, "op": "dashboard.get" }`。可选的 `chatPath` 为当前 Gemini 聊天的路径；传入时，`chatSessions` 除最近 50 条外，还包含当前连接中路径完全匹配的已登记会话（去重，不含凭证）。
+请求：`{ "v": 1, "op": "dashboard.get" }`。可选 `"chatPath": "/app/<chat_id>"` 为当前 Gemini 聊天的路径（须以 `/` 开头）；传入时，`chatSessions` 除最近 50 条外，还包含当前连接中路径完全匹配的已登记会话（去重，不含凭证），确保即使该聊天超出最近 50 条或经历过跨隧道重绑也能同步；旧版宿主若未支持该字段会返回 `invalid_request`，前端自动回退无参请求。
 
 响应 `data`：
 ```json
 {
   "service": {
     "state": "ready",
-    "version": "0.1.3",
+    "version": "0.2.2",
     "port": 47645,
     "origin": "https://example.trycloudflare.com"
   },
@@ -50,8 +51,14 @@
   "capabilities": {
     "command": true,
     "workspaceAdd": true,
+    "workspacePick": true,
+    "workspaceRemove": true,
     "pathReveal": true,
     "fileCards": true,
+    "sessionTickets": true,
+    "sessionModes": true,
+    "sessionProjects": true,
+    "ownerNoteScopes": true,
     "uiLanguage": true
   },
   "uiLanguage": {
@@ -66,6 +73,30 @@
       "description": "在隔离窗口启动游戏、截屏、录动图与场景诊断",
       "permissionKey": "godot",
       "risk": "normal"
+    }
+  ],
+  "ownerNotes": [
+    {
+      "id": "a1b2c3d4e5f60718",
+      "cid": "conn_xxx",
+      "text": "先检查测试结果",
+      "mode": "note",
+      "from": "owner",
+      "scope": "session",
+      "sessionPath": "/app/chat-a",
+      "status": "queued",
+      "createdAt": "2026-12-01T00:00:00.000+00:00",
+      "deliveredAt": null,
+      "deliveredTool": null
+    }
+  ],
+  "chatSessions": [
+    {
+      "cid": "conn_xxx",
+      "path": "/app/chat-a",
+      "mode": "inherit",
+      "project": "my-project",
+      "revision": 1
     }
   ],
   "connections": [
@@ -98,6 +129,7 @@
 > 说明：
 > - 核心未安装任何插件时，`plugins` 为空数组 `[]`，每条策略的 `policy.plugins` 为 `{}`；前端自动不显示任何 Godot 或其他插件专属开关。
 > - `service.origin`、`service.version`、`service.port` 为可选信息字段，未启动或离线时可省略或为 `null`。
+> - `ownerNotes` 返回当前实例最近 10 条中途插话与脚本回执记录（离线时为 `[]`）；`chatSessions` 返回当前活跃连接下已登记的非草稿聊天会话（不含凭证；默认按最新返回最多 50 条，传入 `chatPath` 时确保该聊天被纳入其中）。
 
 - `activeCalls` 为正在执行的 MCP 工具，按开始时间从新到旧。每项为 `{id,action,projectId,startedAt,stoppable?,approvalId?,sessionPath?}`；当该调用为可由本机立即中断的执行（如 `run_command` / `run_task`）时设置 `stoppable: true`。通过审批启动的作业带上对应的 `approvalId`，审批卡用它匹配停止目标。后台作业直到退出才移出列表。
 - `lastToolCall` 为最近结束的 MCP 工具调用，形如 `{id,action,projectId,status,createdAt,sessionPath?}`，`createdAt` 为结束时间。一次调用从执行中转为最近调用时沿用同一个 ID。等待审批、未执行的拒绝、审批状态查询与撤销、控制台保存权限均不计为工具执行。离线时是 `[]` 和 `null`；旧宿主可能省略字段。
@@ -195,6 +227,13 @@
 - 成功响应 `data`：`{ "removedId": "<string>", "defaultProjectId": "<string|null>", "projectsCount": <number> }`。
 - 常见错误码：名称格式非法返回 `invalid_name`；项目不存在返回 `not_found`；基础配置受保护或磁盘配置已外部修改返回 `project_conflict`；宿主离线返回 `unavailable`。
 
+#### 2.7.2 `projects.pick`
+请求：`{ "v": 1, "op": "projects.pick", "initialPath": "/workspace" }`（`initialPath` 可选）
+- 仅通过本机 Native Messaging 控制面调用；前端先检查 `dashboard.get` 的 `capabilities.workspacePick === true`。
+- 唤起操作系统原生文件夹选择对话框，仅返回用户选中的目录绝对路径，**不会自动写入工作区白名单**（由前端填入表单并经用户确认后再提交 `projects.add`）。
+- 成功响应 `data`：`{ "path": "<selected_abs_path|null>", "cancelled": <boolean> }`（用户取消选择时 `path` 为 `null` 且 `cancelled` 为 `true`）。
+- 常见错误码：`initialPath` 格式非法返回 `invalid_path`；当前桌面环境无可用目录选择器或宿主离线返回 `unavailable`。
+
 ### 2.8 `path.reveal`
 请求：`{ "v": 1, "op": "path.reveal", "path": "/workspace/demo/src/app.py", "projectId": "demo" }`（`projectId` 可选）
 - 仅通过本机 Native Messaging 控制面调用，绝不暴露给 MCP 工具，仅允许用户在网页回复中主动点击本机路径按钮时触发；前端先检查 `dashboard.get` 的 `capabilities.pathReveal === true`，扩展方法为 `revealPath(path, projectId = null)`。
@@ -220,7 +259,20 @@
 
 ### 2.9 会话凭证与手动发送
 
-宿主声明 `capabilities.sessionTickets` 后，扩展在用户点「激活」或「填入凭证」时调用本机 `session.ticket(cid, path, draftToken?)`。响应字段 `sessionToken` 返回该连接和聊天的凭证，重复领取会得到原值。新凭证采用 `GB-XXXX-XXXX-XXXX` 短码，每个 `X` 是一位大写十六进制字符；已登记的 UUIDv4 凭证继续有效。新聊天先用独立的 `draft:<uuid>` 登记，取得正式聊天路径后，用首条用户消息里的原凭证认领。
+宿主声明 `capabilities.sessionTickets` 后，扩展通过本机 `session.ticket` 请求登记或查询当前聊天的会话凭证：
+
+```json
+{ "v": 1, "op": "session.ticket", "cid": "conn_xxx", "path": "/app/<chat_id>", "draftToken": "GB-4F8A-9C2E-1B7D", "lookupOnly": false }
+```
+
+- `draftToken`（字符串）与 `lookupOnly`（布尔值，默认 `false`）均为可选字段。
+- **只读查询（`lookupOnly: true`）**：仅查询 `(cid, path)` 是否已登记凭证；已登记时返回 `{ "sessionToken", "mode", "project", "revision" }`，未登记时返回 `{ "sessionToken": null }`，**不**创建新会话、不触发重绑，也不会将该连接切入强制凭证校验模式。
+- **签发与重复领取**：正常调用（`lookupOnly: false`）返回 `{ "sessionToken", "mode", "project", "revision" }`，重复领取返回原值。新凭证采用 `GB-XXXX-XXXX-XXXX` 短码（每个 `X` 为一位大写十六进制字符）；已登记的 UUIDv4 凭证继续有效。
+- **草稿转正**：新聊天先用独立的 `draft:<uuid>` 登记，跳转正式聊天路径后携带首条用户消息里的原 `draftToken` 认领，后端同步将 `chat_path`（及进行中/最近工具调用的 `chat_path`）迁移为正式路径。
+- **跨隧道重启重绑与本地库重置恢复**：
+  - 当临时隧道重启并重新配对产生新 Gemini 连接 `cid` 后，对旧聊天携带原消息中的 `draftToken`（匹配相同正式 `chat_path` 或草稿）调用 `session.ticket`，后端会将原会话记录（含原 `sessionToken`、会话 `mode` 与已绑定的 `project`）重绑到新连接；
+  - 若旧聊天未携带 `draftToken`，但本地库存在同一正式 `chat_path` 且归属已断开旧 Gemini 连接的历史会话，后端同样自动将其重绑到当前新连接并沿用原凭证与设置；
+  - 若传入的 `draftToken` 在本地数据库中已不存在（例如重置状态目录或重装后），在正式聊天路径的 Gemini 连接上后端会直接签发一条新的服务端凭证，避免旧聊天陷入凭证死锁。
 
 点「激活」时，扩展把连接器、会话编号和原正文排成多行草稿，由用户检查后亲自发送。以下首行代表选中的连接器：
 
@@ -259,6 +311,10 @@
 - 用户选择「全部会话」时，传 `scope: "global"` 并省略路径。指定 `cid` 会广播给该连接，省略或填 `"*"` 会广播给此服务的所有连接。每个聊天在有效期内下一次正常调用时各领取一次；尚未启用会话凭证的连接按连接领取一次。撤回广播会停止后续投递。
 - 同时省略路径和范围的留言归为 `unassigned`，仅在工作台展示。旧库中无法确定目标的待发留言也按此处理。旧前端升级前发送的无目标留言会留在工作台。队列投递有效期为 30 分钟。
 - `notes.enqueue` 还接受 `mode`（`note` / `steer`）和 `from`（默认 `owner`）。入队响应 `data.note` 及总览 `data.ownerNotes[]` 返回 `from`、`cid`、`scope` 和 `sessionPath`。全局及未分配记录的路径为 `null`。前端用连接和路径匹配聊天，识别未分配记录可看 `scope`。工具结果 `_owner_messages[]` 含 `id`、`text`、`mode`、`from`、`scope`、`createdAt`。
+- **撤销留言（`notes.cancel`）**：
+  - 请求：`{ "v": 1, "op": "notes.cancel", "id": "<note_id>" }`
+  - 支持撤销待投递（`status === "queued"`）、未分配会话（`status === "unassigned"`），以及全部会话广播中已部分投递的留言（`scope === "global"` 且 `status === "delivered"`）。撤销后状态更新为 `cancelled`，对 `global` 广播会立即停止向尚未领取的其他会话继续投递。
+  - 响应 `data`：`{ "note": <updated_note_or_null> }`（若指定 `id` 不存在或已处于不可撤销状态，如单会话已投递/已过期/已取消，则 `note` 为 `null`）。
 
 已绑定聊天的 `run_command` 实际启动子进程时，Bridge 按原命令执行，仅通过环境变量 `GEMINI_BRIDGE_REPLY_ID` 提供回邮号。Bridge 不内置第三方自主 Agent 派单适配器。本机脚本可在继承的环境中执行 `gemini-bridge reply "构建完成"`，也可显式传入回邮号。使用自定义状态目录时，子进程会继承 `GEMINI_BRIDGE_STATE_DIR`。
 

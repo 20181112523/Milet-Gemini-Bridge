@@ -2,15 +2,15 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Connect Gemini Web and the official Gemini Desktop client to your **Linux or Windows** machine so Gemini can read projects, edit files, inspect Git repos, and run local commands—while you review diffs, approve one action at a time, or stop running commands right from the conversation.
+Connect Gemini Web and the official Gemini Desktop client to your **Linux, macOS, or Windows** machine so Gemini can read projects, edit files, inspect Git repos, and run local commands—while you review diffs, approve one action at a time, or stop running commands right from the conversation.
 
-Zero port-forwarding and zero VPS required: works out of the box with a free **Cloudflare Quick Tunnel**, or bring your own reverse proxy / Tailscale Funnel / Cloudflare Named Tunnel via `serve`.
+Zero port-forwarding and zero VPS required: works out of the box with a free **Cloudflare Quick Tunnel** (with automatic `localhost.run` SSH fallback on 429/unavailability), or bring your own reverse proxy / Tailscale Funnel / Cloudflare Named Tunnel via `serve` or `tunnel`.
 
 ## Paste to Your Local Agent to Install
 
 > Please install the latest official release of https://github.com/Sword-New-New/Gemini-Bridge using its one-click bootstrap script (`scripts/bootstrap.ps1` on Windows, `scripts/bootstrap.sh` on Linux/macOS). Do not ask me to copy a Chrome Extension ID—v0.2.0+ uses a fixed pre-registered ID. Let me pick a test folder and guide me through pairing with Gemini (if Cloudflare Quick Tunnel hits 429, let it auto-fallback or use `--tunnel-provider localhost.run`). Set read permissions to allow and write permissions to ask for the test project. Finally, verify with a new file: confirm it does not exist before approval, and can be read back with the expected content only after I click "Allow once". I will handle login and authorization confirmations myself.
 
-Supports **Linux and Windows**. Optional headless web preview is available on both platforms, and Godot playtesting/recording is verified on Linux. Web screenshots are saved locally alongside console/network diagnostics; if Gemini Web occasionally fails to read an MCP image block directly, attach the saved screenshot file to the chat.
+Supports **Linux, macOS, and Windows**. Optional headless web preview is available across platforms, the standalone Desktop Companion targets Windows, and Godot playtesting/recording is verified on Linux. Web screenshots are saved locally alongside console/network diagnostics; if Gemini Web occasionally fails to read an MCP image block directly, attach the saved screenshot file to the chat.
 
 ## Key Features
 
@@ -24,7 +24,11 @@ Supports **Linux and Windows**. Optional headless web preview is available on bo
   - Opens to a clean summary (**Ask** / **Auto-allow** plus an independent *Auto-skip web consent* toggle synced across tabs), while granular per-action three-state toggles live inside a collapsed *More Settings* drawer (with one-click revocation of approved command prefixes).
   - Custom exceptions (e.g., auto-allow delete or a specific command prefix) are surfaced directly in the summary so you always know your current risk posture.
   - *Auto-skip web consent* is **off by default** and controlled independently (once enabled, it skips all confirmation cards on the Gemini page, including other cloud apps and run-command cards) and requires explicit confirmation before enabling.
-- **Single-Codebase MV3 Extension**: Zero-dependency build outputs packages for both **Firefox** (Mozilla AMO signed `.xpi` on Releases) and **Chrome / Edge / Brave** with minimal permissions (`https://gemini.google.com/*`, `nativeMessaging`, and local `storage`). **Zero telemetry, zero data collection.**
+- **Per-Chat Workspace Binding & Session Modes**: Independently bind each Gemini chat tab to a different registered workspace without changing the global default, and tighten per-chat safety modes (**Inherit** / **Read-only** / **Ask** / **Paused**) independently per conversation.
+- **Mid-Run Live Notes & Steer (`note` / `steer`)**: Queue live notes or steering instructions for the current chat—or broadcast across all chats—while Gemini is working, plus `gemini-bridge reply` receipts from local scripts.
+- **Interactive File Cards (`GB_FILES_V1`)**: Successful file tools issue chat-scoped `fileRef` tokens rendered inline as one-click cards that highlight the file or folder in your OS file manager (strictly reveal, never execute).
+- **Bilingual UI (English & 简体中文)**: Unified `auto` / `en` / `zh-CN` language preference synced across the browser extension, side panel, and Desktop Companion.
+- **Single-Codebase MV3 Extension**: Zero-dependency build outputs packages for both **Firefox** (Mozilla AMO signed `.xpi` on Releases) and **Chrome / Edge / Brave** with minimal permissions (`https://gemini.google.com/*`, `nativeMessaging`, local `storage`, plus `sidePanel` on Chromium). **Zero telemetry, zero data collection.**
 - **Modular Plugin Architecture**: The core stays lean with no browser-engine or game-engine dependencies. Install optional plugins like `plugins/web` (local headless Chromium screenshots & console/network diagnostics) or `plugins/godot` as needed—permission switches appear automatically in *More Settings*.
 - **Standalone Desktop Companion (Windows)**: Run `gemini-bridge app` for a native window and system tray that shares the local control plane in-process (no extra HTTP control port). Start/stop `tunnel` or `serve`, configure a Cloudflare Named Tunnel, or enable 256-bit secret-URL mode for direct pairing with the official Windows Gemini desktop client without external browser OAuth redirects.
 
@@ -43,12 +47,13 @@ Supports **Linux and Windows**. Optional headless web preview is available on bo
 ├── plugins/
 │   ├── web/            # Optional plugin: loopback web preview, interaction, screenshots & diagnostics
 │   └── godot/          # Optional plugin: Godot playtesting, recording & runtime inspection
-├── scripts/            # Linux / Windows install scripts & unified verification (check.py)
+├── scripts/            # Linux / macOS / Windows install scripts & unified verification (check.py)
 ├── skills/
 │   └── gemini-bridge-local-code/
 │       └── SKILL.md    # Optional lightweight skill template for reliable local-code MCP routing
 └── docs/
-    └── PROTOCOL.md     # Native Messaging v1 & plugin extension contract
+    ├── PROTOCOL.md                # Native Messaging v1 & plugin extension contract
+    └── CLOUDFLARE_NAMED_TUNNEL.md # Step-by-step Cloudflare Named Tunnel fixed-domain guide
 ```
 
 ---
@@ -123,7 +128,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Desktop -Shortcu
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 ```
 
-Open a new terminal after installation. On **Linux**:
+Open a new terminal after installation. On **Linux / macOS**:
 
 ```bash
 # Base installation (auto-registers Firefox + fixed Chromium Extension ID)
@@ -142,15 +147,19 @@ bash scripts/install.sh --godot
 # Register a local project directory (optionally pass --tasks-file for preset tasks)
 gemini-bridge add /path/to/your-project
 
-# Start the local MCP service + free Cloudflare Quick Tunnel (requires cloudflared)
+# Start the local MCP service + free temporary HTTPS tunnel
+# (tries Cloudflare Quick Tunnel first; auto-falls back to localhost.run over SSH if cloudflared is missing or hits HTTP 429)
 gemini-bridge tunnel
+
+# Or force a specific temporary tunnel provider: auto | cloudflare | localhost.run
+gemini-bridge tunnel --tunnel-provider localhost.run
 ```
 
-On Windows, register projects with e.g. `gemini-bridge add "D:\MyProject"`. Quick Tunnel URLs change on restart and require reconnecting in Gemini.
+On Windows, register projects with e.g. `gemini-bridge add "D:\MyProject"` (or add/remove workspaces live in the extension or Desktop Companion UI). Temporary tunnel URLs change on restart and require updating the `/mcp` URL in Gemini, **while existing chats preserve continuity via automatic / one-click session ticket rebinding**: after reconnecting, opening or clicking *Insert token* / *Activate* in an existing chat automatically rebinds its session ticket, session mode, and bound workspace to the new connection.
 
 Paste the printed `/mcp` HTTPS URL into Gemini's Custom Connected App (MCP) settings. On first pairing, run `gemini-bridge approve <PAIRING_CODE>` in your terminal to authorize locally, then refresh Gemini—the control island turns green when connected.
 
-> **Bring your own gateway**: Prefer your own HTTPS reverse proxy, Tailscale Funnel, or loopback-only setup? Use `gemini-bridge serve --origin https://your-domain.example`. If Quick Tunnel hits **HTTP 429 rate limits** or you want a fixed Cloudflare domain, pass `--tunnel-token <TOKEN> --origin https://your-domain.example` to `tunnel` or `app` (prefer setting `GEMINI_BRIDGE_TUNNEL_TOKEN` via environment variable; see the step-by-step [Cloudflare Named Tunnel Guide](docs/CLOUDFLARE_NAMED_TUNNEL.md)).
+> **Bring your own gateway**: Prefer your own HTTPS reverse proxy, Tailscale Funnel, or loopback-only setup? Use `gemini-bridge serve --origin https://your-domain.example`. For a permanent custom Cloudflare domain that survives restarts without updating `/mcp` (or when Quick Tunnel hits HTTP 429 and you want a fixed domain instead of `localhost.run` fallback), pass `--tunnel-token <TOKEN> --origin https://your-domain.example` to `tunnel` or `app` (prefer setting `GEMINI_BRIDGE_TUNNEL_TOKEN` via environment variable; see the step-by-step [Cloudflare Named Tunnel Guide](docs/CLOUDFLARE_NAMED_TUNNEL.md)).
 > For the official Windows desktop client, launch `gemini-bridge app` (or the desktop shortcut) to manage `tunnel`/`serve`, optionally enable *Secret-URL mode* (no browser OAuth redirect), and copy the MCP URL with one click. Never sync your local state directory to cloud drives. See [backend/README.md](backend/README.md) for full CLI and test documentation.
 
 ### 4. Activate & Verify in a New Chat
@@ -183,7 +192,7 @@ On an interactive Windows desktop, `list_windows` enumerates visible, non-minimi
 
 The core ships without browser-engine or game-engine dependencies. Enable plugins on demand:
 
-- **Web Preview & Screenshots (`plugins/web`)**: Install with `--web` to enable `web_screenshot`, `web_open`, `web_interact`, and `web_close`. Runs a sandboxed headless Chromium restricted strictly to same-origin local loopback URLs (blocking cross-port, external, and `file://` navigation), returning crisp WebP screenshots plus console, page, and network errors. See [plugins/web/README.md](plugins/web/README.md).
+- **Web Preview & Screenshots (`plugins/web`)**: Install with `--web` on Linux/macOS (`-Web` on Windows `install.ps1`, or `$env:GEMINI_BRIDGE_WEB = '1'` with `bootstrap.ps1`) to enable `web_screenshot`, `web_open`, `web_interact`, and `web_close`. Runs a sandboxed headless Chromium restricted strictly to same-origin local loopback URLs (blocking cross-port, external, and `file://` navigation), returning crisp WebP screenshots plus console, page, and network errors. See [plugins/web/README.md](plugins/web/README.md).
 - **Godot Playtesting & Inspection (`plugins/godot`)**: Install with `--godot` to launch isolated Godot sessions, send bounded input sequences, capture screenshots/clips, and inspect runtime state. See [plugins/godot/README.md](plugins/godot/README.md).
 
 After installing a plugin and restarting `gemini-bridge`, its three-state permission switch appears automatically under *More Settings*.
