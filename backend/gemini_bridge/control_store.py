@@ -19,56 +19,86 @@ KEYS = {"read", "write", "delete", "push", "power"}
 TTL = 600
 
 
+def _is_sqlite_busy(exc: sqlite3.OperationalError) -> bool:
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg
+
+
+def _ensure_wal_mode(path, *, retries: int = 25) -> None:
+    """Switch SQLite DB to WAL mode safely under concurrent initialization."""
+    for attempt in range(retries):
+        try:
+            with closing(sqlite3.connect(path, timeout=5, isolation_level=None)) as db:
+                db.execute("PRAGMA busy_timeout=5000")
+                mode = db.execute("PRAGMA journal_mode").fetchone()
+                if not mode or str(mode[0]).lower() != "wal":
+                    db.execute("PRAGMA journal_mode=WAL")
+                db.execute("PRAGMA synchronous=NORMAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if not _is_sqlite_busy(exc) or attempt + 1 >= retries:
+                raise
+            time.sleep(min(0.01 * (attempt + 1), 0.1))
+
+
 class Store(NoteRouting):
     def __init__(self, path, *, note_instance=""):
         self.note_instance = note_instance
         self.path = path
         self.directory = Path(path).parent
-        with closing(sqlite3.connect(self.path, timeout=5, isolation_level=None)) as db:
-            db.execute("PRAGMA busy_timeout=5000")
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("PRAGMA synchronous=NORMAL")
+        _ensure_wal_mode(self.path)
+        for attempt in range(25):
+            try:
+                self._init_schema()
+                break
+            except sqlite3.OperationalError as exc:
+                if not _is_sqlite_busy(exc) or attempt + 1 >= 25:
+                    raise
+                time.sleep(min(0.01 * (attempt + 1), 0.1))
+
+    def _init_schema(self):
+        ddl = (
+            "CREATE TABLE IF NOT EXISTS connections(id TEXT PRIMARY KEY,label TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS catalogs(instance TEXT PRIMARY KEY,data TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS current_links(instance TEXT,cid TEXT,PRIMARY KEY(instance,cid))",
+            "CREATE TABLE IF NOT EXISTS chat_sessions("
+            "cid TEXT NOT NULL, chat_path TEXT NOT NULL, token TEXT NOT NULL UNIQUE,"
+            "mode TEXT NOT NULL DEFAULT 'inherit', project TEXT, revision INTEGER NOT NULL DEFAULT 1,"
+            "PRIMARY KEY(cid,chat_path))",
+            "CREATE TABLE IF NOT EXISTS policies(cid TEXT,project TEXT,revision INTEGER,data TEXT,"
+            "PRIMARY KEY(cid,project))",
+            "CREATE TABLE IF NOT EXISTS approvals("
+            "id TEXT PRIMARY KEY, instance TEXT, cid TEXT, project TEXT, action TEXT,"
+            "targets TEXT, impact TEXT, diff TEXT, args TEXT, snapshot TEXT, revision INTEGER,"
+            "created REAL, expires REAL, status TEXT, result TEXT, session_token TEXT)",
+            "CREATE INDEX IF NOT EXISTS approvals_state ON approvals(instance,status)",
+            "CREATE TABLE IF NOT EXISTS owner_notes("
+            "id TEXT PRIMARY KEY, cid TEXT NOT NULL, text TEXT NOT NULL, mode TEXT NOT NULL,"
+            "status TEXT NOT NULL, created_at REAL NOT NULL, delivered_at REAL, delivered_tool TEXT,"
+            "sender TEXT NOT NULL DEFAULT 'owner')",
+            "CREATE INDEX IF NOT EXISTS owner_notes_queue ON owner_notes(status,created_at)",
+            "CREATE TABLE IF NOT EXISTS activity("
+            "seq INTEGER PRIMARY KEY AUTOINCREMENT, aid TEXT, cid TEXT, project TEXT,"
+            "action TEXT, status TEXT, created REAL, summary TEXT, log TEXT)",
+            "CREATE TABLE IF NOT EXISTS active_tool_calls("
+            "instance TEXT NOT NULL, id TEXT NOT NULL, project TEXT NOT NULL,"
+            "action TEXT NOT NULL, started REAL NOT NULL, summary TEXT, chat_path TEXT,"
+            "PRIMARY KEY(instance,id))",
+            "CREATE TABLE IF NOT EXISTS local_job_controls("
+            "instance TEXT, id TEXT, approval_id TEXT, cid TEXT, requested INTEGER DEFAULT 0,"
+            "finished REAL, outcome TEXT, PRIMARY KEY(instance,id))",
+            "CREATE TABLE IF NOT EXISTS last_tool_calls("
+            "instance TEXT PRIMARY KEY, id TEXT NOT NULL, project TEXT NOT NULL,"
+            "action TEXT NOT NULL, status TEXT NOT NULL, finished REAL NOT NULL, summary TEXT, chat_path TEXT)",
+            "CREATE TABLE IF NOT EXISTS handles("
+            "id TEXT, kind TEXT, cid TEXT, project TEXT, permission TEXT, target TEXT,"
+            "session_token TEXT, PRIMARY KEY(id,kind))",
+            "CREATE TABLE IF NOT EXISTS window_captures("
+            "path TEXT PRIMARY KEY, cid TEXT NOT NULL, project TEXT NOT NULL, expires REAL NOT NULL)",
+        )
         with self.tx() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS connections(id TEXT PRIMARY KEY,label TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS catalogs(instance TEXT PRIMARY KEY,data TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS current_links(instance TEXT,cid TEXT,PRIMARY KEY(instance,cid));
-                CREATE TABLE IF NOT EXISTS chat_sessions(
-                    cid TEXT NOT NULL, chat_path TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
-                    mode TEXT NOT NULL DEFAULT 'inherit', project TEXT, revision INTEGER NOT NULL DEFAULT 1,
-                    PRIMARY KEY(cid,chat_path));
-                CREATE TABLE IF NOT EXISTS policies(cid TEXT,project TEXT,revision INTEGER,data TEXT,
-                    PRIMARY KEY(cid,project));
-                CREATE TABLE IF NOT EXISTS approvals(
-                    id TEXT PRIMARY KEY, instance TEXT, cid TEXT, project TEXT, action TEXT,
-                    targets TEXT, impact TEXT, diff TEXT, args TEXT, snapshot TEXT, revision INTEGER,
-                    created REAL, expires REAL, status TEXT, result TEXT, session_token TEXT);
-                CREATE INDEX IF NOT EXISTS approvals_state ON approvals(instance,status);
-                CREATE TABLE IF NOT EXISTS owner_notes(
-                    id TEXT PRIMARY KEY, cid TEXT NOT NULL, text TEXT NOT NULL, mode TEXT NOT NULL,
-                    status TEXT NOT NULL, created_at REAL NOT NULL, delivered_at REAL, delivered_tool TEXT,
-                    sender TEXT NOT NULL DEFAULT 'owner');
-                CREATE INDEX IF NOT EXISTS owner_notes_queue ON owner_notes(status,created_at);
-                CREATE TABLE IF NOT EXISTS activity(
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, aid TEXT, cid TEXT, project TEXT,
-                    action TEXT, status TEXT, created REAL, summary TEXT, log TEXT);
-                CREATE TABLE IF NOT EXISTS active_tool_calls(
-                    instance TEXT NOT NULL, id TEXT NOT NULL, project TEXT NOT NULL,
-                    action TEXT NOT NULL, started REAL NOT NULL, summary TEXT, chat_path TEXT,
-                    PRIMARY KEY(instance,id));
-                CREATE TABLE IF NOT EXISTS local_job_controls(
-                    instance TEXT, id TEXT, approval_id TEXT, cid TEXT, requested INTEGER DEFAULT 0,
-                    finished REAL, outcome TEXT, PRIMARY KEY(instance,id));
-                CREATE TABLE IF NOT EXISTS last_tool_calls(
-                    instance TEXT PRIMARY KEY, id TEXT NOT NULL, project TEXT NOT NULL,
-                    action TEXT NOT NULL, status TEXT NOT NULL, finished REAL NOT NULL, summary TEXT, chat_path TEXT);
-                CREATE TABLE IF NOT EXISTS handles(
-                    id TEXT, kind TEXT, cid TEXT, project TEXT, permission TEXT, target TEXT,
-                    session_token TEXT, PRIMARY KEY(id,kind));
-                CREATE TABLE IF NOT EXISTS window_captures(
-                    path TEXT PRIMARY KEY, cid TEXT NOT NULL, project TEXT NOT NULL, expires REAL NOT NULL);
-            """)
-        with self.tx() as db:
+            for stmt in ddl:
+                db.execute(stmt)
             self.migrate_notes(db)
             cols = {row["name"] for row in db.execute("PRAGMA table_info(chat_sessions)").fetchall()}
             if "mode" not in cols:

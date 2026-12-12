@@ -319,7 +319,9 @@ class Resolver:
                     isinstance(sess, dict)
                     and sess.get("token")
                     and row["session_token"] == sess["token"]
-                    and self.store.is_gemini_sibling(db, cid, row["cid"])
+                    and self.store.is_gemini_sibling(
+                        db, cid, row["cid"], instance=self.store.note_instance or None
+                    )
                     and self.store.resolve_chat_session(db, cid, sess["token"]) is not None
                 ):
                     allowed = True

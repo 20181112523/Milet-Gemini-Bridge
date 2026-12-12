@@ -58,6 +58,28 @@ def ensure_secret_url_token(directory, *, rotate: bool = False) -> str:
     return token
 
 
+def _is_sqlite_busy(exc: sqlite3.OperationalError) -> bool:
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg
+
+
+def _ensure_wal_mode(path, *, retries: int = 25) -> None:
+    """Switch SQLite DB to WAL mode safely under concurrent initialization."""
+    for attempt in range(retries):
+        try:
+            with closing(sqlite3.connect(path, timeout=5, isolation_level=None)) as db:
+                db.execute("PRAGMA busy_timeout=5000")
+                mode = db.execute("PRAGMA journal_mode").fetchone()
+                if not mode or str(mode[0]).lower() != "wal":
+                    db.execute("PRAGMA journal_mode=WAL")
+                db.execute("PRAGMA synchronous=NORMAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if not _is_sqlite_busy(exc) or attempt + 1 >= retries:
+                raise
+            time.sleep(min(0.01 * (attempt + 1), 0.1))
+
+
 class OwnerAuth:
     def __init__(self, database, issuer, scope_hint, *, extra_connections=None):
         self.database = database
@@ -66,14 +88,19 @@ class OwnerAuth:
         self.scope_hint = scope_hint
         self.ticket_binding = None
         self.extra_connections = dict(extra_connections or {})
-        with closing(sqlite3.connect(self.database, timeout=5, isolation_level=None)) as db:
-            db.execute("PRAGMA busy_timeout=5000")
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("PRAGMA synchronous=NORMAL")
-        with self.tx() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS records(
-                kind TEXT, k TEXT, client TEXT, expiry INTEGER, data TEXT,
-                PRIMARY KEY(kind,k))""")
+        _ensure_wal_mode(self.database)
+        for attempt in range(25):
+            try:
+                with self.tx() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("""CREATE TABLE IF NOT EXISTS records(
+                        kind TEXT, k TEXT, client TEXT, expiry INTEGER, data TEXT,
+                        PRIMARY KEY(kind,k))""")
+                break
+            except sqlite3.OperationalError as exc:
+                if not _is_sqlite_busy(exc) or attempt + 1 >= 25:
+                    raise
+                time.sleep(min(0.01 * (attempt + 1), 0.1))
 
     def db(self):
         conn = sqlite3.connect(self.database, timeout=5)

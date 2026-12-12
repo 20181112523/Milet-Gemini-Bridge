@@ -810,6 +810,16 @@ class ChatTicketTests(unittest.TestCase):
                     permissions.resolver.handle("link-a2", "task", "job-1", session=sess2)
                 with self.assertRaises(PermissionError):
                     permissions.resolver.handle("cli-1", "task", "job-1", session=sess1)
+                # Stale-instance current_links rows must not allow cross-sibling handle access once revoked on active instance.
+                with store.tx() as db:
+                    db.execute("INSERT OR REPLACE INTO current_links VALUES (?,?)", ("https://stale-origin.example", "link-a1"))
+                    db.execute("INSERT OR REPLACE INTO current_links VALUES (?,?)", ("https://stale-origin.example", "link-a2"))
+                    db.execute("DELETE FROM current_links WHERE instance=? AND cid=?", (origin, "link-a1"))
+                with self.assertRaises(PermissionError):
+                    permissions.resolver.handle("link-a2", "task", "job-1", session=sess1)
+                with store.tx() as db:
+                    db.execute("DELETE FROM current_links WHERE instance=?", ("https://stale-origin.example",))
+                    db.execute("INSERT OR REPLACE INTO current_links VALUES (?,?)", (origin, "link-a1"))
 
                 # 4. Transfer tickets are bound to chat session state and invalidated when disabled/changed.
                 dl_res = await permissions.call(

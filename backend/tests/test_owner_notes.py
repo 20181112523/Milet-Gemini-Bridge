@@ -21,7 +21,7 @@ from gemini_bridge.cli import main as cli
 from gemini_bridge.control_store import Problem, Store
 from gemini_bridge.i18n import save_ui_lang_pref
 from gemini_bridge.native_host import dispatch
-from gemini_bridge.owner_auth import secret_connection_id
+from gemini_bridge.owner_auth import OwnerAuth, secret_connection_id
 from gemini_bridge.service import build_app
 
 
@@ -75,6 +75,27 @@ class OwnerNotesTests(unittest.TestCase):
         self.assertEqual((old["id"], old["text"], old["from"]), ("old", "旧留言", "owner"))
         self.assertEqual(second.claim_pending_notes("A", "read_file"), [])
         self.assertEqual((old["scope"], old["status"]), ("unassigned", "unassigned"))
+
+    def test_concurrent_store_and_owner_auth_wal_init_stress(self):
+        for round_idx in range(15):
+            store_path = self.state / f"concurrent-store-{round_idx}.sqlite3"
+            with closing(sqlite3.connect(store_path)) as db, db:
+                db.execute("CREATE TABLE IF NOT EXISTS dummy(id INTEGER PRIMARY KEY)")
+            with ThreadPoolExecutor(4) as pool:
+                stores = list(pool.map(lambda _: Store(store_path), range(4)))
+            with stores[0].read_tx() as db:
+                self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
+
+            auth_path = self.state / f"concurrent-auth-{round_idx}.sqlite3"
+            with closing(sqlite3.connect(auth_path)) as db, db:
+                db.execute("CREATE TABLE IF NOT EXISTS dummy(id INTEGER PRIMARY KEY)")
+            with ThreadPoolExecutor(4) as pool:
+                auths = list(pool.map(
+                    lambda _: OwnerAuth(auth_path, "https://stress.example", "fixture"),
+                    range(4),
+                ))
+            with auths[0].tx() as db:
+                self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
 
     def test_cancel_and_expire(self):
         with patch("gemini_bridge.control_store.time.time", return_value=10):
