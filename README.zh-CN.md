@@ -69,7 +69,7 @@ irm https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/b
 默认会同时装好 **桌面审批伴侣 + 桌面快捷方式 + `cloudflared` + 预注册的浏览器扩展目录**（`%LOCALAPPDATA%\GeminiBridge\extension\chromium`）：
 - **使用官方 Windows Gemini 桌面客户端**：直接双击桌面上的 **Gemini Bridge** 快捷方式，界面内添加项目目录、启动隧道并复制 `/mcp` 地址即可，无需安装浏览器扩展。
 - **使用 Chrome / Edge / Brave 网页版**：打开 `chrome://extensions`（或 `edge://extensions`）→ 开启「开发者模式」→「加载已解压的扩展程序」→ 选中终端打印的 `%LOCALAPPDATA%\GeminiBridge\extension\chromium` 目录即可生效（无需复制扩展 ID，也无需重跑脚本）。
-- 如需顺带安装网页截图插件，先执行 `$env:GEMINI_BRIDGE_WEB = '1'` 再运行上方命令；如需指定版本，可设置 `$env:GEMINI_BRIDGE_VERSION = 'v0.2.2'`。
+- 如需顺带安装网页截图插件，先执行 `$env:GEMINI_BRIDGE_WEB = '1'` 再运行上方命令；如需指定版本，可设置 `$env:GEMINI_BRIDGE_VERSION = 'v0.2.3'`。
 
 ### Linux / macOS
 

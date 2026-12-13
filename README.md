@@ -71,7 +71,7 @@ irm https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/b
 By default on Windows, this installs the **Desktop Companion + Desktop shortcut + `cloudflared` + pre-registered Chromium extension** (`%LOCALAPPDATA%\GeminiBridge\extension\chromium`):
 - **Official Windows Gemini desktop client**: Double-click the **Gemini Bridge** Desktop shortcut to add a project folder, start the tunnel, and copy the `/mcp` URL—no browser extension required.
 - **Chrome / Edge / Brave web UI**: Open `chrome://extensions` (or `edge://extensions`) → enable **Developer mode** → **Load unpacked** → select `%LOCALAPPDATA%\GeminiBridge\extension\chromium` (the Extension ID is already pre-registered).
-- Optional plugins: set `$env:GEMINI_BRIDGE_WEB = '1'` before running the command above; pin a specific tag with `$env:GEMINI_BRIDGE_VERSION = 'v0.2.2'`.
+- Optional plugins: set `$env:GEMINI_BRIDGE_WEB = '1'` before running the command above; pin a specific tag with `$env:GEMINI_BRIDGE_VERSION = 'v0.2.3'`.
 
 ### Linux / macOS
 

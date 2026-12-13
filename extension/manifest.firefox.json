@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gemini Bridge",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "在 Gemini 网页内原生管控本机 MCP 权限、逐次审批与操作活动记录。",
   "browser_specific_settings": {
     "gecko": {
