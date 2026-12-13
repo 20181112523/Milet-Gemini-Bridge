@@ -2428,6 +2428,48 @@ function makeDoc(...cards) {
   assert.equal(doc.querySelectorAll('[data-gb-path-reveal="1"]').length, 0, "destroy 后必须移除所有路径打开按钮");
   assert.equal(doc.querySelector('[data-gb-path-toast="1"]'), null, "destroy 后必须移除路径错误提示");
 
+  // 连接身份只记住手动选择；离线或回退到第一项不能覆盖偏好。
+  {
+    let saved = "";
+    const first = mockDash.connections[0];
+    const second = { id: "conn_2", label: "Gemini · second" };
+    let connections = [first, second];
+    async function mountSettings() {
+      const page = makeDoc();
+      globalThis.document = page;
+      const ov = mountGeminiBridgeOverlay({
+        transport: {
+          ...transport,
+          preferredConnectionId: saved,
+          setPreferredConnectionId: (id) => { saved = id; },
+          getDashboard: async () => ({ ...mockDash, connections }),
+        },
+        shadowMode: "open",
+      });
+      await ov.refresh();
+      ov.openDrawer("settings");
+      const shadow = page.querySelector('[data-gemini-bridge-host="top"]')._shadow;
+      shadow.querySelector(".gb-more-toggle").click();
+      return { ov, select: () => shadow.querySelector('[aria-label="连接身份"]') };
+    }
+    const initial = await mountSettings();
+    initial.select().value = second.id;
+    initial.select().dispatchEvent({ type: "change" });
+    assert.equal(saved, second.id);
+    initial.ov.destroy();
+
+    const reopened = await mountSettings();
+    const selected = () => Array.from(reopened.select().children).find((opt) => opt.selected)?.getAttribute("value");
+    assert.equal(selected(), second.id);
+    connections = [];
+    await reopened.ov.refresh();
+    connections = [first, { id: "conn_3", label: "Gemini · third" }];
+    await reopened.ov.refresh();
+    assert.equal(selected(), first.id);
+    assert.equal(saved, second.id);
+    reopened.ov.destroy();
+  }
+
   // 9D-2：同段目录继承（完整路径 & 裸文件名）与孤立裸文件名宁缺毋滥
   {
     const inheritDoc = makeDoc();
