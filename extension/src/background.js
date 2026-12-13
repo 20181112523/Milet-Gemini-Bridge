@@ -210,7 +210,7 @@ async function handleOperation(message, sender) {
   const op = message?.op;
   switch (op) {
     case "dashboard.get":
-      return getDashboard();
+      return getDashboard(message.chatPath);
     case "path.reveal":
       return revealPath(message.path, message.projectId);
     case "fileCards.resolve":

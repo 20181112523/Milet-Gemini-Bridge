@@ -320,14 +320,20 @@ class Store(NoteRouting):
                 "revision": row["revision"],
             }
 
-    def list_chat_sessions(self, instance):
+    def list_chat_sessions(self, instance, chat_path=None):
         with self.tx() as db:
-            rows = db.execute(
+            select = (
                 "SELECT cid, chat_path, mode, project, revision FROM chat_sessions "
                 "WHERE cid IN (SELECT cid FROM current_links WHERE instance=?) "
-                "AND chat_path NOT LIKE 'draft:%' ORDER BY rowid DESC LIMIT 50",
-                (instance,),
-            ).fetchall()
+                "AND chat_path NOT LIKE 'draft:%'"
+            )
+            rows = db.execute(select + " ORDER BY rowid DESC LIMIT 50", (instance,)).fetchall()
+            if chat_path is not None:
+                seen = {(r["cid"], r["chat_path"]) for r in rows}
+                rows.extend(
+                    r for r in db.execute(select + " AND chat_path=?", (instance, chat_path))
+                    if (r["cid"], r["chat_path"]) not in seen
+                )
             return [
                 {
                     "cid": r["cid"],

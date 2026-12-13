@@ -1853,13 +1853,32 @@ function makeDoc(...cards) {
     const ticketRequests = [];
     const dashboard = await transport.getDashboard();
     dashboard.capabilities.sessionTickets = true;
+    dashboard.capabilities.sessionProjects = true;
+    dashboard.projects.push({ id: "draft-project", path: "/workspace/draft-project", tasks: [] });
+    const projectRequests = [];
     const ticketOverlay = mountGeminiBridgeOverlay({ shadowMode: "open", transport: {
       ...transport, getDashboard: async () => dashboard,
-      chatTicket: async (...args) => { ticketRequests.push(args); return { sessionToken: token }; },
+      chatTicket: async (...args) => { ticketRequests.push(args); return { sessionToken: token, project: "demo-app" }; },
+      setSessionProject: async (cid, path, project) => {
+        projectRequests.push({ cid, path, project });
+        if (projectRequests.length === 1) throw new Error("Workspace save unavailable");
+        return { cid, path, project, mode: "inherit", revision: 2 };
+      },
     }});
     await new Promise(resolve => setTimeout(resolve, 40));
+    const ticketBottom = ticketScene.doc.querySelector('[data-gemini-bridge-host="bottom"]')._shadow;
+    const ticketTop = ticketScene.doc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
+    ticketBottom.querySelector('[data-action="open-settings"]').click();
+    ticketTop.querySelector(".gb-proj-trigger").click();
+    ticketTop.querySelectorAll(".gb-proj-item").find((el) => el.textContent.includes("draft-project")).click();
+    await ticketOverlay.activateConnector();
+    assert.equal(projectRequests.length, 1);
+    assert.ok(!ticketScene.editor.value.includes(token), "未保存工作区时不能填入凭证");
     const activated = await ticketOverlay.activateConnector();
-    assert.equal(activated.status, "activated");
+    assert.equal(projectRequests.length, 2);
+    assert.deepEqual(projectRequests[0], projectRequests[1]);
+    assert.equal(projectRequests[1].project, "draft-project");
+    assert.equal(activated.status, "already_active");
     assert.equal(ticketRequests[0][0], "conn-1");
     assert.match(ticketRequests[0][1], /^draft:/);
     assert.ok(ticketScene.editor.value.includes("保留这句"));
@@ -3824,11 +3843,12 @@ function makeDoc(...cards) {
     { cid: "conn_1", path: "/app/chat-b", mode: "inherit", project: "beta", revision: 2 },
   ];
   const projCalls = [];
+  let finishSave;
   const ov = mountGeminiBridgeOverlay({
     transport: {
       mode: "extension",
       browserKind: "chromium",
-      getDashboard: async () => ({
+      getDashboard: async (chatPath) => ({
         service: { state: "ready" },
         enforcement: "active",
         registry: "ready",
@@ -3861,7 +3881,8 @@ function makeDoc(...cards) {
         activeCalls: [],
         lastToolCall: null,
         ownerNotes: [],
-        chatSessions: liveSessions.map((s) => ({ ...s })),
+        chatSessions: liveSessions.filter((s) => s.path !== "/app/chat-b" || s.path === chatPath)
+          .map((s) => ({ ...s })),
       }),
       listApprovals: async () => ({ items: [] }),
       listActivity: async () => ({ items: [], nextCursor: null }),
@@ -3869,6 +3890,7 @@ function makeDoc(...cards) {
       decideApproval: async () => ({}),
       setSessionProject: async (cid, path, project) => {
         projCalls.push({ cid, path, project });
+        await new Promise((resolve) => { finishSave = resolve; });
         const target = liveSessions.find((s) => s.cid === cid && s.path === path);
         if (target) {
           target.project = project;
@@ -3904,13 +3926,24 @@ function makeDoc(...cards) {
     projTrigger.click();
     const betaOption = topShadow.querySelectorAll(".gb-proj-item").find((el) => el.textContent.includes("beta"));
     assert.ok(betaOption, "下拉菜单应包含 beta 工作区");
+    const alphaOption = topShadow.querySelectorAll(".gb-proj-item").find((el) => el.textContent.includes("alpha"));
     betaOption.click();
+    assert.equal(topShadow.querySelector(".gb-proj-trigger").disabled, true);
+    alphaOption.click(); // Even a stale click must not change the selection while saving.
+    assert.ok(bottomShadow.querySelector('[data-action="open-settings"]').textContent.includes("alpha"));
+    finishSave();
     await new Promise((r) => setTimeout(r, 30));
     assert.deepEqual(projCalls, [{ cid: "conn_1", path: "/app/chat-a", project: "beta" }]);
     assert.ok(
       bottomShadow.querySelector('[data-action="open-settings"]')?.textContent.includes("beta"),
       "绑定 beta 后 chat-a 底栏应显示 beta"
     );
+
+    liveSessions[0].project = null;
+    liveSessions[0].revision++;
+    await ov.refresh(false);
+    assert.ok(bottomShadow.querySelector('[data-action="open-settings"]').textContent.includes("alpha"),
+      "清除当前会话绑定后，即使 beta 仍存在也应恢复默认工作区");
 
     // 4) 切到未登记凭证的 /app/chat-unregistered，底栏回到全局默认 alpha，且切换下拉仅在本地查看策略不误调后端报错
     globalThis.location.pathname = "/app/chat-unregistered";

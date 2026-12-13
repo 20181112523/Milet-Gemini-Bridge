@@ -5179,10 +5179,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     cancellingNoteIds: new Set(),
     sessionModeSaving: false,
     sessionProjectSaving: false,
+    sessionProjectWriteVersion: 0,
     lastSyncedSessionKey: "",
     lastSyncedSessionProject: null,
     pendingSessionProject: null,
-    pendingSessionProjectPath: "",
     lastAnimatedDrawerTab: null,
 
     // 风险勾选确认框状态：{ kind: "auto_all" | "skip_web", checked: boolean } | null
@@ -5818,7 +5818,19 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       .then(() => refreshAll(false, true))
       .catch(() => {});
   }
-  async function fillCurrentChatTicket(pathname, cid, fallbackDraftToken = null, { headerMode = false } = {}) {
+  async function fillCurrentChatTicket(...args) {
+    if (state.sessionProjectSaving) throw new Error(tr("overlay.errSessionProjectFailed"));
+    state.sessionProjectSaving = true;
+    renderTop();
+    try {
+      await fillCurrentChatTicketLocked(...args);
+    } finally {
+      state.sessionProjectSaving = false;
+      renderTop();
+    }
+  }
+
+  async function fillCurrentChatTicketLocked(pathname, cid, fallbackDraftToken = null, { headerMode = false } = {}) {
     const editor = findComposerEditor(document, cachedFound?.pill || null);
     if (!editor || !cid) throw new Error(tr("overlay.errSelectConnAndEditor"));
     let key = pathname;
@@ -5838,24 +5850,22 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
     }
     if (!reply?.sessionToken) reply = await transport.chatTicket(cid, key, draftToken);
-    if (
-      state.pendingSessionProject &&
-      state.pendingSessionProjectPath === pathname &&
-      !reply?.project &&
-      state.dashboard?.capabilities?.sessionProjects &&
-      typeof transport.setSessionProject === "function" &&
-      state.dashboard?.projects?.some((p) => p.id === state.pendingSessionProject)
-    ) {
-      const targetProj = state.pendingSessionProject;
-      state.pendingSessionProject = null;
-      state.pendingSessionProjectPath = "";
-      try {
-        await transport.setSessionProject(cid, key, targetProj);
-      } catch {}
-    }
-    if (destroyed || location.pathname !== pathname || cid !== state.selectedConnectionId ||
-        !editor.isConnected || editor !== findComposerEditor(document, cachedFound?.pill || null)) {
-      throw new Error(tr("overlay.errChatOrEditorSwitched"));
+    const assertCurrentEditor = () => {
+      if (destroyed || location.pathname !== pathname || cid !== state.selectedConnectionId ||
+          !editor.isConnected || editor !== findComposerEditor(document, cachedFound?.pill || null)) {
+        throw new Error(tr("overlay.errChatOrEditorSwitched"));
+      }
+    };
+    assertCurrentEditor();
+    const pending = state.pendingSessionProject;
+    if (pending?.cid === cid && pending.path === pathname) {
+      if (reply.project !== pending.project) {
+        if (!canBindSessionProject()) throw new Error(tr("overlay.errSessionProjectFailed"));
+        const updated = await transport.setSessionProject(cid, key, pending.project);
+        rememberSessionProject(updated);
+      }
+      assertCurrentEditor();
+      if (state.pendingSessionProject === pending) state.pendingSessionProject = null;
     }
     fillChatTicketDraft(editor, reply.sessionToken, document, { headerMode });
     if (isHomeUrlPath(pathname)) {
@@ -6928,6 +6938,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         state.pendingHomeActivatedAt = 0;
       }
       syncPolicySelection(true);
+      refreshAll(false, true);
       syncConnectorActiveState(false);
       renderBottom(true);
       if (state.drawerTab) renderTop();
@@ -7265,35 +7276,18 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         ? curSess.project
         : null;
     const sessionChanged = sessionKey !== state.lastSyncedSessionKey;
-    const serverBindingChanged = serverSessionProject !== state.lastSyncedSessionProject;
+    const serverBindingChanged = Boolean(curSess) && serverSessionProject !== state.lastSyncedSessionProject;
+    const pending = state.pendingSessionProject;
+    if (pending && (pending.path !== curPath || pending.cid !== state.selectedConnectionId)) {
+      state.pendingSessionProject = null;
+    }
     if (sessionChanged || serverBindingChanged) {
       state.lastSyncedSessionKey = sessionKey;
       state.lastSyncedSessionProject = serverSessionProject;
-      if (sessionChanged) {
-        const keepPendingFromHome =
-          Boolean(state.pendingSessionProject) &&
-          isHomeUrlPath(state.pendingSessionProjectPath) &&
-          !isHomeUrlPath(curPath) &&
-          Boolean(pendingHomeTicket);
-        if (!keepPendingFromHome) {
-          state.pendingSessionProject = null;
-          state.pendingSessionProjectPath = "";
-        }
-      }
-      if (serverSessionProject) {
-        state.selectedProjectId = serverSessionProject;
-        state.pendingSessionProject = null;
-        state.pendingSessionProjectPath = "";
-        forceReset = true;
-      } else if (sessionChanged) {
-        if (state.pendingSessionProject && dash.projects.some((p) => p.id === state.pendingSessionProject)) {
-          state.selectedProjectId = state.pendingSessionProject;
-        } else {
-          const def = dash.projects.find((p) => p.isDefault) ?? dash.projects[0];
-          state.selectedProjectId = def.id;
-        }
-        forceReset = true;
-      }
+      if (state.pendingSessionProject?.project === serverSessionProject) state.pendingSessionProject = null;
+      state.selectedProjectId = state.pendingSessionProject?.project || serverSessionProject ||
+        (dash.projects.find((p) => p.isDefault) ?? dash.projects[0]).id;
+      forceReset = true;
     }
     if (!dash.projects.some((p) => p.id === state.selectedProjectId)) {
       const def = dash.projects.find((p) => p.isDefault) ?? dash.projects[0];
@@ -7456,48 +7450,61 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
   }
 
+  function canBindSessionProject() {
+    return Boolean(state.selectedConnectionId && state.dashboard?.capabilities?.sessionProjects &&
+      typeof transport.setSessionProject === "function");
+  }
+
+  function rememberSessionProject(updated) {
+    state.sessionProjectWriteVersion++;
+    if (!updated || !state.dashboard || updated.path.startsWith("draft:")) return;
+    const sessions = state.dashboard.chatSessions ?? [];
+    state.dashboard.chatSessions = [
+      ...sessions.filter((s) => s.cid !== updated.cid || s.path !== updated.path), updated,
+    ];
+  }
+
   async function submitSessionProject(projectId) {
-    const dash = state.dashboard;
-    const cid = state.selectedConnectionId || dash?.connections?.[0]?.id || "";
+    if (state.sessionProjectSaving) return;
+    const cid = state.selectedConnectionId;
     const curPath = location.pathname || "/";
-    if (
-      !cid ||
-      !dash?.capabilities?.sessionProjects ||
-      typeof transport.setSessionProject !== "function"
-    ) {
+    const home = isHomeUrlPath(curPath);
+    const draftPath = home && pendingHomeTicket?.cid === cid ? homeDraftKey : null;
+    const curSess = currentChatSession();
+    const canBind = canBindSessionProject();
+    if (!canBind || (!curSess && !draftPath)) {
+      if (canBind) state.pendingSessionProject = { cid, path: curPath, project: projectId };
+      state.selectedProjectId = projectId;
+      syncPolicySelection(true);
+      renderAll();
       return;
     }
-    if (isHomeUrlPath(curPath)) {
-      state.pendingSessionProject = projectId || null;
-      state.pendingSessionProjectPath = curPath;
-      if (homeDraftKey && pendingHomeTicket && pendingHomeTicket.cid === cid) {
-        try {
-          await transport.setSessionProject(cid, homeDraftKey, projectId);
-        } catch {}
-      }
+    if (curSess?.project === projectId) {
+      state.pendingSessionProject = null;
+      state.selectedProjectId = projectId;
+      syncPolicySelection(true);
+      renderAll();
       return;
     }
-    const curSess = currentChatSession(dash);
-    if (!curSess) {
-      state.pendingSessionProject = projectId || null;
-      state.pendingSessionProjectPath = curPath;
-      return;
-    }
-    if (curSess.project === projectId || state.sessionProjectSaving) return;
     state.sessionProjectSaving = true;
-    curSess.project = projectId;
-    state.lastSyncedSessionProject = projectId;
     renderAll();
     try {
-      await transport.setSessionProject(cid, curPath, projectId);
-      showToast(tr("overlay.toastSessionProjectSet", { name: projectId }), "ok");
-      await refreshAll(false, true);
+      const updated = await transport.setSessionProject(cid, draftPath || curPath, projectId);
+      rememberSessionProject(updated);
+      if (!destroyed && location.pathname === curPath && state.selectedConnectionId === cid) {
+        state.pendingSessionProject = null;
+        state.selectedProjectId = projectId;
+        syncPolicySelection(true);
+        showToast(tr("overlay.toastSessionProjectSet", { name: projectId }), "ok");
+      }
     } catch (error) {
-      showToast(error?.message || tr("overlay.errSessionProjectFailed"), "error");
-      await refreshAll(false, true);
+      if (!destroyed) showToast(error?.message || tr("overlay.errSessionProjectFailed"), "error");
     } finally {
       state.sessionProjectSaving = false;
-      renderAll();
+      if (!destroyed) {
+        renderAll();
+        refreshAll(false, true);
+      }
     }
   }
 
@@ -8332,6 +8339,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         {
           type: "button",
           class: "gb-proj-trigger",
+          disabled: state.sessionProjectSaving,
           "aria-haspopup": "listbox",
           "aria-expanded": String(state.projectMenuOpen),
           "aria-label": allowWorkspaceAdd ? tr("overlay.switchWorkspaceAria") : tr("overlay.switchProjectAria"),
@@ -8397,6 +8405,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             {
               type: "button",
               class: "gb-proj-item",
+              disabled: state.sessionProjectSaving,
               role: "option",
               "aria-selected": String(selected),
               title: p.path || p.id,
@@ -8411,13 +8420,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             ]
           );
           item.addEventListener("click", () => {
-            state.selectedProjectId = p.id;
+            if (state.sessionProjectSaving) return;
             state.projectMenuOpen = false;
             state.riskConfirm = null;
             state.workspaceAddForm = null;
             state.removingProjectConfirmId = null;
-            syncPolicySelection(true);
-            renderAll();
             submitSessionProject(p.id);
           });
 
@@ -8468,6 +8475,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         {
           type: "button",
           class: "gb-proj-trigger",
+          disabled: state.sessionProjectSaving,
           "data-accent": "cobalt",
           "data-action": "open-workspace-add",
           "aria-label": tr("overlay.wsAddTitle"),
@@ -10882,7 +10890,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (state.loading && silent) return;
     state.loading = true;
     try {
-      const dash = await transport.getDashboard();
+      let dash, chatPath, projectWriteVersion;
+      do {
+        chatPath = location.pathname || "/";
+        projectWriteVersion = state.sessionProjectWriteVersion;
+        dash = await transport.getDashboard(isHomeUrlPath(chatPath) ? undefined : chatPath);
+        if (destroyed) return;
+      } while (chatPath !== (location.pathname || "/") || projectWriteVersion !== state.sessionProjectWriteVersion);
       state.dashboard = dash;
       if (dash?.uiLanguage) syncLangFromDashboard(dash.uiLanguage);
       state.transportError = null;
@@ -10981,6 +10995,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         st: state.dashboard?.service?.state,
         enf: state.dashboard?.enforcement,
         proj: state.selectedProjectId,
+        session: currentChatSession()?.revision ?? null,
         projs: (state.dashboard?.projects ?? []).map((p) => `${p.id}:${p.isDefault ? 1 : 0}`),
         wsAdd: Boolean(state.dashboard?.capabilities?.workspaceAdd),
         wsPick: Boolean(state.dashboard?.capabilities?.workspacePick),

@@ -25,7 +25,7 @@
 - 错误响应：`{ "v": 1, "ok": false, "error": { "code": "<string>", "message": "<string>" } }`
 
 ### 2.1 `dashboard.get`
-请求：`{ "v": 1, "op": "dashboard.get" }`
+请求：`{ "v": 1, "op": "dashboard.get" }`。可选的 `chatPath` 为当前 Gemini 聊天的路径；传入时，`chatSessions` 除最近 50 条外，还包含当前连接中路径完全匹配的已登记会话（去重，不含凭证）。
 
 响应 `data`：
 ```json

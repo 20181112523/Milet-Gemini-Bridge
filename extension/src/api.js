@@ -117,7 +117,18 @@ async function request(op, fields = {}) {
   return reply.data;
 }
 
-export const getDashboard = () => request("dashboard.get");
+let supportsDashboardChatPath = true;
+export async function getDashboard(chatPath) {
+  if (chatPath && supportsDashboardChatPath) {
+    try {
+      return await request("dashboard.get", { chatPath });
+    } catch (error) {
+      if (error?.code !== "invalid_request") throw error;
+      supportsDashboardChatPath = false;
+    }
+  }
+  return request("dashboard.get");
+}
 
 export const saveProjectPolicy = (projectId, policy, revision) =>
   request("policy.save", { projectId, policy, revision });

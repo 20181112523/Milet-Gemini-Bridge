@@ -122,7 +122,7 @@
     },
     addWorkspace: (path, name = "", makeDefault = false) => sendOp("projects.add", { path, name, makeDefault }),
     removeWorkspace: (projectId) => sendOp("projects.remove", { projectId }),
-    getDashboard: () => sendOp("dashboard.get"),
+    getDashboard: (chatPath) => sendOp("dashboard.get", chatPath ? { chatPath } : {}),
     saveProjectPolicy: (projectId, policy, revision) =>
       sendOp("policy.save", { projectId, policy, revision }),
     listApprovals: () => sendOp("approvals.list"),

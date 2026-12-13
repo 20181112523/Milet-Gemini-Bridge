@@ -38,7 +38,7 @@ def health(directory):
     return None, {}
 
 
-def dashboard(directory, store, instance, service):
+def dashboard(directory, store, instance, service, chat_path=None):
     projects, registry, plugins = [], "ready", []
     capabilities = {}
     try:
@@ -82,7 +82,7 @@ def dashboard(directory, store, instance, service):
         "capabilities": capabilities,
         "uiLanguage": ui_language_payload(directory),
         "ownerNotes": store.list_notes(10) if store else [],
-        "chatSessions": store.list_chat_sessions(instance) if store else [],
+        "chatSessions": store.list_chat_sessions(instance, chat_path) if store else [],
         **summary,
     }
 
@@ -115,6 +115,8 @@ def dispatch(request, directory=None):
         op = request.get("op")
         if not isinstance(op, str) or op not in fields:
             return error("unsupported", t("native.unsupported", directory=directory))
+        if op == "dashboard.get" and "chatPath" in request:
+            fields[op].add("chatPath")
         if op == "path.reveal" and "projectId" in request:
             fields[op].add("projectId")
         if op == "projects.pick" and "initialPath" in request:
@@ -133,7 +135,10 @@ def dispatch(request, directory=None):
         path = directory / "control.sqlite3"
         store = Store(path, note_instance=instance) if instance and path.is_file() else None
         if op == "dashboard.get":
-            data = dashboard(directory, store, instance, service)
+            chat_path = request.get("chatPath")
+            if "chatPath" in request and (not isinstance(chat_path, str) or not chat_path.startswith("/")):
+                return error("invalid_request", t("native.invalid_fields", directory=directory))
+            data = dashboard(directory, store, instance, service, chat_path)
         elif op == "prefs.setLanguage":
             try:
                 save_ui_lang_pref(directory, request["lang"])

@@ -20,6 +20,30 @@ from gemini_bridge.service import build_app
 
 
 class ChatTicketTests(unittest.TestCase):
+    def test_dashboard_includes_requested_chat_outside_recent_sessions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            store = Store(directory / "control.sqlite3")
+            store.sync_links("local", {"link": "Gemini"})
+            old_path = "/app/older-chat"
+            token = store.chat_ticket("local", "link", old_path)["sessionToken"]
+            store.set_chat_project("local", "link", old_path, "beta")
+            for i in range(50):
+                store.chat_ticket("local", "link", f"/app/recent-{i}")
+
+            with patch("gemini_bridge.native_host.health", return_value=("local", {})):
+                request = {"v": 1, "op": "dashboard.get"}
+                recent = dispatch(request, directory)["data"]["chatSessions"]
+                scoped = dispatch({**request, "chatPath": old_path}, directory)["data"]["chatSessions"]
+                newest = dispatch({**request, "chatPath": "/app/recent-49"}, directory)["data"]["chatSessions"]
+            self.assertEqual(len(recent), 50)
+            self.assertEqual(newest, recent)
+            self.assertEqual(scoped[:-1], recent)
+            self.assertEqual(scoped[-1], {
+                "cid": "link", "path": old_path, "mode": "inherit", "project": "beta", "revision": 2,
+            })
+            self.assertNotIn(token, json.dumps(scoped))
+
     def test_binding_is_per_connection_and_idempotent(self):
         with tempfile.TemporaryDirectory() as folder:
             store = Store(Path(folder) / "store.db")
