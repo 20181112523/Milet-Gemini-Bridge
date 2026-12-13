@@ -386,11 +386,13 @@ if $HAS_FIXED_KEY; then
     PRIMARY_ID="$MANIFEST_CHROME_ID"
 fi
 HOST_ARGS+=(--chrome-id "$PRIMARY_ID")
-for _id in "${EXTRA_CHROME_IDS[@]}"; do
-    if [[ -n "$_id" && "$_id" != "$PRIMARY_ID" ]]; then
-        HOST_ARGS+=(--chrome-id "$_id")
-    fi
-done
+if ((${#EXTRA_CHROME_IDS[@]} > 0)); then
+    for _id in "${EXTRA_CHROME_IDS[@]}"; do
+        if [[ -n "$_id" && "$_id" != "$PRIMARY_ID" ]]; then
+            HOST_ARGS+=(--chrome-id "$_id")
+        fi
+    done
+fi
 
 log "Registering browser Native Messaging hosts..."
 "$COMMAND_PATH" "${HOST_ARGS[@]}"
