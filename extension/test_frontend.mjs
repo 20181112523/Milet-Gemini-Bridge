@@ -4525,6 +4525,7 @@ function makeDoc(...cards) {
       const zhCard = renderSetupGuide(pairState, { onRefreshAll() {} });
       const zhStep1 = zhCard.querySelectorAll(".setup-step")[0];
       assert.ok(zhStep1?.textContent.includes("左侧边栏 → 更多/设置 → 关联应用 → 自定义"), "中文配对步骤 1 应包含完整菜单路径");
+      assert.ok(zhStep1?.textContent.includes("请刷新当前 Gemini 网页"), "中文配对步骤 1 应提醒添加或修改后刷新当前 Gemini 网页");
       assert.equal(zhStep1?.querySelector(".setup-cmd")?.textContent, "https://demo.trycloudflare.com/mcp");
       const zhLink = zhStep1?.querySelector(".setup-link-btn");
       assert.ok(zhLink, "中文配对步骤 1 应渲染直达关联应用链接按钮");
@@ -4537,6 +4538,7 @@ function makeDoc(...cards) {
       const zhLocalCard = renderSetupGuide(localOnlyState, { onRefreshAll() {} });
       assert.equal(zhLocalCard.querySelector(".setup-link-btn"), null, "纯本地模式不应在步骤 1 渲染关联应用直达按钮");
       assert.ok(zhLocalCard.textContent.includes("关联应用 → 自定义"), "纯本地模式方式 B 应提示关联应用路径");
+      assert.ok(zhLocalCard.textContent.includes("请刷新当前 Gemini 网页"), "中文纯本地模式方式 B 应提醒刷新当前 Gemini 网页");
 
       // 侧边栏/桌面 renderSetupGuide（en）
       setUiLangPref("en", { persistLocal: false, silent: true });
@@ -4545,6 +4547,10 @@ function makeDoc(...cards) {
       assert.ok(
         enStep1?.textContent.includes("Left sidebar → More / Settings → Connected Apps → Custom"),
         "英文配对步骤 1 应包含完整菜单路径"
+      );
+      assert.ok(
+        enStep1?.textContent.includes("refresh this Gemini page"),
+        "英文配对步骤 1 应提醒添加或修改后刷新当前 Gemini 网页"
       );
       const enLink = enStep1?.querySelector(".setup-link-btn");
       assert.ok(enLink, "英文配对步骤 1 应渲染直达 Connected Apps 链接按钮");
@@ -4557,6 +4563,7 @@ function makeDoc(...cards) {
       const enLocalCard = renderSetupGuide(localOnlyState, { onRefreshAll() {} });
       assert.equal(enLocalCard.querySelector(".setup-link-btn"), null, "英文纯本地模式不应在步骤 1 渲染直达按钮");
       assert.ok(enLocalCard.textContent.includes("Connected Apps → Custom"), "英文纯本地模式方式 B 应提示 Connected Apps 路径");
+      assert.ok(enLocalCard.textContent.includes("refresh this Gemini page"), "英文纯本地模式方式 B 应提醒刷新当前 Gemini 网页");
 
       // 页内灵动岛 overlay 配对抽屉（zh-CN + en）
       setUiLangPref("zh-CN", { persistLocal: false, silent: true });
@@ -4587,6 +4594,10 @@ function makeDoc(...cards) {
         ovZhStep1?.textContent.includes("左侧边栏 → 更多/设置 → 关联应用 → 自定义"),
         "灵动岛中文配对抽屉步骤 1 应包含完整菜单路径"
       );
+      assert.ok(
+        ovZhStep1?.textContent.includes("请刷新当前 Gemini 网页"),
+        "灵动岛中文配对抽屉步骤 1 应提醒添加或修改后刷新当前 Gemini 网页"
+      );
       const ovZhLink = ovZhStep1?.querySelector(".gb-setup-link");
       assert.ok(ovZhLink, "灵动岛中文配对抽屉步骤 1 应渲染直达链接");
       assert.equal(ovZhLink.tagName, "A");
@@ -4601,6 +4612,10 @@ function makeDoc(...cards) {
       assert.ok(
         ovEnStep1?.textContent.includes("Left sidebar → More / Settings → Connected Apps → Custom"),
         "灵动岛英文配对抽屉步骤 1 应包含完整菜单路径"
+      );
+      assert.ok(
+        ovEnStep1?.textContent.includes("refresh this Gemini page"),
+        "灵动岛英文配对抽屉步骤 1 应提醒添加或修改后刷新当前 Gemini 网页"
       );
       const ovEnLink = ovEnStep1?.querySelector(".gb-setup-link");
       assert.ok(ovEnLink, "灵动岛英文配对抽屉步骤 1 应渲染直达链接");
@@ -4698,9 +4713,19 @@ function makeDoc(...cards) {
       assert.ok(picker1.textContent.includes("核对 Gemini 连接名称"));
       const readd1 = picker1.querySelector('[data-section="connector-readd"]');
       assert.ok(readd1, "弹窗应包含重新添加 MCP 引导区块");
+      assert.equal(
+        readd1.querySelector(".gb-connector-readd-title")?.textContent,
+        "没添加过 MCP？",
+        "中文重加引导标题应为「没添加过 MCP？」"
+      );
       assert.ok(
         readd1.textContent.includes("左侧边栏 → 更多/设置 → 关联应用 → 自定义"),
         "中文引导区块应包含精确菜单路径"
+      );
+      assert.equal(
+        readd1.querySelector('[data-field="connector-readd-refresh-hint"]')?.textContent,
+        "添加或修改完成后，请刷新当前 Gemini 网页再试。",
+        "中文引导区块应明确提醒添加或修改完成后刷新当前 Gemini 网页"
       );
       const urlCode1 = readd1.querySelector('[data-field="connector-readd-url"]');
       assert.equal(urlCode1?.textContent, "https://readd-demo.trycloudflare.com/mcp");
@@ -4722,9 +4747,19 @@ function makeDoc(...cards) {
       setUiLangPref("en", { persistLocal: false, silent: false });
       await new Promise((r) => setTimeout(r, 20));
       const readdEn = top1.querySelector('[data-section="connector-readd"]');
+      assert.equal(
+        readdEn?.querySelector(".gb-connector-readd-title")?.textContent,
+        "Haven't added the MCP yet?",
+        "英文重加引导标题应与中文对齐"
+      );
       assert.ok(
         readdEn?.textContent.includes("Left sidebar → More / Settings → Connected Apps → Custom"),
         "英文引导区块应包含精确菜单路径"
+      );
+      assert.equal(
+        readdEn?.querySelector('[data-field="connector-readd-refresh-hint"]')?.textContent,
+        "After adding or updating it, refresh this Gemini page and try again.",
+        "英文引导区块应明确提醒添加或修改后刷新当前 Gemini 网页"
       );
       assert.equal(readdEn?.querySelector('[data-field="connector-readd-url"]')?.textContent, "https://readd-demo.trycloudflare.com/mcp");
       const linkEn = readdEn?.querySelector(".gb-setup-link");
@@ -4765,6 +4800,11 @@ function makeDoc(...cards) {
       assert.equal(readd2.querySelector('[data-field="connector-readd-url"]'), null, "非 https origin 不应显示 /mcp 链接行");
       assert.equal(readd2.querySelector('[data-action="copy-connector-mcp-url"]'), null, "非 https origin 不应显示复制按钮");
       assert.ok(readd2.textContent.includes("左侧边栏 → 更多/设置 → 关联应用 → 自定义"), "无公网 origin 仍应展示菜单路径");
+      assert.equal(
+        readd2.querySelector('[data-field="connector-readd-refresh-hint"]')?.textContent,
+        "添加或修改完成后，请刷新当前 Gemini 网页再试。",
+        "无公网 origin 时也应展示刷新提醒"
+      );
       const link2 = readd2.querySelector(".gb-setup-link");
       assert.ok(link2, "无公网 origin 仍应保留打开关联应用直达链接");
       assert.equal(link2.getAttribute("href"), "https://gemini.google.com/apps");

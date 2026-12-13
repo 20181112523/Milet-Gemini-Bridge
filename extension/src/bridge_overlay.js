@@ -9938,6 +9938,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         ])
       );
     }
+    readdChildren.push(
+      el("p", {
+        class: "gb-connector-readd-path",
+        "data-field": "connector-readd-refresh-hint",
+        text: tr("overlay.pickerReaddRefreshHint"),
+      })
+    );
     card.append(el("div", { class: "gb-connector-readd", "data-section": "connector-readd" }, readdChildren));
     return card;
   }
