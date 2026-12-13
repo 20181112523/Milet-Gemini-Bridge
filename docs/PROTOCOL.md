@@ -121,6 +121,7 @@
     }
   ],
   "pendingCount": 0,
+  "activeApprovalScopes": [],
   "activeCalls": [],
   "lastToolCall": null
 }
@@ -131,6 +132,7 @@
 > - `service.origin`、`service.version`、`service.port` 为可选信息字段，未启动或离线时可省略或为 `null`。
 > - `ownerNotes` 返回当前实例最近 10 条中途插话与脚本回执记录（离线时为 `[]`）；`chatSessions` 返回当前活跃连接下已登记的非草稿聊天会话（不含凭证；默认按最新返回最多 50 条，传入 `chatPath` 时确保该聊天被纳入其中）。
 
+- `activeApprovalScopes` 按 `{connectionId, sessionPath}` 去重，列出当前实例下待审批、已批准待执行和执行中的会话。路径随草稿转正更新，无会话凭证时为 `null`。扩展在后台提醒前刷新此字段，避免其他聊天的审批阻塞当前聊天。旧宿主缺少该字段时，扩展使用审批列表和连接 ID 判断。
 - `activeCalls` 为正在执行的 MCP 工具，按开始时间从新到旧。每项为 `{id,action,projectId,startedAt,stoppable?,approvalId?,sessionPath?}`；当该调用为可由本机立即中断的执行（如 `run_command` / `run_task`）时设置 `stoppable: true`。通过审批启动的作业带上对应的 `approvalId`，审批卡用它匹配停止目标。后台作业直到退出才移出列表。
 - `lastToolCall` 为最近结束的 MCP 工具调用，形如 `{id,action,projectId,status,createdAt,sessionPath?}`，`createdAt` 为结束时间。一次调用从执行中转为最近调用时沿用同一个 ID。等待审批、未执行的拒绝、审批状态查询与撤销、控制台保存权限均不计为工具执行。离线时是 `[]` 和 `null`；旧宿主可能省略字段。
 - `sessionPath` 是该调用绑定的会话路径。草稿转正时，已有调用也会更新为正式路径。页内灵动岛用它过滤执行状态，缺省时兼容原有显示；侧边栏和桌面伴侣仍监控全部调用。
@@ -319,6 +321,12 @@
 已绑定聊天的 `run_command` 实际启动子进程时，Bridge 按原命令执行，仅通过环境变量 `GEMINI_BRIDGE_REPLY_ID` 提供回邮号。Bridge 不内置第三方自主 Agent 派单适配器。本机脚本可在继承的环境中执行 `gemini-bridge reply "构建完成"`，也可显式传入回邮号。使用自定义状态目录时，子进程会继承 `GEMINI_BRIDGE_STATE_DIR`。
 
 回邮号绑定到本机实例、连接和原聊天，有效期为 24 小时。首次有效提交生成一条 `note` 留言，有效期内重复提交返回同一条回执。缺失、无效或过期的回邮号会产生一条「未指定会话」留言，仅在工作台展示。
+
+### 2.11 桌面提醒 `notify.send`
+
+macOS 扩展通过本机消息发送 `{ "v": 1, "op": "notify.send", "title": "Gemini 回复已完成", "message": "当前 Gemini 对话已生成完毕。" }`。标题和正文是纯文本，分别限制为 120 和 300 个字符。宿主将文本作为参数传给 `osascript`。
+
+脚本成功退出时，`data` 返回 `{ "sent": true, "backend": "osascript" }`。系统通知权限和勿扰模式仍可能影响展示。脚本失败或超时时返回 `sent: false` 和 `backend: "osascript_failed"`，其他平台返回 `sent: false` 和 `backend: "unsupported"`。扩展在原生投递失败时尝试浏览器通知。
 
 ## 3. 后端核心看图能力与可选插件扩展点
 

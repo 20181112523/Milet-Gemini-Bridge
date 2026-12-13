@@ -262,13 +262,19 @@ class RevealTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_native_notify_send_uses_osascript_on_darwin(self):
         with patch.object(native_host.sys, "platform", "darwin"), \
-                patch.object(native_host.subprocess, "Popen") as launch:
+                patch.object(native_host.subprocess, "run") as launch:
             res = await self.frame("notify.send", title="Gemini 回复已完成", message='对话 "demo" 完成')
             self.assertTrue(res["ok"], res)
             self.assertEqual(res["data"], {"sent": True, "backend": "osascript"})
             argv = launch.call_args.args[0]
             self.assertEqual(argv[0], "/usr/bin/osascript")
             self.assertEqual(argv[-2:], ["Gemini 回复已完成", '对话 "demo" 完成'])
+            self.assertTrue(launch.call_args.kwargs["check"])
+            for failure in (native_host.subprocess.CalledProcessError(1, "osascript"),
+                            native_host.subprocess.TimeoutExpired("osascript", 3)):
+                launch.side_effect = failure
+                res = await self.frame("notify.send", title="Gemini", message="Done")
+                self.assertEqual(res["data"], {"sent": False, "backend": "osascript_failed"})
         with patch.object(native_host.sys, "platform", "linux"):
             res = await self.frame("notify.send", title="Gemini", message="Done")
             self.assertTrue(res["ok"], res)

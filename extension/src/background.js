@@ -191,47 +191,51 @@ async function checkRepoUpdate({ force = false } = {}) {
   }
 }
 
-const notificationTabs = new Map();
+// The MV3 worker can stop while a notification is still in the system tray.
+// Store only its target, never the chat title or message.
+const notificationFallback = new Map();
+
+async function rememberNotification(id, tab) {
+  if (typeof tab?.id !== "number") return;
+  const target = { tabId: tab.id, windowId: tab.windowId };
+  try {
+    await ext.storage.session.set({ [id]: target });
+  } catch {
+    notificationFallback.set(id, target);
+    if (notificationFallback.size > 24) notificationFallback.delete(notificationFallback.keys().next().value);
+  }
+}
+
+async function forgetNotification(id) {
+  notificationFallback.delete(id);
+  try {
+    await ext.storage.session.remove(id);
+  } catch {}
+}
 
 async function createCompletionNotification(title, message, sender) {
   const cleanTitle = String(title ?? "Gemini Bridge").trim().slice(0, 120) || "Gemini Bridge";
   const cleanMessage = String(message ?? "").trim().slice(0, 300);
   // macOS 上浏览器内置 chrome.notifications 常被系统静默，优先走 Native Host 原生通知
   try {
-    const nativeRes = await sendDesktopNotification(cleanTitle, cleanMessage);
-    if (nativeRes?.sent) {
-      return { notified: true, backend: nativeRes.backend || "native" };
+    const platform = await ext.runtime.getPlatformInfo();
+    if (platform.os === "mac") {
+      const nativeRes = await sendDesktopNotification(cleanTitle, cleanMessage);
+      if (nativeRes?.sent) return { notified: true, backend: nativeRes.backend || "native" };
     }
   } catch {}
   const api = ext?.notifications;
   if (!api?.create) return { notified: false, reason: "unsupported" };
   if (typeof api.getPermissionLevel === "function") {
     try {
-      const level = await new Promise((resolve) => {
-        try {
-          const maybe = api.getPermissionLevel((res) => resolve(res));
-          if (maybe && typeof maybe.then === "function") {
-            maybe.then(resolve).catch(() => resolve("granted"));
-          }
-        } catch {
-          resolve("granted");
-        }
-      });
-      if (level === "denied") {
-        return { notified: false, denied: true };
-      }
+      const level = globalThis.browser
+        ? await api.getPermissionLevel()
+        : await new Promise((resolve) => api.getPermissionLevel(resolve));
+      if (level === "denied") return { notified: false, denied: true };
     } catch {}
   }
   const notifId = `gb-done-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const tabId = sender?.tab?.id;
-  const windowId = sender?.tab?.windowId;
-  if (typeof tabId === "number") {
-    notificationTabs.set(notifId, { tabId, windowId });
-    while (notificationTabs.size > 24) {
-      const oldest = notificationTabs.keys().next().value;
-      notificationTabs.delete(oldest);
-    }
-  }
+  await rememberNotification(notifId, sender?.tab);
   const options = {
     type: "basic",
     iconUrl: ext.runtime.getURL("icons/icon-128.png"),
@@ -239,45 +243,42 @@ async function createCompletionNotification(title, message, sender) {
     message: cleanMessage,
   };
   try {
-    if (globalThis.browser?.notifications?.create) {
+    if (globalThis.browser) {
       await api.create(notifId, options);
-      return { notified: true, id: notifId };
-    }
-    return await new Promise((resolve) => {
-      api.create(notifId, options, () => {
-        const err = globalThis.chrome?.runtime?.lastError;
-        if (err) {
-          notificationTabs.delete(notifId);
-          return resolve({ notified: false, reason: err.message || "create_failed" });
-        }
-        resolve({ notified: true, id: notifId });
+    } else {
+      await new Promise((resolve, reject) => {
+        api.create(notifId, options, () => {
+          const err = ext.runtime.lastError;
+          if (err) reject(new Error(err.message || "create_failed"));
+          else resolve();
+        });
       });
-    });
+    }
+    return { notified: true, id: notifId };
   } catch (err) {
-    notificationTabs.delete(notifId);
+    await forgetNotification(notifId);
     return { notified: false, reason: err?.message || "create_failed" };
   }
 }
 
-try {
-  ext?.notifications?.onClicked?.addListener?.((notifId) => {
-    const target = notificationTabs.get(notifId);
-    notificationTabs.delete(notifId);
-    try {
-      ext.notifications.clear?.(notifId);
-    } catch {}
-    if (!target || typeof target.tabId !== "number") return;
-    try {
-      if (typeof target.windowId === "number") {
-        ext.windows?.update?.(target.windowId, { focused: true })?.catch?.(() => {});
-      }
-      ext.tabs?.update?.(target.tabId, { active: true })?.catch?.(() => {});
-    } catch {}
-  });
-  ext?.notifications?.onClosed?.addListener?.((notifId) => {
-    notificationTabs.delete(notifId);
-  });
-} catch {}
+ext?.notifications?.onClicked?.addListener(async (id) => {
+  if (!id.startsWith("gb-done-")) return;
+  try {
+    const target = notificationFallback.get(id) ?? (await ext.storage.session.get(id))[id];
+    if (typeof target?.tabId !== "number") return;
+    const tab = await ext.tabs.update(target.tabId, { active: true });
+    const windowId = tab?.windowId ?? target.windowId;
+    if (typeof windowId === "number") await ext.windows.update(windowId, { focused: true });
+  } catch {
+    // The originating tab may have closed.
+  } finally {
+    await forgetNotification(id);
+    try { await ext.notifications.clear(id); } catch {}
+  }
+});
+ext?.notifications?.onClosed?.addListener((id) => {
+  if (id.startsWith("gb-done-")) return forgetNotification(id);
+});
 
 // Chrome / Edge：点击工具栏扩展图标时直接打开侧栏面板
 try {

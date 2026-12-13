@@ -67,7 +67,8 @@ def dashboard(directory, store, instance, service, chat_path=None):
         capabilities["ownerNoteScopes"] = True
     capabilities["uiLanguage"] = True
     summary = store.dashboard(instance) if store else {
-        "connections": [], "policies": [], "pendingCount": 0, "activeCalls": [], "lastToolCall": None,
+        "connections": [], "policies": [], "pendingCount": 0, "activeApprovalScopes": [],
+        "activeCalls": [], "lastToolCall": None,
     }
     if capabilities.get("command"):
         for row in summary["policies"]:
@@ -133,6 +134,8 @@ def dispatch(request, directory=None):
             fields[op] = {"cursor"}
         if request.keys() != fields[op] | {"v", "op"}:
             return error("invalid_request", t("native.invalid_fields", directory=directory))
+        if op == "notify.send":
+            return {"v": 1, "ok": True, "data": _send_desktop_notification(request["title"], request["message"])}
         instance, service = health(directory)
         path = directory / "control.sqlite3"
         store = Store(path, note_instance=instance) if instance and path.is_file() else None
@@ -147,8 +150,6 @@ def dispatch(request, directory=None):
             except ValueError as exc:
                 return error("invalid_request", str(exc))
             data = {"uiLanguage": ui_language_payload(directory)}
-        elif op == "notify.send":
-            data = _send_desktop_notification(request["title"], request["message"])
         elif not store:
             return error("unavailable", t("native.service_unavailable", directory=directory))
         elif op == "session.ticket":
@@ -232,11 +233,12 @@ def _send_desktop_notification(title, message):
         return {"sent": False, "backend": "unsupported"}
     script = 'display notification (item 2 of argv) with title (item 1 of argv) sound name "Glass"'
     try:
-        subprocess.Popen(
+        subprocess.run(
             ["/usr/bin/osascript", "-e", "on run argv", "-e", script, "-e", "end run", clean_title, clean_message],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=3, check=True,
         )
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         return {"sent": False, "backend": "osascript_failed"}
     return {"sent": True, "backend": "osascript"}
 

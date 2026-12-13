@@ -4944,10 +4944,19 @@ function makeDoc(...cards) {
   globalThis.document = doc;
   globalThis.location.pathname = "/app/bg-notify-chat";
 
+  const savedSettings = [];
+  let onSettingChanged;
+  let scopes = [];
+  let calls = [];
   const ov = mountGeminiBridgeOverlay({
     transport: {
       mode: "extension",
       defaultConnectorName: "Gemini Bridge",
+      setCompletionNotifications: async (enabled) => { savedSettings.push(enabled); },
+      onCompletionNotificationsChange: (listener) => {
+        onSettingChanged = listener;
+        return () => { onSettingChanged = null; };
+      },
       getDashboard: async () => ({
         service: { state: "ready", version: "0.2.3", port: 47645 },
         enforcement: "active",
@@ -4962,11 +4971,16 @@ function makeDoc(...cards) {
             policy: { connectionId: "conn_1", read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", tasks: {}, plugins: {} },
           },
         ],
-        pendingCount: 0,
-        activeCalls: [],
+        pendingCount: scopes.length,
+        activeApprovalScopes: structuredClone(scopes),
+        activeCalls: structuredClone(calls),
         lastToolCall: null,
       }),
-      listApprovals: async () => ({ items: [] }),
+      listApprovals: async () => ({
+        items: scopes.map(({ connectionId }, i) => ({
+          connectionId, id: String(i), status: "pending", action: "write_file", targets: ["a.txt"],
+        })),
+      }),
       listActivity: async () => ({ items: [], nextCursor: null }),
       notifyCompletion: async (payload) => {
         notified.push(payload);
@@ -4977,6 +4991,18 @@ function makeDoc(...cards) {
 
   try {
     await new Promise((r) => setTimeout(r, 30));
+    ov.openDrawer("settings");
+    const shadow = doc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
+    shadow.querySelector(".gb-more-toggle").click();
+    const toggle = () => shadow.querySelector('[data-action="toggle-completion-notify"]');
+    assert.equal(toggle().getAttribute("aria-checked"), "false", "默认不发送含对话标题的通知");
+    shadow.querySelector('[data-action="test-completion-notify"]').click();
+    assert.equal(notified.length, 1);
+    assert.ok(!notified.pop().message.includes("mhstudy"), "手动测试不应包含当前对话标题");
+    toggle().click();
+    await Promise.resolve();
+    assert.deepEqual(savedSettings, [true]);
+    assert.equal(toggle().getAttribute("aria-checked"), "true");
     doc.hidden = true;
     for (const fn of doc._listeners.get("visibilitychange") || []) fn();
     await new Promise((r) => setTimeout(r, 1100));
@@ -5012,12 +5038,73 @@ function makeDoc(...cards) {
     doc.body.append(newResp);
     await new Promise((r) => setTimeout(r, 2700));
     assert.equal(notified.length, 2, "发送后立即切到后台且新回复出现时也应触发完成通知");
+
+    const send = () => {
+      for (const fn of doc._listeners.get("click") || []) fn({ target: sendBtn });
+    };
+    // Drive the debounce deterministically to change the backend between scheduling and delivery.
+    const captureCompletion = async () => {
+      const original = globalThis.setTimeout;
+      let deliver;
+      globalThis.setTimeout = (callback, delay, ...args) => {
+        if (delay !== 1200) return original(callback, delay, ...args);
+        deliver = callback;
+        return callback;
+      };
+      try {
+        await ov.refresh(false);
+        return deliver;
+      } finally {
+        globalThis.setTimeout = original;
+      }
+    };
+    globalThis.location.pathname = "/u/1/app";
+    newResp.remove();
+    send();
+    globalThis.location.pathname = "/u/1/app/new-chat";
+    doc.body.append(new MockElement("user-query", {}, "第一条消息"), new MockElement("model-response"));
+    scopes = [{ connectionId: "conn_1", sessionPath: "/u/1/app/other" }];
+    const firstChat = await captureCompletion();
+    await firstChat();
+    assert.equal(notified.length, 3, "首页首条消息跳转后应继续跟踪，其他会话的审批不应阻塞提醒");
+
+    send();
+    doc.body.append(new MockElement("model-response"));
+    const beforeApproval = await captureCompletion();
+    // A new approval appears after the completion timer starts, before the next live poll.
+    scopes = [{ connectionId: "conn_1", sessionPath: globalThis.location.pathname }];
+    await beforeApproval();
+    assert.equal(notified.length, 3, "发通知前应重新检查本会话刚出现的审批");
+    calls = [{ id: "approved", action: "write_file", sessionPath: globalThis.location.pathname }];
+    scopes = [];
+    assert.equal(await captureCompletion(), undefined, "审批通过但本会话仍有调用时不应通知");
+    calls = [];
+    const afterCall = await captureCompletion();
+    await afterCall();
+    await afterCall();
+    assert.equal(notified.length, 4, "审批和调用结束后只通知一次");
+
+    send();
+    doc.body.append(new MockElement("model-response"));
+    const cancelled = await captureCompletion();
+    onSettingChanged(false);
+    assert.equal(toggle().getAttribute("aria-checked"), "false");
+    await cancelled();
+    assert.equal(notified.length, 4, "其他标签页关闭提醒后应取消已排队的通知");
+    onSettingChanged(true);
+    send();
+    globalThis.location.pathname = "/u/1/app/unrelated";
+    doc.body.append(new MockElement("model-response"));
+    assert.equal(await captureCompletion(), undefined, "切到其他会话不能沿用上一轮的发送记录");
   } finally {
     ov.destroy();
     doc.title = prevTitle;
     globalThis.document = prevDoc;
     globalThis.location.pathname = prevPath;
   }
+  assert.equal(onSettingChanged, null);
 }
+
+await import("./test_notifications.mjs");
 
 console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + session_projects + repo_update + activation_persistence + approved_status_meta + i18n_parity + file_cards_v1 + issue22_mention_filter + auto_all_skip_decouple + audit_p0_p1_p2_regressions + pair_connected_apps_guide + connector_readd_mcp_guide + context_invalidated_reload_prompt + bg_completion_notify)");
