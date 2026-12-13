@@ -24,6 +24,7 @@ import {
   renderApprovalsPanel,
   renderOverviewPanel,
   renderOwnerNotesSection,
+  renderSetupGuide,
   sampleProjectPath,
 } from "./src/renderers.js";
 import {
@@ -4487,6 +4488,134 @@ function makeDoc(...cards) {
     const previewHtml = fs.readFileSync(path.join(srcDir, "preview.html"), "utf8");
     assert.ok(!previewHtml.includes("Chat | Task | Bridge"), "preview.html 应更新旧版首页按钮文案");
   }
+
+  // 22H. 配对 Gemini 网页引导：展示「关联应用 → 自定义」精确菜单路径与直达链接（侧边栏 + 页内灵动岛，中/英双语）
+  {
+    const pairState = {
+      transportError: null,
+      dashboard: {
+        service: { state: "ready", origin: "https://demo.trycloudflare.com/" },
+        enforcement: "active",
+        connections: [],
+      },
+    };
+    const localOnlyState = {
+      transportError: null,
+      dashboard: {
+        service: { state: "ready", origin: "http://127.0.0.1:47645" },
+        enforcement: "active",
+        connections: [],
+      },
+    };
+
+    const prevDoc = globalThis.document;
+    const prevLoc = globalThis.location;
+    const prevWin = globalThis.window;
+    const doc = makeDoc();
+    globalThis.document = doc;
+    globalThis.location = { pathname: "/app/pair-guide" };
+    const pill = new MockElement("div", { class: "text-input-field" });
+    doc.body.append(pill);
+
+    let ov = null;
+    try {
+      // 侧边栏/桌面 renderSetupGuide（zh-CN）
+      setUiLangPref("zh-CN", { persistLocal: false, silent: true });
+      const zhCard = renderSetupGuide(pairState, { onRefreshAll() {} });
+      const zhStep1 = zhCard.querySelectorAll(".setup-step")[0];
+      assert.ok(zhStep1?.textContent.includes("左侧边栏 → 更多/设置 → 关联应用 → 自定义"), "中文配对步骤 1 应包含完整菜单路径");
+      assert.equal(zhStep1?.querySelector(".setup-cmd")?.textContent, "https://demo.trycloudflare.com/mcp");
+      const zhLink = zhStep1?.querySelector(".setup-link-btn");
+      assert.ok(zhLink, "中文配对步骤 1 应渲染直达关联应用链接按钮");
+      assert.equal(zhLink.tagName, "A");
+      assert.equal(zhLink.getAttribute("href"), "https://gemini.google.com/apps");
+      assert.equal(zhLink.getAttribute("target"), "_blank");
+      assert.equal(zhLink.getAttribute("rel"), "noopener noreferrer");
+      assert.equal(zhLink.textContent, "打开关联应用 ↗");
+
+      const zhLocalCard = renderSetupGuide(localOnlyState, { onRefreshAll() {} });
+      assert.equal(zhLocalCard.querySelector(".setup-link-btn"), null, "纯本地模式不应在步骤 1 渲染关联应用直达按钮");
+      assert.ok(zhLocalCard.textContent.includes("关联应用 → 自定义"), "纯本地模式方式 B 应提示关联应用路径");
+
+      // 侧边栏/桌面 renderSetupGuide（en）
+      setUiLangPref("en", { persistLocal: false, silent: true });
+      const enCard = renderSetupGuide(pairState, { onRefreshAll() {} });
+      const enStep1 = enCard.querySelectorAll(".setup-step")[0];
+      assert.ok(
+        enStep1?.textContent.includes("Left sidebar → More / Settings → Connected Apps → Custom"),
+        "英文配对步骤 1 应包含完整菜单路径"
+      );
+      const enLink = enStep1?.querySelector(".setup-link-btn");
+      assert.ok(enLink, "英文配对步骤 1 应渲染直达 Connected Apps 链接按钮");
+      assert.equal(enLink.tagName, "A");
+      assert.equal(enLink.getAttribute("href"), "https://gemini.google.com/apps");
+      assert.equal(enLink.getAttribute("target"), "_blank");
+      assert.equal(enLink.getAttribute("rel"), "noopener noreferrer");
+      assert.equal(enLink.textContent, "Open Connected Apps ↗");
+
+      const enLocalCard = renderSetupGuide(localOnlyState, { onRefreshAll() {} });
+      assert.equal(enLocalCard.querySelector(".setup-link-btn"), null, "英文纯本地模式不应在步骤 1 渲染直达按钮");
+      assert.ok(enLocalCard.textContent.includes("Connected Apps → Custom"), "英文纯本地模式方式 B 应提示 Connected Apps 路径");
+
+      // 页内灵动岛 overlay 配对抽屉（zh-CN + en）
+      setUiLangPref("zh-CN", { persistLocal: false, silent: true });
+      ov = mountGeminiBridgeOverlay({
+        shadowMode: "open",
+        transport: {
+          mode: "extension",
+          getDashboard: async () => ({
+            service: { state: "ready", version: "0.2.2", port: 47645, origin: "https://demo.trycloudflare.com" },
+            enforcement: "active",
+            projects: [],
+            connections: [],
+            policies: [],
+            plugins: [],
+            pendingCount: 0,
+            activeCalls: [],
+            lastToolCall: null,
+          }),
+          listApprovals: async () => ({ items: [] }),
+          listActivity: async () => ({ items: [], nextCursor: null }),
+        },
+      });
+      await new Promise((r) => setTimeout(r, 35));
+      ov.openDrawer("setup");
+      const topShadow = doc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
+      const ovZhStep1 = topShadow.querySelectorAll(".gb-setup-step")[0];
+      assert.ok(
+        ovZhStep1?.textContent.includes("左侧边栏 → 更多/设置 → 关联应用 → 自定义"),
+        "灵动岛中文配对抽屉步骤 1 应包含完整菜单路径"
+      );
+      const ovZhLink = ovZhStep1?.querySelector(".gb-setup-link");
+      assert.ok(ovZhLink, "灵动岛中文配对抽屉步骤 1 应渲染直达链接");
+      assert.equal(ovZhLink.tagName, "A");
+      assert.equal(ovZhLink.getAttribute("href"), "https://gemini.google.com/apps");
+      assert.equal(ovZhLink.getAttribute("target"), "_blank");
+      assert.equal(ovZhLink.getAttribute("rel"), "noopener noreferrer");
+      assert.equal(ovZhLink.textContent, "打开关联应用 ↗");
+
+      setUiLangPref("en", { persistLocal: false, silent: false });
+      await new Promise((r) => setTimeout(r, 20));
+      const ovEnStep1 = topShadow.querySelectorAll(".gb-setup-step")[0];
+      assert.ok(
+        ovEnStep1?.textContent.includes("Left sidebar → More / Settings → Connected Apps → Custom"),
+        "灵动岛英文配对抽屉步骤 1 应包含完整菜单路径"
+      );
+      const ovEnLink = ovEnStep1?.querySelector(".gb-setup-link");
+      assert.ok(ovEnLink, "灵动岛英文配对抽屉步骤 1 应渲染直达链接");
+      assert.equal(ovEnLink.tagName, "A");
+      assert.equal(ovEnLink.getAttribute("href"), "https://gemini.google.com/apps");
+      assert.equal(ovEnLink.getAttribute("target"), "_blank");
+      assert.equal(ovEnLink.getAttribute("rel"), "noopener noreferrer");
+      assert.equal(ovEnLink.textContent, "Open Connected Apps ↗");
+    } finally {
+      ov?.destroy();
+      globalThis.document = prevDoc;
+      globalThis.location = prevLoc;
+      globalThis.window = prevWin;
+      setUiLangPref("zh-CN", { persistLocal: false, silent: true });
+    }
+  }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + session_projects + repo_update + activation_persistence + approved_status_meta + i18n_parity + file_cards_v1 + issue22_mention_filter + auto_all_skip_decouple + audit_p0_p1_p2_regressions)");
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + session_projects + repo_update + activation_persistence + approved_status_meta + i18n_parity + file_cards_v1 + issue22_mention_filter + auto_all_skip_decouple + audit_p0_p1_p2_regressions + pair_connected_apps_guide)");

@@ -388,6 +388,8 @@ function renderEmpty(title, hint) {
   ]);
 }
 
+export const GEMINI_CONNECTED_APPS_URL = "https://gemini.google.com/apps";
+
 export function renderSetupGuide(state, handlers) {
   const dash = state.dashboard;
   const svcReady = !state.transportError && dash?.service?.state === "ready";
@@ -417,6 +419,10 @@ export function renderSetupGuide(state, handlers) {
             num: "1",
             title: t("setup.stepCopyMcp"),
             cmd: `${origin.replace(/\/$/, "")}/mcp`,
+            actionLink: {
+              href: GEMINI_CONNECTED_APPS_URL,
+              label: t("setup.openConnectedApps"),
+            },
           },
           {
             num: "2",
@@ -477,6 +483,18 @@ export function renderSetupGuide(state, handlers) {
         copyBtn.textContent = t("setup.copyManual");
       }
     });
+    const actionChildren = [copyBtn];
+    if (s.actionLink?.href) {
+      actionChildren.push(
+        el("a", {
+          class: "setup-link-btn",
+          href: s.actionLink.href,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          text: s.actionLink.label,
+        })
+      );
+    }
     list.append(
       el("div", { class: "setup-step" }, [
         el("div", { class: "setup-step-head" }, [
@@ -485,7 +503,7 @@ export function renderSetupGuide(state, handlers) {
         ]),
         el("div", { class: "setup-cmd-row" }, [
           el("code", { class: "setup-cmd", text: s.cmd }),
-          copyBtn,
+          el("div", { class: "setup-cmd-actions" }, actionChildren),
         ]),
       ])
     );

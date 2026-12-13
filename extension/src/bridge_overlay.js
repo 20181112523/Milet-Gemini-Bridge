@@ -16,6 +16,7 @@ import {
   t as tr,
 } from "./i18n.js";
 import {
+  GEMINI_CONNECTED_APPS_URL,
   describePolicySummary,
   el,
   formatAction,
@@ -2794,7 +2795,7 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 
 .gb-setup-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   margin-bottom: 6px;
 }
@@ -2802,6 +2803,7 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 .gb-setup-num {
   width: 19px;
   height: 19px;
+  margin-top: 1px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
@@ -2817,12 +2819,14 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   font-size: 12.5px;
   font-weight: 560;
   color: var(--ink);
+  line-height: 1.45;
 }
 
 .gb-setup-cmd-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 6px 8px;
   border-radius: 8px;
@@ -2831,11 +2835,21 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 }
 
 .gb-setup-cmd {
+  flex: 1 1 180px;
+  min-width: 0;
   font-family: var(--mono);
   font-size: 11.5px;
   color: var(--code-accent);
   overflow-wrap: anywhere;
   line-height: 1.4;
+}
+
+.gb-setup-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: none;
 }
 
 .gb-copy-btn {
@@ -2850,6 +2864,28 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   font-weight: 540;
 }
 .gb-copy-btn:hover { background: var(--bg-hover); }
+
+.gb-setup-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--cobalt) 38%, var(--border-strong));
+  background: var(--cobalt-soft);
+  color: var(--cobalt-ink);
+  font-size: 11px;
+  font-weight: 560;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.gb-setup-link:hover {
+  background: color-mix(in srgb, var(--cobalt) 24%, transparent);
+  border-color: color-mix(in srgb, var(--cobalt) 60%, var(--border-strong));
+}
 
 .gb-setup-foot {
   display: flex;
@@ -8270,6 +8306,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               num: "1",
               title: tr("overlay.setupStepCopyMcp"),
               cmd: `${origin.replace(/\/$/, "")}/mcp`,
+              actionLink: {
+                href: GEMINI_CONNECTED_APPS_URL,
+                label: tr("overlay.setupOpenConnectedApps"),
+              },
             },
             {
               num: "2",
@@ -8334,6 +8374,18 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           showToast(tr("overlay.copyManual"), "error");
         }
       });
+      const actionChildren = [copyBtn];
+      if (s.actionLink?.href) {
+        actionChildren.push(
+          el("a", {
+            class: "gb-setup-link",
+            href: s.actionLink.href,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            text: s.actionLink.label,
+          })
+        );
+      }
       list.append(
         el("div", { class: "gb-setup-step" }, [
           el("div", { class: "gb-setup-head" }, [
@@ -8342,7 +8394,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           ]),
           el("div", { class: "gb-setup-cmd-row" }, [
             el("code", { class: "gb-setup-cmd", text: s.cmd }),
-            copyBtn,
+            el("div", { class: "gb-setup-actions" }, actionChildren),
           ]),
         ])
       );
