@@ -9289,6 +9289,46 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           ]);
           adv.append(langBox);
 
+          if (typeof transport.notifyCompletion === "function") {
+            const testNotifyBtn = el("button", {
+              type: "button",
+              class: "gb-btn-ghost",
+              "data-action": "test-completion-notify",
+              text: tr("overlay.notifyTestBtn"),
+            });
+            testNotifyBtn.addEventListener("click", async () => {
+              testNotifyBtn.disabled = true;
+              try {
+                const res = await transport.notifyCompletion({
+                  title: tr("overlay.notifyDoneTitle"),
+                  message: tr("overlay.notifyDoneBody", { chat: extractChatTitle() }),
+                });
+                if (res?.denied) {
+                  showToast(tr("overlay.notifyTestDenied"), "error");
+                } else if (res?.notified) {
+                  showToast(tr("overlay.notifyTestOk"), "ok");
+                } else {
+                  showToast(tr("overlay.notifyTestFailed", { reason: res?.reason || "unknown" }), "error");
+                }
+              } catch (err) {
+                showToast(tr("overlay.notifyTestFailed", { reason: err?.message || "unknown" }), "error");
+              } finally {
+                testNotifyBtn.disabled = false;
+              }
+            });
+            const notifyBox = el("div", { class: "gb-box", "data-section": "completion-notify" }, [
+              el("h4", { class: "gb-box-title", text: tr("overlay.notifyBoxTitle") }),
+              el("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;" }, [
+                el("div", {
+                  style: "font-size:11.5px;color:var(--ink-muted);line-height:1.45;flex:1;",
+                  text: tr("overlay.notifyBoxHint"),
+                }),
+                testNotifyBtn,
+              ]),
+            ]);
+            adv.append(notifyBox);
+          }
+
           body.append(adv);
         }
       }
@@ -10081,6 +10121,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     for (const sel of [
       'button[aria-label*="Stop" i]',
       'button[aria-label*="停止"]',
+      'button[aria-label*="中断"]',
+      'button.stop',
+      '[data-test-id*="stop"]',
+      'mat-icon[fonticon="stop"]',
       'model-response[aria-busy="true"]',
     ]) {
       const node = doc.querySelector(sel);
@@ -10130,7 +10174,156 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.domMcpCalling = calling;
       renderBottom();
     }
+    updateBackgroundCompletionTracker();
     return generating || calling;
+  }
+
+  let bgTurnWasGenerating = false;
+  let bgTurnStartedAt = 0;
+  let bgTurnSubmittedAt = 0;
+  let bgTurnResponseCount = 0;
+  let bgTurnPath = location.pathname || "/";
+  let bgCompletionTimer = null;
+  let bgWatchTimer = null;
+  let bgBlurCheckTimer = null;
+
+  function isPageUnfocused() {
+    if (document.hidden) return true;
+    if (typeof document.hasFocus === "function") {
+      try {
+        return !document.hasFocus();
+      } catch {}
+    }
+    return false;
+  }
+
+  function extractChatTitle() {
+    const raw = String(document.title ?? "")
+      .replace(/\s*[-–|]\s*Google Gemini$/i, "")
+      .replace(/\s*[-–|]\s*Gemini$/i, "")
+      .trim();
+    if (!raw || /^gemini$/i.test(raw)) return tr("overlay.notifyDoneDefaultChat");
+    return raw.length > 48 ? raw.slice(0, 47) + "…" : raw;
+  }
+
+  function hasSessionActiveCallsNow() {
+    return Boolean(
+      state.dashboard?.activeCalls?.some((call) => call && isCurrentSessionItem(call)) ||
+        getLegacyRunningApproval()
+    );
+  }
+
+  function stopBgWatchTimer() {
+    if (bgWatchTimer) {
+      clearInterval(bgWatchTimer);
+      bgWatchTimer = null;
+    }
+  }
+
+  function resetBgCompletionTracker() {
+    bgTurnWasGenerating = false;
+    bgTurnStartedAt = 0;
+    bgTurnSubmittedAt = 0;
+    bgTurnResponseCount = 0;
+    clearTimeout(bgCompletionTimer);
+    bgCompletionTimer = null;
+    clearTimeout(bgBlurCheckTimer);
+    bgBlurCheckTimer = null;
+    stopBgWatchTimer();
+  }
+
+  function ensureBgWatchTimer() {
+    if (bgWatchTimer || destroyed) return;
+    bgWatchTimer = setInterval(() => {
+      if (destroyed) {
+        stopBgWatchTimer();
+        return;
+      }
+      updateBackgroundCompletionTracker();
+    }, 1200);
+  }
+
+  function markBgTurnPendingStart() {
+    if (destroyed) return;
+    bgTurnPath = location.pathname || "/";
+    bgTurnSubmittedAt = Date.now();
+    bgTurnResponseCount = document.querySelectorAll?.("model-response")?.length ?? 0;
+    clearTimeout(bgCompletionTimer);
+    bgCompletionTimer = null;
+    ensureBgWatchTimer();
+  }
+
+  function scheduleDelayedBgCheck() {
+    clearTimeout(bgBlurCheckTimer);
+    bgBlurCheckTimer = setTimeout(() => {
+      bgBlurCheckTimer = null;
+      if (!destroyed) updateBackgroundCompletionTracker();
+    }, 450);
+  }
+
+  function updateBackgroundCompletionTracker() {
+    if (destroyed) return;
+    const curPath = location.pathname || "/";
+    if (curPath !== bgTurnPath) {
+      bgTurnPath = curPath;
+      resetBgCompletionTracker();
+    }
+    const busyNow = isGeminiGenerating(document) || hasSessionActiveCallsNow();
+    if (busyNow) {
+      if (!bgTurnWasGenerating) {
+        bgTurnWasGenerating = true;
+        bgTurnStartedAt = Date.now();
+      }
+      clearTimeout(bgCompletionTimer);
+      bgCompletionTimer = null;
+      if (document.hidden || isPageUnfocused()) ensureBgWatchTimer();
+      return;
+    }
+    // 兜底：若用户刚点发送就立刻切走标签页，短时间内可能错过了停止按钮，但 model-response 数量已增加
+    if (!bgTurnWasGenerating && bgTurnSubmittedAt > 0) {
+      const sinceSubmit = Date.now() - bgTurnSubmittedAt;
+      const respCount = document.querySelectorAll?.("model-response")?.length ?? 0;
+      if (respCount > bgTurnResponseCount) {
+        bgTurnWasGenerating = true;
+        bgTurnStartedAt = bgTurnSubmittedAt;
+      } else if (sinceSubmit < 20000) {
+        ensureBgWatchTimer();
+        return;
+      } else {
+        bgTurnSubmittedAt = 0;
+      }
+    }
+    if (!bgTurnWasGenerating) {
+      stopBgWatchTimer();
+      return;
+    }
+    if (activeApprovals().length > 0) {
+      clearTimeout(bgCompletionTimer);
+      bgCompletionTimer = null;
+      return;
+    }
+    if (!isPageUnfocused()) {
+      resetBgCompletionTracker();
+      return;
+    }
+    if (bgCompletionTimer) return;
+    bgCompletionTimer = setTimeout(() => {
+      bgCompletionTimer = null;
+      if (destroyed) return;
+      if (isGeminiGenerating(document) || hasSessionActiveCallsNow() || activeApprovals().length > 0) {
+        return;
+      }
+      const elapsed = Date.now() - bgTurnStartedAt;
+      const shouldNotify = elapsed >= 1000 && isPageUnfocused() && typeof transport.notifyCompletion === "function";
+      resetBgCompletionTracker();
+      if (!shouldNotify) return;
+      Promise.resolve(
+        transport.notifyCompletion({
+          title: tr("overlay.notifyDoneTitle"),
+          message: tr("overlay.notifyDoneBody", { chat: extractChatTitle() }),
+        })
+      ).catch(() => {});
+    }, 1200);
   }
 
   function getActiveMcpSignal() {
@@ -11492,6 +11685,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         }
         scanRevealablePaths();
         scanFileCardBlocks();
+        updateBackgroundCompletionTracker();
         if (queuedRefresh) {
           const next = queuedRefresh;
           const resolve = queuedRefreshResolve;
@@ -11511,6 +11705,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const inOverlay = path.some((n) => n === topHost || n === bottomHost);
       if (!inOverlay) {
         commitPendingDraftActivation();
+        if (path.some(isEditableElement)) markBgTurnPendingStart();
       }
       // 发送首条消息启动会话时，跟随输入框下滑动画贴身过渡
       scheduleTrack(620, true);
@@ -11567,10 +11762,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       return;
     }
     const clickedBtn = target?.closest?.("button");
-    if (clickedBtn && state.connectorDraftActive) {
+    if (clickedBtn) {
       const btnHint = `${clickedBtn.getAttribute?.("aria-label") || ""} ${clickedBtn.textContent || ""}`.toLowerCase();
       if (btnHint.includes("send") || btnHint.includes("发送") || clickedBtn.className?.includes?.("send")) {
-        commitPendingDraftActivation();
+        if (state.connectorDraftActive) commitPendingDraftActivation();
+        markBgTurnPendingStart();
       }
     }
     // 提前刷新停泊坐标接力（防止点击 <a> 发起新对话触发跨文档重载时丢掉起飞位置）
@@ -11586,7 +11782,18 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
     scheduleTrack(620, true);
   };
+  const onWindowFocus = () => {
+    if (destroyed) return;
+    updateBackgroundCompletionTracker();
+  };
+  const onWindowBlur = () => {
+    if (destroyed) return;
+    updateBackgroundCompletionTracker();
+    scheduleDelayedBgCheck();
+  };
   window.addEventListener("resize", onResize, { passive: true });
+  window.addEventListener("focus", onWindowFocus);
+  window.addEventListener("blur", onWindowBlur);
   window.addEventListener("popstate", onPopState);
   window.addEventListener("pageshow", onPageShow);
   window.addEventListener("pagehide", onPageHide);
@@ -11605,6 +11812,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         trackRaf = 0;
       }
       clearTimeout(mutateTimer);
+      updateBackgroundCompletionTracker();
+      scheduleDelayedBgCheck();
       return;
     }
     const hadPending = pendingVisibleRescan;
@@ -11618,6 +11827,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     scanFileCardBlocks();
     scanDomMcpActivity();
     syncConnectorActiveState(true);
+    updateBackgroundCompletionTracker();
     if (transport.mode === "extension" && !state.loading) {
       refreshAll(false, true);
     }
@@ -11745,10 +11955,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         (scanDomMcpActivity() ||
           state.dashboard?.activeCalls?.some((call) => call && isCurrentSessionItem(call)) ||
           getLegacyRunningApproval());
-      const delay = document.hidden ? 6000 : busy ? 850 : 3000;
+      const delay = document.hidden ? (bgTurnWasGenerating || bgTurnSubmittedAt > 0 ? 1500 : 6000) : busy ? 850 : 3000;
       liveTimer = setTimeout(async () => {
         if (destroyed) return;
-        if (!document.hidden && !state.loading && state.decidingIds.size === 0 && state.policySaveState !== "saving") {
+        if ((!document.hidden || bgTurnWasGenerating || bgTurnSubmittedAt > 0) && !state.loading && state.decidingIds.size === 0 && state.policySaveState !== "saving") {
           await refreshAll(false, true);
         }
         scheduleLivePoll();
@@ -11780,6 +11990,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     bottomRoot.removeEventListener("mouseleave", onIslandMouseLeave);
     document.removeEventListener("keydown", onKeyDown);
     window.removeEventListener("resize", onResize);
+    window.removeEventListener?.("focus", onWindowFocus);
+    window.removeEventListener?.("blur", onWindowBlur);
     window.removeEventListener("popstate", onPopState);
     window.removeEventListener("pageshow", onPageShow);
     window.removeEventListener("pagehide", onPageHide);
@@ -11821,6 +12033,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     clearTimeout(updateCheckTimer);
     clearTimeout(islandHoverTimer);
     clearInterval(countdownTimer);
+    resetBgCompletionTracker();
     const pendingResolve = queuedRefreshResolve;
     queuedRefresh = null;
     queuedRefreshPromise = null;

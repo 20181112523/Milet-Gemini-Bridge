@@ -16,6 +16,7 @@ import {
   listActivity,
   listApprovals,
   saveProjectPolicy,
+  sendDesktopNotification,
   setLanguage,
   setSessionMode,
   setSessionProject,
@@ -190,6 +191,94 @@ async function checkRepoUpdate({ force = false } = {}) {
   }
 }
 
+const notificationTabs = new Map();
+
+async function createCompletionNotification(title, message, sender) {
+  const cleanTitle = String(title ?? "Gemini Bridge").trim().slice(0, 120) || "Gemini Bridge";
+  const cleanMessage = String(message ?? "").trim().slice(0, 300);
+  // macOS 上浏览器内置 chrome.notifications 常被系统静默，优先走 Native Host 原生通知
+  try {
+    const nativeRes = await sendDesktopNotification(cleanTitle, cleanMessage);
+    if (nativeRes?.sent) {
+      return { notified: true, backend: nativeRes.backend || "native" };
+    }
+  } catch {}
+  const api = ext?.notifications;
+  if (!api?.create) return { notified: false, reason: "unsupported" };
+  if (typeof api.getPermissionLevel === "function") {
+    try {
+      const level = await new Promise((resolve) => {
+        try {
+          const maybe = api.getPermissionLevel((res) => resolve(res));
+          if (maybe && typeof maybe.then === "function") {
+            maybe.then(resolve).catch(() => resolve("granted"));
+          }
+        } catch {
+          resolve("granted");
+        }
+      });
+      if (level === "denied") {
+        return { notified: false, denied: true };
+      }
+    } catch {}
+  }
+  const notifId = `gb-done-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const tabId = sender?.tab?.id;
+  const windowId = sender?.tab?.windowId;
+  if (typeof tabId === "number") {
+    notificationTabs.set(notifId, { tabId, windowId });
+    while (notificationTabs.size > 24) {
+      const oldest = notificationTabs.keys().next().value;
+      notificationTabs.delete(oldest);
+    }
+  }
+  const options = {
+    type: "basic",
+    iconUrl: ext.runtime.getURL("icons/icon-128.png"),
+    title: cleanTitle,
+    message: cleanMessage,
+  };
+  try {
+    if (globalThis.browser?.notifications?.create) {
+      await api.create(notifId, options);
+      return { notified: true, id: notifId };
+    }
+    return await new Promise((resolve) => {
+      api.create(notifId, options, () => {
+        const err = globalThis.chrome?.runtime?.lastError;
+        if (err) {
+          notificationTabs.delete(notifId);
+          return resolve({ notified: false, reason: err.message || "create_failed" });
+        }
+        resolve({ notified: true, id: notifId });
+      });
+    });
+  } catch (err) {
+    notificationTabs.delete(notifId);
+    return { notified: false, reason: err?.message || "create_failed" };
+  }
+}
+
+try {
+  ext?.notifications?.onClicked?.addListener?.((notifId) => {
+    const target = notificationTabs.get(notifId);
+    notificationTabs.delete(notifId);
+    try {
+      ext.notifications.clear?.(notifId);
+    } catch {}
+    if (!target || typeof target.tabId !== "number") return;
+    try {
+      if (typeof target.windowId === "number") {
+        ext.windows?.update?.(target.windowId, { focused: true })?.catch?.(() => {});
+      }
+      ext.tabs?.update?.(target.tabId, { active: true })?.catch?.(() => {});
+    } catch {}
+  });
+  ext?.notifications?.onClosed?.addListener?.((notifId) => {
+    notificationTabs.delete(notifId);
+  });
+} catch {}
+
 // Chrome / Edge：点击工具栏扩展图标时直接打开侧栏面板
 try {
   ext?.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true })?.catch?.(() => {});
@@ -251,6 +340,8 @@ async function handleOperation(message, sender) {
       return setLanguage(message.lang);
     case "update.check":
       return checkRepoUpdate({ force: Boolean(message.force) });
+    case "notify.completion":
+      return createCompletionNotification(message.title, message.message, sender);
     case "sidebar.open":
       if (ext?.sidebarAction?.open) {
         await ext.sidebarAction.open();

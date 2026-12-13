@@ -259,3 +259,17 @@ class RevealTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(path_reveal.RevealError) as err:
                 path_reveal.pick_directory()
             self.assertEqual(err.exception.code, "unavailable")
+
+    async def test_native_notify_send_uses_osascript_on_darwin(self):
+        with patch.object(native_host.sys, "platform", "darwin"), \
+                patch.object(native_host.subprocess, "Popen") as launch:
+            res = await self.frame("notify.send", title="Gemini 回复已完成", message='对话 "demo" 完成')
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["data"], {"sent": True, "backend": "osascript"})
+            argv = launch.call_args.args[0]
+            self.assertEqual(argv[0], "/usr/bin/osascript")
+            self.assertEqual(argv[-2:], ["Gemini 回复已完成", '对话 "demo" 完成'])
+        with patch.object(native_host.sys, "platform", "linux"):
+            res = await self.frame("notify.send", title="Gemini", message="Done")
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["data"], {"sent": False, "backend": "unsupported"})

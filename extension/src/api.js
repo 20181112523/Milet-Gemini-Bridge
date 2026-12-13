@@ -211,6 +211,9 @@ export const setSessionProject = (cid, path, project) =>
 export const setLanguage = (lang) =>
   request("prefs.setLanguage", { lang: String(lang ?? "auto") });
 
+export const sendDesktopNotification = (title, message) =>
+  request("notify.send", { title: String(title ?? ""), message: String(message ?? "") });
+
 // 以下为独立桌面伴侣专属桥接调用（浏览器扩展环境不使用）
 export async function getDesktopInfo() {
   const api = await waitForDesktopApi();

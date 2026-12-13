@@ -578,6 +578,8 @@ function makeDoc(...cards) {
   const cr = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.chromium.json"), "utf8"));
   assert.ok(ff.permissions.includes("storage"), "Firefox manifest 应包含 storage 权限");
   assert.ok(cr.permissions.includes("storage"), "Chromium manifest 应包含 storage 权限");
+  assert.ok(ff.permissions.includes("notifications"), "Firefox manifest 应包含 notifications 权限");
+  assert.ok(cr.permissions.includes("notifications"), "Chromium manifest 应包含 notifications 权限");
 }
 
 // ---------- 测试 4：页内控制台实跑（activeCalls -> lastToolCall 光晕状态机 + 抽屉暂停 + 自定义例外） ----------
@@ -4059,6 +4061,7 @@ function makeDoc(...cards) {
 
   // 22B. MockWorkbenchBackend & renderOwnerNotesSection: options 透传、unassigned 状态与撤回按钮规则
   {
+    setUiLangPref("zh-CN", { persistLocal: false, silent: true });
     const mock = new MockWorkbenchBackend("pending");
     const enq = await mock.enqueueNote("Global follow-up", "note", "*", { scope: "global", from: "owner" });
     assert.equal(enq.note.scope, "global", "enqueueNote 应透传并保留 options.scope");
@@ -4917,4 +4920,104 @@ function makeDoc(...cards) {
   }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + session_projects + repo_update + activation_persistence + approved_status_meta + i18n_parity + file_cards_v1 + issue22_mention_filter + auto_all_skip_decouple + audit_p0_p1_p2_regressions + pair_connected_apps_guide + connector_readd_mcp_guide + context_invalidated_reload_prompt)");
+// ============================================================
+// 23. 后台标签页完成桌面提醒
+// ============================================================
+{
+  setUiLangPref("zh-CN", { persistLocal: false, silent: true });
+  const composer = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+  composer._rect = { left: 320, top: 760, width: 720, height: 64, right: 1040, bottom: 824 };
+  const doc = makeDoc(composer);
+  const stopBtn = new MockElement("button", { "aria-label": "Stop generating" });
+  stopBtn._rect = { left: 980, top: 770, width: 32, height: 32, right: 1012, bottom: 802 };
+  doc.body.append(stopBtn);
+  let generating = true;
+  const origQS = doc.querySelector.bind(doc);
+  doc.querySelector = (sel) => (generating && String(sel).includes("Stop") ? stopBtn : origQS(sel));
+  const notified = [];
+  const prevDoc = globalThis.document;
+  const prevPath = globalThis.location.pathname;
+  const prevTitle = doc.title;
+  doc.title = "mhstudy 测试 - Google Gemini";
+  doc.hidden = false;
+  doc.hasFocus = () => true;
+  globalThis.document = doc;
+  globalThis.location.pathname = "/app/bg-notify-chat";
+
+  const ov = mountGeminiBridgeOverlay({
+    transport: {
+      mode: "extension",
+      defaultConnectorName: "Gemini Bridge",
+      getDashboard: async () => ({
+        service: { state: "ready", version: "0.2.3", port: 47645 },
+        enforcement: "active",
+        mode: "local",
+        plugins: [],
+        connections: [{ id: "conn_1", label: "Gemini" }],
+        projects: [{ id: "demo", path: "/tmp/demo", tasks: [], isDefault: true }],
+        policies: [
+          {
+            projectId: "demo",
+            revision: 1,
+            policy: { connectionId: "conn_1", read: "allow", write: "ask", delete: "ask", push: "deny", power: "deny", tasks: {}, plugins: {} },
+          },
+        ],
+        pendingCount: 0,
+        activeCalls: [],
+        lastToolCall: null,
+      }),
+      listApprovals: async () => ({ items: [] }),
+      listActivity: async () => ({ items: [], nextCursor: null }),
+      notifyCompletion: async (payload) => {
+        notified.push(payload);
+        return { notified: true };
+      },
+    },
+  });
+
+  try {
+    await new Promise((r) => setTimeout(r, 30));
+    doc.hidden = true;
+    for (const fn of doc._listeners.get("visibilitychange") || []) fn();
+    await new Promise((r) => setTimeout(r, 1100));
+    stopBtn.remove();
+    generating = false;
+    await new Promise((r) => setTimeout(r, 2900));
+    assert.equal(notified.length, 1, "后台生成结束后应触发一次完成通知");
+    assert.ok(notified[0].message.includes("mhstudy 测试"), "通知正文应包含对话标题");
+
+    doc.hidden = false;
+    doc.hasFocus = () => true;
+    for (const fn of doc._listeners.get("visibilitychange") || []) fn();
+    const stopBtn2 = new MockElement("button", { "aria-label": "停止生成" });
+    stopBtn2._rect = { left: 980, top: 770, width: 32, height: 32, right: 1012, bottom: 802 };
+    doc.body.append(stopBtn2);
+    generating = true;
+    ov.rescanPaths();
+    await ov.refresh(false);
+    await new Promise((r) => setTimeout(r, 1100));
+    stopBtn2.remove();
+    generating = false;
+    await ov.refresh(false);
+    await new Promise((r) => setTimeout(r, 1400));
+    assert.equal(notified.length, 1, "前台聚焦状态下不应触发后台完成通知");
+
+    const sendBtn = new MockElement("button", { "aria-label": "发送" });
+    doc.body.append(sendBtn);
+    for (const fn of doc._listeners.get("click") || []) fn({ target: sendBtn });
+    doc.hidden = true;
+    for (const fn of doc._listeners.get("visibilitychange") || []) fn();
+    await new Promise((r) => setTimeout(r, 1100));
+    const newResp = new MockElement("model-response");
+    doc.body.append(newResp);
+    await new Promise((r) => setTimeout(r, 2700));
+    assert.equal(notified.length, 2, "发送后立即切到后台且新回复出现时也应触发完成通知");
+  } finally {
+    ov.destroy();
+    doc.title = prevTitle;
+    globalThis.document = prevDoc;
+    globalThis.location.pathname = prevPath;
+  }
+}
+
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + session_projects + repo_update + activation_persistence + approved_status_meta + i18n_parity + file_cards_v1 + issue22_mention_filter + auto_all_skip_decouple + audit_p0_p1_p2_regressions + pair_connected_apps_guide + connector_readd_mcp_guide + context_invalidated_reload_prompt + bg_completion_notify)");
