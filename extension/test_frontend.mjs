@@ -38,6 +38,7 @@ import {
   hasConnectorMentionInEditor,
   isBridgeConsentCard,
   isCodeInModelReply,
+  isExtensionContextInvalidated,
   mountGeminiBridgeOverlay,
   parseMentionMenuItem,
   pickAutoWebConsentButton,
@@ -4616,6 +4617,264 @@ function makeDoc(...cards) {
       setUiLangPref("zh-CN", { persistLocal: false, silent: true });
     }
   }
+
+  // 22I. 「核对 Gemini 连接名称」弹窗：补充重加 MCP 路径、公网 /mcp 复制行与关联应用直达链接（含无公网 origin 兜底）
+  {
+    const prevDoc = globalThis.document;
+    const prevLoc = globalThis.location;
+    const prevWin = globalThis.window;
+    const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    let copiedText = "";
+    Object.defineProperty(globalThis, "navigator", {
+      value: {
+        clipboard: {
+          writeText: async (text) => {
+            copiedText = String(text);
+          },
+        },
+      },
+      configurable: true,
+    });
+
+    const makeReaddMentionScene = (menuLabels) => {
+      const doc = makeDoc();
+      globalThis.document = doc;
+      globalThis.location = { pathname: "/app/readd-modal" };
+      const pill = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+      pill._rect = { left: 320, top: 760, width: 760, height: 64, right: 1080, bottom: 824 };
+      const editor = new MockElement("textarea", { "aria-label": "为 Gemini 输入提示" });
+      editor.value = "";
+      editor._rect = { left: 360, top: 770, width: 620, height: 40, right: 980, bottom: 810 };
+      pill.append(editor);
+      doc.body.children[0].append(pill);
+      let menuEl = null;
+      editor.addEventListener("input", () => {
+        if (/^@(?:\s|$)/.test(String(editor.value || "")) && !menuEl) {
+          menuEl = new MockElement("div", { role: "menu" });
+          menuEl._rect = { left: 360, top: 420, width: 320, height: 280, right: 680, bottom: 700 };
+          for (const label of menuLabels) {
+            const item = new MockElement("div", { role: "menuitem", "aria-label": label }, label);
+            item._rect = { left: 420, top: 360, width: 280, height: 34, right: 700, bottom: 394 };
+            menuEl.append(item);
+          }
+          doc.body.append(menuEl);
+        }
+      });
+      return { doc, pill, editor };
+    };
+
+    let ovPublic = null;
+    let ovLocal = null;
+    try {
+      // 场景 1：存在公网 https:// origin -> 展示 /mcp 复制行 + 精确路径 + 打开关联应用 ↗（中/英双语）
+      setUiLangPref("zh-CN", { persistLocal: false, silent: true });
+      const scene1 = makeReaddMentionScene(["Gmail, Email", "Google Keep, Notes"]);
+      ovPublic = mountGeminiBridgeOverlay({
+        shadowMode: "open",
+        transport: {
+          mode: "extension",
+          getDashboard: async () => ({
+            service: { state: "ready", version: "0.2.2", port: 47645, origin: "https://readd-demo.trycloudflare.com/" },
+            enforcement: "active",
+            projects: [{ id: "demo", path: "/workspace/demo", tasks: [], isDefault: true }],
+            connections: [{ id: "conn-1", label: "Gemini · demo" }],
+            policies: [],
+            plugins: [],
+            pendingCount: 0,
+            activeCalls: [],
+            lastToolCall: null,
+          }),
+          listApprovals: async () => ({ items: [] }),
+          listActivity: async () => ({ items: [], nextCursor: null }),
+        },
+      });
+      await new Promise((r) => setTimeout(r, 35));
+      const res1 = await ovPublic.activateConnector();
+      assert.equal(res1.status, "not_found");
+
+      const top1 = scene1.doc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
+      const picker1 = top1.querySelector('[data-card="connector-picker"]');
+      assert.ok(picker1, "未找到连接时应弹出「核对 Gemini 连接名称」卡片");
+      assert.ok(picker1.textContent.includes("核对 Gemini 连接名称"));
+      const readd1 = picker1.querySelector('[data-section="connector-readd"]');
+      assert.ok(readd1, "弹窗应包含重新添加 MCP 引导区块");
+      assert.ok(
+        readd1.textContent.includes("左侧边栏 → 更多/设置 → 关联应用 → 自定义"),
+        "中文引导区块应包含精确菜单路径"
+      );
+      const urlCode1 = readd1.querySelector('[data-field="connector-readd-url"]');
+      assert.equal(urlCode1?.textContent, "https://readd-demo.trycloudflare.com/mcp");
+      const copyBtn1 = readd1.querySelector('[data-action="copy-connector-mcp-url"]');
+      assert.ok(copyBtn1, "有公网 origin 时应渲染复制按钮");
+      copyBtn1.click();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(copiedText, "https://readd-demo.trycloudflare.com/mcp", "点击复制应写入当前 /mcp 链接");
+      assert.equal(copyBtn1.textContent, "已复制", "复制成功后按钮应显示已复制反馈");
+      const link1 = readd1.querySelector(".gb-setup-link");
+      assert.ok(link1, "应渲染打开关联应用直达链接");
+      assert.equal(link1.tagName, "A");
+      assert.equal(link1.getAttribute("href"), "https://gemini.google.com/apps");
+      assert.equal(link1.getAttribute("target"), "_blank");
+      assert.equal(link1.getAttribute("rel"), "noopener noreferrer");
+      assert.equal(link1.textContent, "打开关联应用 ↗");
+
+      // 切换英文验证双语对齐
+      setUiLangPref("en", { persistLocal: false, silent: false });
+      await new Promise((r) => setTimeout(r, 20));
+      const readdEn = top1.querySelector('[data-section="connector-readd"]');
+      assert.ok(
+        readdEn?.textContent.includes("Left sidebar → More / Settings → Connected Apps → Custom"),
+        "英文引导区块应包含精确菜单路径"
+      );
+      assert.equal(readdEn?.querySelector('[data-field="connector-readd-url"]')?.textContent, "https://readd-demo.trycloudflare.com/mcp");
+      const linkEn = readdEn?.querySelector(".gb-setup-link");
+      assert.equal(linkEn?.getAttribute("href"), "https://gemini.google.com/apps");
+      assert.equal(linkEn?.textContent, "Open Connected Apps ↗");
+
+      ovPublic.destroy();
+      ovPublic = null;
+
+      // 场景 2：无公网 https:// origin（仅本地 http://127.0.0.1）-> 优雅降级，不渲染 /mcp 复制行，仍保留路径说明与关联应用直达链接
+      setUiLangPref("zh-CN", { persistLocal: false, silent: true });
+      const scene2 = makeReaddMentionScene(["Gmail, Email"]);
+      ovLocal = mountGeminiBridgeOverlay({
+        shadowMode: "open",
+        transport: {
+          mode: "extension",
+          getDashboard: async () => ({
+            service: { state: "ready", version: "0.2.2", port: 47645, origin: "http://127.0.0.1:47645" },
+            enforcement: "active",
+            projects: [{ id: "demo", path: "/workspace/demo", tasks: [], isDefault: true }],
+            connections: [{ id: "conn-1", label: "Gemini · demo" }],
+            policies: [],
+            plugins: [],
+            pendingCount: 0,
+            activeCalls: [],
+            lastToolCall: null,
+          }),
+          listApprovals: async () => ({ items: [] }),
+          listActivity: async () => ({ items: [], nextCursor: null }),
+        },
+      });
+      await new Promise((r) => setTimeout(r, 35));
+      const res2 = await ovLocal.activateConnector();
+      assert.equal(res2.status, "not_found");
+      const top2 = scene2.doc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
+      const readd2 = top2.querySelector('[data-section="connector-readd"]');
+      assert.ok(readd2, "无公网 origin 时仍应渲染引导区块");
+      assert.equal(readd2.querySelector('[data-field="connector-readd-url"]'), null, "非 https origin 不应显示 /mcp 链接行");
+      assert.equal(readd2.querySelector('[data-action="copy-connector-mcp-url"]'), null, "非 https origin 不应显示复制按钮");
+      assert.ok(readd2.textContent.includes("左侧边栏 → 更多/设置 → 关联应用 → 自定义"), "无公网 origin 仍应展示菜单路径");
+      const link2 = readd2.querySelector(".gb-setup-link");
+      assert.ok(link2, "无公网 origin 仍应保留打开关联应用直达链接");
+      assert.equal(link2.getAttribute("href"), "https://gemini.google.com/apps");
+    } finally {
+      ovPublic?.destroy();
+      ovLocal?.destroy();
+      if (prevNavDesc) Object.defineProperty(globalThis, "navigator", prevNavDesc);
+      else delete globalThis.navigator;
+      globalThis.document = prevDoc;
+      globalThis.location = prevLoc;
+      globalThis.window = prevWin;
+      setUiLangPref("zh-CN", { persistLocal: false, silent: true });
+    }
+  }
+
+  // 22J. Extension context invalidated. 友好刷新提示（不落入 3 步安装引导，灵动岛胶囊 + 抽屉刷新按钮均绑定 location.reload）
+  {
+    assert.equal(isExtensionContextInvalidated("Extension context invalidated."), true);
+    assert.equal(isExtensionContextInvalidated(new Error("Extension context invalidated.")), true);
+    assert.equal(isExtensionContextInvalidated("Context invalidated"), true);
+    assert.equal(isExtensionContextInvalidated("Specified native messaging host not found."), false);
+    assert.equal(isExtensionContextInvalidated(null), false);
+
+    const prevDoc = globalThis.document;
+    const prevLoc = globalThis.location;
+    const prevWin = globalThis.window;
+    const doc = makeDoc();
+    let reloadCount = 0;
+    globalThis.document = doc;
+    globalThis.location = {
+      pathname: "/app/context-invalidated",
+      reload() {
+        reloadCount += 1;
+      },
+    };
+    const pill = new MockElement("div", { class: "text-input-field" });
+    doc.body.append(pill);
+
+    let ov = null;
+    try {
+      setUiLangPref("zh-CN", { persistLocal: false, silent: true });
+      ov = mountGeminiBridgeOverlay({
+        shadowMode: "open",
+        transport: {
+          mode: "extension",
+          getDashboard: async () => {
+            throw new Error("Extension context invalidated.");
+          },
+          listApprovals: async () => ({ items: [] }),
+          listActivity: async () => ({ items: [], nextCursor: null }),
+        },
+      });
+      await new Promise((r) => setTimeout(r, 35));
+
+      const bottomShadow = doc.querySelector('[data-gemini-bridge-host="bottom"]')._shadow;
+      const topShadow = doc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
+
+      // 灵动岛胶囊：显示「需刷新」与「刷新页面」按钮，不显示误导性的「连接本机」/「未连接」
+      const dot = bottomShadow.querySelector(".gb-dot");
+      assert.equal(dot?.getAttribute("data-s"), "reload", "上下文失效时状态点应为 reload 态");
+      assert.ok(bottomShadow.textContent.includes("需刷新"), "灵动岛状态应提示需刷新");
+      assert.ok(!bottomShadow.textContent.includes("连接本机"), "上下文失效时不得误导显示「连接本机」");
+      assert.ok(!bottomShadow.textContent.includes("未连接"), "上下文失效时不得误导显示「未连接」");
+      const barReloadBtn = bottomShadow.querySelector('[data-action="reload-page"]');
+      assert.ok(barReloadBtn, "灵动岛应渲染直接刷新页面按钮");
+      assert.ok(barReloadBtn.textContent.includes("刷新页面"));
+      barReloadBtn.click();
+      assert.equal(reloadCount, 1, "点击灵动岛刷新按钮应调用 globalThis.location.reload()");
+
+      // 打开 setup 抽屉：显示友好刷新卡片，绝不落入 3 步安装命令引导
+      ov.openDrawer("setup");
+      const reloadCard = topShadow.querySelector('[data-mode="context-invalidated"]');
+      assert.ok(reloadCard, "setup 抽屉应渲染 context-invalidated 友好刷新卡片");
+      assert.equal(topShadow.querySelectorAll(".gb-setup-step").length, 0, "不得渲染 3 步安装引导步骤");
+      assert.ok(topShadow.textContent.includes("扩展已更新或重新加载"));
+      assert.ok(
+        topShadow.textContent.includes("当前 Gemini 页面仍停留在旧版扩展上下文，刷新页面即可自动重新连接，无需重新安装。")
+      );
+      assert.ok(!topShadow.textContent.includes("gemini-bridge tunnel"), "不得出现安装命令");
+      const drawerReloadBtn = reloadCard.querySelector('[data-action="reload-page"]');
+      assert.ok(drawerReloadBtn, "刷新卡片应包含「刷新页面」主按钮");
+      assert.equal(drawerReloadBtn.textContent, "刷新页面");
+      drawerReloadBtn.click();
+      assert.equal(reloadCount, 2, "点击抽屉「刷新页面」按钮应调用 globalThis.location.reload()");
+
+      // 切换英文校验双语渲染与按钮绑定
+      setUiLangPref("en", { persistLocal: false, silent: false });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(bottomShadow.textContent.includes("Reload needed"));
+      assert.ok(!bottomShadow.textContent.includes("Connect local"));
+      const enReloadCard = topShadow.querySelector('[data-mode="context-invalidated"]');
+      assert.ok(enReloadCard);
+      assert.ok(enReloadCard.textContent.includes("Extension Updated or Reloaded"));
+      assert.ok(
+        enReloadCard.textContent.includes(
+          "This Gemini tab is still running an older extension context. Reload this page to reconnect—no reinstall needed."
+        )
+      );
+      const enReloadBtn = enReloadCard.querySelector('[data-action="reload-page"]');
+      assert.equal(enReloadBtn?.textContent, "Reload Page");
+      enReloadBtn.click();
+      assert.equal(reloadCount, 3, "英文模式下点击 Reload Page 也应调用 globalThis.location.reload()");
+    } finally {
+      ov?.destroy();
+      globalThis.document = prevDoc;
+      globalThis.location = prevLoc;
+      globalThis.window = prevWin;
+      setUiLangPref("zh-CN", { persistLocal: false, silent: true });
+    }
+  }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + session_projects + repo_update + activation_persistence + approved_status_meta + i18n_parity + file_cards_v1 + issue22_mention_filter + auto_all_skip_decouple + audit_p0_p1_p2_regressions + pair_connected_apps_guide)");
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + session_projects + repo_update + activation_persistence + approved_status_meta + i18n_parity + file_cards_v1 + issue22_mention_filter + auto_all_skip_decouple + audit_p0_p1_p2_regressions + pair_connected_apps_guide + connector_readd_mcp_guide + context_invalidated_reload_prompt)");

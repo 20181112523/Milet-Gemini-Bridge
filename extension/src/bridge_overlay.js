@@ -154,6 +154,10 @@ const ICON_PATHS = {
     ["circle", { cx: "7.5", cy: "15.5", r: "4.5" }],
     ["path", { d: "M10.8 12.2L20 3M16.5 6.5l2.5 2.5M14 9l2 2" }],
   ],
+  refresh: [
+    ["path", { d: "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" }],
+    ["path", { d: "M21 3v5h-5" }],
+  ],
 };
 
 // Seti UI (MIT, jesseweed/seti-ui / VS Code theme-seti) 风格文件类型图标
@@ -2416,6 +2420,7 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 24%, transparent);
 }
 .gb-dot[data-s="offline"] { background: var(--warn); }
+.gb-dot[data-s="reload"] { background: var(--warn); }
 .gb-dot[data-s="error"] { background: var(--danger); }
 .gb-dot[data-absorb="true"] {
   animation: gb-dot-absorb 620ms cubic-bezier(0.22, 1, 0.36, 1) both !important;
@@ -2736,6 +2741,33 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   flex: none;
   white-space: nowrap;
 }
+.gb-connector-readd {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+}
+.gb-connector-readd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.gb-connector-readd-title {
+  font-size: 12px;
+  font-weight: 580;
+  color: var(--ink);
+}
+.gb-connector-readd-path {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-sec);
+}
 
 .gb-toast {
   display: inline-flex;
@@ -2893,6 +2925,48 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.gb-setup-reload {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 13px;
+  border-radius: 12px;
+  background: var(--bg-deep);
+  border: 1px solid color-mix(in srgb, var(--warn) 32%, var(--border));
+}
+
+.gb-setup-reload-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gb-setup-reload-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.gb-setup-reload-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.gb-setup-reload-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 /* ========================================================
@@ -5180,6 +5254,11 @@ export function extractRevealableLocalPath(
     }
   }
   return null;
+}
+
+export function isExtensionContextInvalidated(err) {
+  const msg = typeof err === "string" ? err : err?.message ?? "";
+  return /extension context invalidated|context invalidated/i.test(String(msg));
 }
 
 export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode = "closed" }) {
@@ -8277,6 +8356,34 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function renderSetupGuideContent() {
+    if (isExtensionContextInvalidated(state.transportError)) {
+      const reloadBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "gb-btn-primary",
+          "data-action": "reload-page",
+        },
+        [svgIcon("refresh", 13), el("span", { text: tr("overlay.contextInvalidatedReloadBtn") })]
+      );
+      reloadBtn.addEventListener("click", () => {
+        globalThis.location?.reload?.();
+      });
+      return el("div", { class: "gb-setup", "data-mode": "context-invalidated" }, [
+        el("div", { class: "gb-setup-reload" }, [
+          el("div", { class: "gb-setup-reload-head" }, [
+            el("span", { class: "gb-setup-reload-badge", "aria-hidden": "true" }, [svgIcon("refresh", 13)]),
+            el("h4", { class: "gb-setup-reload-title", text: tr("overlay.contextInvalidatedTitle") }),
+          ]),
+          el("p", {
+            class: "gb-setup-intro",
+            text: tr("overlay.contextInvalidatedDesc"),
+          }),
+          el("div", { class: "gb-setup-reload-actions" }, [reloadBtn]),
+        ]),
+      ]);
+    }
+
     const dash = state.dashboard;
     const svcReady = !state.transportError && dash?.service?.state === "ready";
     const needsPair = svcReady && dash?.enforcement === "active" && (dash?.connections?.length ?? 0) === 0;
@@ -8428,6 +8535,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
     const animateDrawer = state.drawerTab !== state.lastAnimatedDrawerTab;
     state.lastAnimatedDrawerTab = state.drawerTab;
+    const contextInvalidated = isExtensionContextInvalidated(state.transportError);
     const svcReady = !state.transportError && state.dashboard?.service?.state === "ready";
     const needsPair =
       svcReady &&
@@ -8440,15 +8548,17 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const isSetup = state.drawerTab === "setup";
     const isSettings = state.drawerTab === "settings";
     const isNotes = state.drawerTab === "notes";
-    const drawerTitle = isSetup
-      ? needsPair
-        ? tr("overlay.drawerSetupPair")
-        : tr("overlay.drawerSetupConnect")
-      : isSettings
-        ? tr("overlay.drawerSettings")
-        : isNotes
-          ? tr("overlay.drawerNotes")
-          : tr("overlay.drawerRecords");
+    const drawerTitle = contextInvalidated
+      ? tr("overlay.contextInvalidatedTitle")
+      : isSetup
+        ? needsPair
+          ? tr("overlay.drawerSetupPair")
+          : tr("overlay.drawerSetupConnect")
+        : isSettings
+          ? tr("overlay.drawerSettings")
+          : isNotes
+            ? tr("overlay.drawerNotes")
+            : tr("overlay.drawerRecords");
     const drawer = el("section", {
       class: "gb-drawer",
       role: "dialog",
@@ -8458,7 +8568,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     const dash = state.dashboard;
     const titleWrap = el("div", { class: "gb-drawer-title" }, [
-      svgIcon(isSetup ? "terminal" : isSettings ? "sliders" : isNotes ? "message" : "clock", 14),
+      svgIcon(contextInvalidated ? "refresh" : isSetup ? "terminal" : isSettings ? "sliders" : isNotes ? "message" : "clock", 14),
       el("span", { text: drawerTitle }),
     ]);
 
@@ -9779,6 +9889,56 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     });
     confirmBtn.addEventListener("click", applyCustom);
     card.append(el("div", { class: "gb-connector-inline-form" }, [input, confirmBtn]));
+
+    const origin = String(state.dashboard?.service?.origin || "").trim();
+    const hasPublicOrigin = /^https:\/\//i.test(origin);
+    const mcpUrl = hasPublicOrigin ? `${origin.replace(/\/$/, "")}/mcp` : "";
+    const openAppsLink = el("a", {
+      class: "gb-setup-link",
+      href: GEMINI_CONNECTED_APPS_URL,
+      target: "_blank",
+      rel: "noopener noreferrer",
+      text: tr("overlay.setupOpenConnectedApps"),
+    });
+    const readdChildren = [
+      el(
+        "div",
+        { class: "gb-connector-readd-head" },
+        hasPublicOrigin
+          ? [el("span", { class: "gb-connector-readd-title", text: tr("overlay.pickerReaddTitle") })]
+          : [el("span", { class: "gb-connector-readd-title", text: tr("overlay.pickerReaddTitle") }), openAppsLink]
+      ),
+      el("p", {
+        class: "gb-connector-readd-path",
+        text: hasPublicOrigin ? tr("overlay.pickerReaddPath") : tr("overlay.pickerReaddPathNoOrigin"),
+      }),
+    ];
+    if (hasPublicOrigin) {
+      const copyUrlBtn = el("button", {
+        type: "button",
+        class: "gb-copy-btn",
+        "data-action": "copy-connector-mcp-url",
+        text: tr("overlay.copy"),
+      });
+      copyUrlBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(mcpUrl);
+          copyUrlBtn.textContent = tr("overlay.copied");
+          setTimeout(() => {
+            copyUrlBtn.textContent = tr("overlay.copy");
+          }, 1600);
+        } catch {
+          showToast(tr("setup.copyManual"), "error");
+        }
+      });
+      readdChildren.push(
+        el("div", { class: "gb-setup-cmd-row" }, [
+          el("code", { class: "gb-setup-cmd", "data-field": "connector-readd-url", text: mcpUrl }),
+          el("div", { class: "gb-setup-actions" }, [copyUrlBtn, openAppsLink]),
+        ])
+      );
+    }
+    card.append(el("div", { class: "gb-connector-readd", "data-section": "connector-readd" }, readdChildren));
     return card;
   }
 
@@ -10072,6 +10232,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   function renderBottom(skipSync = false) {
     const dash = state.dashboard;
+    const contextInvalidated = isExtensionContextInvalidated(state.transportError);
     const svcState = state.transportError
       ? "error"
       : !dash
@@ -10088,8 +10249,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         (active.length > 0 && !state.cardMinimized) ||
         (state.detectedConsentCards.length > 0 && !state.webCardMinimized)
     );
-    const dotState =
-      svcState === "ready" && mcpSignal.active
+    const dotState = contextInvalidated
+      ? "reload"
+      : svcState === "ready" && mcpSignal.active
         ? mcpSignal.risk === "high"
           ? "calling-high"
           : hasPoppedCard
@@ -10123,8 +10285,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       "data-s": dotState,
       "data-absorb": dotAbsorbing ? "true" : null,
     });
-    const statusTextEl =
-      svcState === "offline"
+    const statusTextEl = contextInvalidated
+      ? el("span", { style: "color:var(--warn);font-weight:450;", text: tr("overlay.barReloadNeeded") })
+      : svcState === "offline"
         ? el("span", { style: "color:var(--warn);font-weight:450;", text: tr("overlay.barOffline") })
         : svcState === "error"
           ? el("span", { style: "color:var(--danger);font-weight:450;", text: tr("overlay.barDisconnected") })
@@ -10178,7 +10341,23 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       dash?.enforcement === "active" &&
       (dash?.connections?.length ?? 0) === 0;
 
-    if (svcState === "error" || svcState === "offline" || needsPair) {
+    if (contextInvalidated) {
+      const reloadBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "gb-bar-btn",
+          "data-action": "reload-page",
+          "data-tone": "cobalt",
+          title: tr("overlay.contextInvalidatedDesc"),
+        },
+        [svgIcon("refresh", 12), el("span", { text: tr("overlay.barReloadPage") })]
+      );
+      reloadBtn.addEventListener("click", () => {
+        globalThis.location?.reload?.();
+      });
+      midExtras.push(el("span", { class: "gb-bar-sep", "aria-hidden": "true" }), reloadBtn);
+    } else if (svcState === "error" || svcState === "offline" || needsPair) {
       const guideBtn = el(
         "button",
         {
@@ -10423,8 +10602,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     let barNode;
     if (visualIsland) {
-      const brandTitle =
-        svcState === "offline"
+      const brandTitle = contextInvalidated
+        ? tr("overlay.islandHintReload")
+        : svcState === "offline"
           ? tr("overlay.islandHintOffline")
           : svcState === "error"
             ? tr("overlay.islandHintDisconnected")
@@ -11552,7 +11732,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   if (transport.mode === "extension") {
     const scheduleLivePoll = () => {
-      if (destroyed) return;
+      if (destroyed || isExtensionContextInvalidated(state.transportError)) return;
       const busy =
         !document.hidden &&
         (scanDomMcpActivity() ||
