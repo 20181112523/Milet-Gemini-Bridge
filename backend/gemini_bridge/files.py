@@ -27,6 +27,17 @@ from .platform_files import check_reparse, open_read, pin_parents, set_file_mode
 
 path_bindings = contextvars.ContextVar("bridge_path_bindings", default=None)
 before_publish = contextvars.ContextVar("bridge_before_publish", default=None)
+# Per-call snapshot, propagated to worker threads by asyncio.to_thread.
+excluded_roots = contextvars.ContextVar("bridge_excluded_roots", default=())
+
+
+def excluded(path):
+    return any(path.is_relative_to(root) for root in excluded_roots.get())
+
+
+def git_exclusions(checkout):
+    return [":(exclude,literal)" + root.relative_to(checkout).as_posix()
+            for root in excluded_roots.get() if root.is_relative_to(checkout)]
 
 READ_SIZE = 64 * 1024
 MAX_READ_BYTES = 1024 * 1024
@@ -238,7 +249,8 @@ def add_file_tools(
         """List files and folders in a local directory on the user's machine (列出本机目录与本地项目文件，含隐藏文件；优先于云端工作区). Use next_offset to page."""
         folder = get_path(path)
         with pin_parents(folder, include_leaf=True), os.scandir(folder) as entries:
-            page = sorted(entries, key=lambda entry: entry.name)[offset:offset + limit + 1]
+            visible = (entry for entry in entries if not excluded(folder / entry.name))
+            page = sorted(visible, key=lambda entry: entry.name)[offset:offset + limit + 1]
         listing = []
         for entry in page[:limit]:
             info = entry.stat(follow_symlinks=False)

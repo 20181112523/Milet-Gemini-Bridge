@@ -6,7 +6,7 @@ import subprocess
 import shutil
 from pathlib import Path
 
-from .files import build_path_guard
+from .files import build_path_guard, excluded, git_exclusions
 from .platform_files import validate_windows_path
 
 
@@ -49,6 +49,23 @@ def git_has_head(path):
     return True
 
 
+def git_checkouts(main, guard):
+    result = {}
+    if not find_git():
+        return result
+    for record in git(main, "worktree", "list", "--porcelain", "-z").split(b"\x00\x00"):
+        parts = record.split(b"\0")
+        if not parts[0].startswith(b"worktree ") or any(p.startswith(b"prunable") for p in parts):
+            continue
+        try:
+            path = guard(os.fsdecode(parts[0][9:]))
+        except PermissionError:
+            continue
+        ref = next((os.fsdecode(p[7:]).removeprefix("refs/heads/") for p in parts if p.startswith(b"branch ")), "(detached)")
+        result[path] = ref
+    return result
+
+
 class Projects:
     """The owner registers trusted checkouts and task commands outside the shared root."""
     def __init__(self, config, root, bridge):
@@ -76,20 +93,7 @@ class Projects:
             self._snapshot.reset(token)
 
     def checkouts(self, main):
-        result = {}
-        if not find_git():
-            return result
-        for record in git(main, "worktree", "list", "--porcelain", "-z").split(b"\x00\x00"):
-            parts = record.split(b"\0")
-            if not parts[0].startswith(b"worktree ") or any(p.startswith(b"prunable") for p in parts):
-                continue
-            try:
-                path = self.guard(os.fsdecode(parts[0][9:]))
-            except PermissionError:
-                continue
-            ref = next((os.fsdecode(p[7:]).removeprefix("refs/heads/") for p in parts if p.startswith(b"branch ")), "(detached)")
-            result[path] = ref
-        return result
+        return git_checkouts(main, self.guard)
 
     def select(self, project=None, worktree=None, *, checkouts=None):
         name = project or self.config["default"]
@@ -129,7 +133,8 @@ class Projects:
         if (path / ".git").exists() and find_git():
             head = git(path, "rev-parse", "--short", "HEAD").decode().strip() if git_has_head(path) else None
             branch = git(path, "branch", "--show-current").decode().strip() or "(detached)"
-            entries = git(path, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal")
+            entries = git(path, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal",
+                          "--", ".", *git_exclusions(path))
             changes = [os.fsdecode(entry) for entry in entries.split(b"\0") if entry]
             trees = self.checkouts(self.guard(spec["root"]))
         else:
@@ -139,7 +144,7 @@ class Projects:
                 "changes": changes[:80], "change_count": len(changes),
                 "worktrees": [{"path": str(p), "branch": b} for p, b in list(trees.items())[:64]],
                 "worktree_count": len(trees),
-                "instructions": [str(self.path(path, p)) for p in spec["instructions"]],
+                "instructions": [str(p) for p in (self.path(path, v) for v in spec["instructions"]) if not excluded(p)],
                 "tasks": {k: {"timeout_seconds": v["timeout"]} for k, v in spec["tasks"].items()},
                 "path_rule": "read_lines/apply_patch use this checkout for relative paths. "
                              "Pass the same explicit worktree to each project tool; selection is not shared."}

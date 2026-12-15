@@ -251,10 +251,11 @@ def register_commands(ctx):
         command = arguments["command"]
         if not command.strip() or "\0" in command:
             raise ValueError("Provide a non-empty shell command without NUL characters.")
-        project, _, checkout = resolver.projects.select(arguments["project"], arguments["worktree"])
+        _, _, checkout = resolver.projects.select(arguments["project"], arguments["worktree"])
         cwd = resolver.projects.path(checkout, arguments["cwd"])
-        if not cwd.is_dir() or resolver.owner(cwd) != project:
+        if not cwd.is_dir():
             raise PermissionError("Command working directory must belong to the registered project.")
+        project = resolver.owner(cwd)
         return Scope(project, ("command",), [str(cwd)], f"{action} · {cwd}"[:1800],
                      command_prefix=command_prefix(command), impact_key="approval.impact.run_command",
                      impact_args={"cwd": str(cwd)})

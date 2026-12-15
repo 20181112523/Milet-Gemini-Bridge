@@ -67,7 +67,7 @@ def registered_tasks(path):
 
 def edit_projects(directory, args):
     from .files import build_path_guard
-    from .workspace_admin import revoke_workspace_access, workspace_root
+    from .workspace_admin import registered_workspace, revoke_workspace_access, workspace_root
 
     registry = config(directory)
     projects = registry["projects"]
@@ -83,10 +83,9 @@ def edit_projects(directory, args):
         if name in projects and not args.replace:
             raise ValueError(t("desktop.workspace_already_registered", directory=directory, name=name))
         reset_access = name not in projects
-        for other, spec in projects.items():
-            other_root = Path(spec["root"])
-            if other != name and (root.is_relative_to(other_root) or other_root.is_relative_to(root)):
-                raise ValueError(t("desktop.workspace_overlap", directory=directory, name=other))
+        existing = registered_workspace(root, projects, guard, directory=directory, replacing=name)
+        if existing:
+            raise ValueError(t("desktop.workspace_already_registered", directory=directory, name=existing))
         projects[name] = {
             "root": str(root), "instructions": [], "tasks": registered_tasks(args.tasks_file),
         }

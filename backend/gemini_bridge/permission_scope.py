@@ -63,6 +63,8 @@ class Scope:
     window_identity: tuple[int, int, int, str] | None = None
     impact_key: str | None = field(default=None, compare=False)
     impact_args: dict = field(default_factory=dict, compare=False)
+    excluded_roots: tuple = ()
+    additional_grants: tuple = ()
 
     def localized_impact(self, *, lang=None, directory=None):
         if self.impact_key is None:
@@ -107,13 +109,15 @@ def file_stamp(path):
     return [s.st_dev, s.st_ino, s.st_mode, s.st_size, s.st_mtime_ns, s.st_ctime_ns]
 
 
-def tree_stamp(folder):
+def tree_stamp(folder, excluded=()):
     h = hashlib.sha256()
 
     def fail(exc):
         raise exc
 
     for base, dirs, names in os.walk(folder, onerror=fail):
+        if excluded:
+            dirs[:] = [d for d in dirs if Path(base) / d not in excluded]
         if os.name == "nt":
             dirs[:] = [d for d in dirs if not (Path(base) / d).lstat().st_file_attributes & 0x400]
         dirs.sort()
@@ -161,7 +165,7 @@ def preview(action, args, scope, *, lang=None, allow_hints=False):
         return signature, batch_edit_diff(action, args, paths, signature, lang=lang, allow_hints=allow_hints)
     for p, entry in zip(paths, signature):
         if p.is_dir() and action not in POWER and action != "run_command":
-            entry.append(tree_stamp(p))
+            entry.append(tree_stamp(p, scope.excluded_roots))
             if action.startswith("git_") and (p / ".git").is_file():
                 for key in ("HEAD", "index", "config", "packed-refs", "refs"):
                     meta = Path(
@@ -293,17 +297,28 @@ class Resolver:
     def owner(self, path, project_roots=None):
         if project_roots is None:
             project_roots = self.project_roots(self.projects.checkouts)
-        matches = set()
+        # Nested registrations: a path may live inside several roots (e.g. a parent
+        # workspace and a repository inside it). Collect matches first and prefer the
+        # most specific (deepest) one; reject ambiguous ties and paths that merely
+        # contain a registered checkout.
+        matches = {}
+        contains_checkout = False
         for project, roots in project_roots.items():
             for checkout in roots:
                 if path.is_relative_to(checkout):
                     self.projects.path(checkout, str(path))
-                    matches.add(project)
-                elif checkout.is_relative_to(path) and not any(path.is_relative_to(r) for r in roots):
-                    raise PermissionError(t("approval.scope.contains_checkout", directory=self.store.directory))
-        if len(matches) != 1:
+                    matches[project] = max(matches.get(project, 0), len(checkout.parts))
+                elif checkout.is_relative_to(path):
+                    contains_checkout = True
+        if matches:
+            best_depth = max(matches.values())
+            winners = [project for project, depth in matches.items() if depth == best_depth]
+            if len(winners) == 1:
+                return winners[0]
             raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
-        return matches.pop()
+        if contains_checkout:
+            raise PermissionError(t("approval.scope.contains_checkout", directory=self.store.directory))
+        raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
 
     def handle(self, cid, kind, key, *, session=None):
         sess = session if session is not None else current_session.get()
@@ -384,6 +399,10 @@ class Resolver:
             project_roots = self.project_roots(checkouts)
             project = self.owner(checkout, project_roots)
             self.projects.select(project, str(checkout), checkouts=checkouts)
+            # Git otherwise walks up out of a plain nested workspace and
+            # operates on its parent repository.
+            if a.get("subcommand") != "init" and not (checkout / ".git").exists():
+                raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
             rights, paths = scoped_git(a, checkout, self.projects, directory=self.store.directory)
             detail = json.dumps([a.get("action", a.get("subcommand")), *a["args"]], ensure_ascii=False)
             impact_args = {"args": detail}
@@ -399,22 +418,70 @@ class Resolver:
             raise PermissionError(t("approval.scope.no_grant", directory=self.store.directory))
         if project_roots is None:
             project_roots = self.project_roots(checkouts)
+        if action == "move_file":
+            # Renaming a registered root or its ancestor would silently orphan
+            # its registry entry, even if the caller owns both projects.
+            if any(root.is_relative_to(paths[0]) for roots in project_roots.values() for root in roots):
+                raise PermissionError(t("approval.scope.contains_checkout", directory=self.store.directory))
+        if action in PROJECT_TOOLS - {"run_task", "file_access_scope"}:
+            # The checkout resolves the relative path. Its deepest owner, not
+            # the caller's choice of starting directory, authorizes the file.
+            project = None
         if action in _LEGACY_IMPACT_DETAILS:
             detail = _LEGACY_IMPACT_DETAILS[action].format(**impact_args)
         display_action = f"delete_file.{detail}" if action == "delete_file" else action
-        return self.target_scope(
-            project, rights, paths, action, detail, project_roots=project_roots,
+        scope = self.target_scope(
+            project, rights, paths, action, detail, project_roots=project_roots, cid=cid,
             impact_key=f"approval.impact.{display_action}", impact_args=impact_args,
         )
+        if action in {"list_directory", "search_files", "file_access_scope", "git_read", "git_exec"}:
+            scope.excluded_roots = self.scan_exclusions(cid, scope, paths[0], project_roots)
+            if scope.excluded_roots and a.get("action") == "blame" and len(paths) != 2:
+                raise PermissionError(t("approval.scope.explicit_git_paths", directory=self.store.directory))
+            if action == "git_exec" and scope.excluded_roots and a["subcommand"] in {
+                "checkout", "switch", "merge", "pull", "rebase", "cherry-pick", "reset", "commit", "push"
+            }:
+                raise PermissionError(t("approval.scope.contains_checkout", directory=self.store.directory))
+        return scope
 
-    def target_scope(self, project, rights, paths, action, detail="", *, project_roots=None,
+    def scan_exclusions(self, cid, scope, folder, project_roots):
+        # Include already authorized descendants without asking for access to
+        # unrelated projects. Never turn a parent approval into a child grant.
+        hidden = {p for p in self.projects.protected if p.is_relative_to(folder)}
+        children = {name: [p for p in roots if p.is_relative_to(folder)]
+                    for name, roots in project_roots.items() if name != scope.project}
+        if any(children.values()):
+            with self.store.read_tx() as db:
+                for name, roots in children.items():
+                    if roots and scope.mode(self.store.policy(db, cid, name)[1]) != "allow":
+                        hidden.update(roots)
+        return tuple(sorted(hidden))
+
+    def target_scope(self, project, rights, paths, action, detail="", *, project_roots=None, cid=None,
                      impact_key=None, impact_args=None):
         if project_roots is None:
             project_roots = self.project_roots(self.projects.checkouts)
-        owners = {self.owner(p, project_roots) for p in paths}
-        if len(owners) != 1 or (project and project not in owners):
+        owners = list(dict.fromkeys(self.owner(p, project_roots) for p in paths))
+        if not owners or (project and project != owners[0]):
             raise PermissionError(t("approval.scope.same_project", directory=self.store.directory))
-        return Scope(
-            owners.pop(), rights, [str(p) for p in paths], (action + " " + detail).strip()[:1800],
+        scope = Scope(
+            owners[0], rights, [str(p) for p in paths], (action + " " + detail).strip()[:1800],
             impact_key=impact_key, impact_args=impact_args or {},
         )
+        if len(owners) > 1:
+            # A batch in one checkout can span nested projects only when all
+            # are already authorized. A single approval cannot grant its siblings.
+            nested_move = action == "move_file" and any(
+                all(path.is_relative_to(root) for path in paths)
+                for roots in project_roots.values() for root in roots
+            )
+            if not nested_move and action not in BATCH_EDIT_TOOLS | {"read_project_files", "git_read", "git_exec"}:
+                raise PermissionError(t("approval.scope.same_project", directory=self.store.directory))
+            with self.store.read_tx() as db:
+                for owner in owners:
+                    revision, policy = self.store.policy(db, cid, owner)
+                    if scope.mode(policy) != "allow":
+                        raise PermissionError(t("approval.scope.same_project", directory=self.store.directory))
+                    if owner != scope.project:
+                        scope.additional_grants += ((owner, revision),)
+        return scope

@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from .files import build_path_guard
+from .files import build_path_guard, git_exclusions
 from .project_registry import require_git
 
 
@@ -157,6 +157,14 @@ def _run_git_sync(
     output_limit: int,
 ) -> dict:
     command = [git_bin, "-C", str(repo_dir), *cmd_args]
+    # Keep implicit exclusions out of the user-visible command (folder names
+    # can themselves be private). These commands support Git pathspecs.
+    if cmd_args[0] in {"status", "log", "diff", "show", "ls-files", "grep", "add", "restore", "rm"}:
+        exclusions = git_exclusions(repo_dir)
+        if exclusions:
+            if "--" not in cmd_args:
+                command.append("--")
+            command.extend(exclusions)
     try:
         extra = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
         proc = subprocess.run(

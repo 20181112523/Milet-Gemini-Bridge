@@ -15,7 +15,7 @@ from mcp.server.fastmcp import FastMCP
 
 from .agent_cli_adapters import approval_notice, prepare_dispatch, reply_session
 from .control_store import Problem, Store
-from .files import before_publish, path_bindings
+from .files import before_publish, excluded_roots, path_bindings
 from .i18n import t
 from .permission_scope import Resolver, Scope, current_session, file_stamp, preview
 
@@ -609,6 +609,8 @@ class Permissions:
             with self.store.read_tx() as db:
                 if self.store.policy(db, cid, scope.project)[0] != revision:
                     raise PermissionError(self._text("permission.grant_changed"))
+                if any(self.store.policy(db, cid, p)[0] != rev for p, rev in scope.additional_grants):
+                    raise PermissionError(self._text("permission.grant_changed"))
                 if session is not None:
                     cur_sess = self.store.resolve_chat_session(db, cid, session["token"])
                     if not cur_sess or cur_sess["revision"] != session["revision"]:
@@ -622,9 +624,11 @@ class Permissions:
         )
         publish_token = before_publish.set(validate_publish if publishes else None)
         binding = reply_session.set(session["token"] if name == "run_command" and session else None)
+        exclusions = excluded_roots.set(scope.excluded_roots)
         try:
             raw = await tool.run(args)
         finally:
+            excluded_roots.reset(exclusions)
             reply_session.reset(binding)
             before_publish.reset(publish_token)
             current_session.reset(sess_ctx)

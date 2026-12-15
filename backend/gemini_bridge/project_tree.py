@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 from mcp.types import ToolAnnotations
 from pydantic import Field
 from pathspec import GitIgnoreSpec
+from .files import excluded, git_exclusions
 from .project_registry import git
 from .platform_files import pin_parents, open_read, validate_windows_path
 
@@ -91,7 +92,7 @@ def filesystem_files(projects, checkout, folder, include_ignored):
         kept = []
         for name in sorted(dirs):
             path = base / name
-            if name.casefold() == ".git" or not (path.is_relative_to(folder) or folder.is_relative_to(path)):
+            if name.casefold() == ".git" or excluded(path) or not (path.is_relative_to(folder) or folder.is_relative_to(path)):
                 continue
             try:
                 info = path.lstat()
@@ -116,7 +117,7 @@ def files_under(projects, checkout, folder, ignored=False):
         rel = folder.relative_to(checkout).as_posix()
         try:
             entries = git(checkout, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--",
-                          ":(literal)" + rel if rel != "." else ".")
+                          ":(literal)" + rel if rel != "." else ".", *git_exclusions(checkout))
         except FileNotFoundError:
             pass
         except subprocess.CalledProcessError as exc:
@@ -276,6 +277,8 @@ def search(projects, project, worktree, mode, query, under, glob, case_sensitive
         nonlocal skipped
         for raw in files_under(projects, checkout, folder, include_ignored):
             check_deadline()
+            if excluded(raw):
+                continue
             rel = raw.relative_to(checkout).as_posix()
             name = rel if case_sensitive else rel.casefold()
             if not (fnmatch.fnmatchcase(name, filt) or fnmatch.fnmatchcase(name.rsplit("/", 1)[-1], filt)):
