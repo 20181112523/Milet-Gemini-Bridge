@@ -183,6 +183,16 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(str(fresh_file), rows)
         self.assertIn(result.structuredContent["screenshot_path"], rows)
 
+    async def test_disabled_drive_blocks_window_tools_before_window_lookup(self):
+        self.set_read_policy("allow")
+        self.projects.config["projects"]["demo"]["root"] = self.state.anchor
+        with patch.dict(os.environ, GEMINI_BRIDGE_ALLOW_DRIVE_ROOTS="0"):
+            for name, args in (("list_windows", {}), ("window_screenshot", {"window_title": self.title})):
+                with self.assertRaisesRegex(PermissionError, "Drive-root"):
+                    await self.engine.call(self.cid, name, args)
+        self.find_window.assert_not_called()
+        self.capture.assert_not_called()
+
     async def test_list_windows_reuses_read_policy_and_approval(self):
         sample = {
             "windows": [

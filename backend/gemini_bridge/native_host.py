@@ -10,7 +10,10 @@ import sys
 from . import __version__
 from .control_store import Problem, Store
 from .i18n import save_ui_lang_pref, t, ui_language_payload
-from .settings import read_json, state_dir
+from .settings import (
+    drive_roots_allowed, drive_roots_override, is_drive_root, read_json, set_drive_roots_allowed, state_dir,
+    stored_drive_roots_allowed,
+)
 
 from .workspace_admin import WorkspaceError, native_add, native_remove, native_workspace_request
 from .path_reveal import RevealError, desktop_available, pick_directory, picker_available, show_target
@@ -39,13 +42,30 @@ def health(directory):
     return None, {}
 
 
+def _drive_roots_status(directory, endpoint=None, *, allowed=None):
+    override = drive_roots_override()
+    if endpoint and "driveRootsOverride" in endpoint:
+        # The service enforces its own environment. If only the host is
+        # locked, show the service's effective disk setting without writing.
+        if endpoint["driveRootsOverride"] is None and override is not None:
+            return {"driveRootsAllowed": stored_drive_roots_allowed(directory), "driveRootsLocked": True}
+        override = endpoint["driveRootsOverride"]
+    if override is not None:
+        return {"driveRootsAllowed": override is True, "driveRootsLocked": True}
+    if allowed is not None:
+        set_drive_roots_allowed(directory, allowed)
+    return {"driveRootsAllowed": drive_roots_allowed(directory), "driveRootsLocked": False}
+
+
 def dashboard(directory, store, instance, service, chat_path=None):
     projects, registry, plugins = [], "ready", []
     capabilities = {}
+    drive_status = None
     try:
         data = (
             store.catalog(instance) if store else read_json(directory / "projects.json", {"projects": {}, "default": None})
         )
+        drive_status = _drive_roots_status(directory, data.get("workspaceEndpoint") if store else None)
         capabilities = dict(data.get("capabilities", {}), workspaceAdd=bool(data.get("workspaceEndpoint")),
                             workspacePick=bool(data.get("workspaceEndpoint")) and picker_available(),
                             workspaceRemove=bool(data.get("workspaceEndpoint")),
@@ -53,14 +73,15 @@ def dashboard(directory, store, instance, service, chat_path=None):
                             fileCards=bool(data.get("fileCardsSupported")) and desktop_available()) if store else {}
         plugins = data.get("plugins", []) if store else []
         for name, p in list(data["projects"].items())[:64]:
-            projects.append(
-                {
-                    "id": name,
-                    "path": p["root"],
-                    "tasks": list(p["tasks"])[:32],
-                    "isDefault": name == data.get("default"),
-                }
-            )
+            item = {
+                "id": name,
+                "path": p["root"],
+                "tasks": list(p["tasks"])[:32],
+                "isDefault": name == data.get("default"),
+            }
+            if not drive_status["driveRootsAllowed"] and is_drive_root(p["root"]):
+                item["driveRootDisabled"] = True
+            projects.append(item)
     except (OSError, KeyError, TypeError, ValueError, AttributeError):
         projects, registry = [], "unavailable"
     if store:
@@ -80,6 +101,7 @@ def dashboard(directory, store, instance, service, chat_path=None):
         "registry": registry,
         "enforcement": "active" if store else "not_installed",
         "mode": "local",
+        **(drive_status or _drive_roots_status(directory)),
         "plugins": plugins,
         "capabilities": capabilities,
         "uiLanguage": ui_language_payload(directory),
@@ -114,6 +136,7 @@ def dispatch(request, directory=None):
             "session.project": {"cid", "path", "project"},
             "prefs.setLanguage": {"lang"},
             "notify.send": {"title", "message"},
+            "access.setDriveRoots": {"allowed"},
         }
         op = request.get("op")
         if not isinstance(op, str) or op not in fields:
@@ -150,6 +173,11 @@ def dispatch(request, directory=None):
             except ValueError as exc:
                 return error("invalid_request", str(exc))
             data = {"uiLanguage": ui_language_payload(directory)}
+        elif op == "access.setDriveRoots":
+            if type(request["allowed"]) is not bool:
+                return error("invalid_request", t("native.invalid_fields", directory=directory))
+            endpoint = store.catalog(instance).get("workspaceEndpoint") if store else None
+            data = _drive_roots_status(directory, endpoint, allowed=request["allowed"])
         elif not store:
             return error("unavailable", t("native.service_unavailable", directory=directory))
         elif op == "session.ticket":

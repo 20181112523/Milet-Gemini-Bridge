@@ -46,6 +46,8 @@ function normalizeDashboard(raw) {
     service: raw?.service ?? { state: "offline" },
     registry: raw?.registry ?? "unavailable",
     capabilities: raw?.capabilities ?? {},
+    driveRootsAllowed: raw?.driveRootsAllowed,
+    driveRootsLocked: raw?.driveRootsLocked === true,
     projects: Array.isArray(raw?.projects) ? raw.projects : [],
     plugins: Array.isArray(raw?.plugins) ? raw.plugins : [],
     enforcement: raw?.enforcement === "active" ? "active" : "not_installed",
@@ -79,6 +81,11 @@ export async function pickWorkspaceDirectory(initialPath = "") {
 export async function addWorkspace(path, name = "", makeDefault = false) {
   if (!IS_LIVE) return (await ensureMock()).addWorkspace(path, name, makeDefault);
   return realApi.addWorkspace(path, name, makeDefault);
+}
+
+export async function setDriveRoots(allowed) {
+  if (!IS_LIVE) return null;
+  return realApi.setDriveRoots(allowed);
 }
 
 export async function removeWorkspace(projectId) {
@@ -159,9 +166,9 @@ export async function approveLink(rawCode) {
   return realApi.approveLink(rawCode);
 }
 
-export async function pickFolderAndAdd() {
+export async function pickFolderAndAdd(path = "") {
   if (!IS_DESKTOP) return { ok: false, cancelled: true };
-  return realApi.pickFolderAndAdd();
+  return path ? realApi.addDesktopFolder(path) : realApi.pickFolderAndAdd();
 }
 
 export async function copyDesktopText(text) {

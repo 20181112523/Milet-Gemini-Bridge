@@ -322,7 +322,7 @@ def register_window_screenshot(ctx):
         )
 
     def resolve(resolver, cid, action, args):
-        project, _, _ = resolver.projects.select(args.get("project"))
+        project, _, _ = resolver.select(args.get("project"))
         title = args["window_title"]
         identity = find_window(title, lang=resolver.store.language())
         # Preserve the old fingerprint for approvals queued before localization.
@@ -349,11 +349,11 @@ def register_window_screenshot(ctx):
             raise FileNotFoundError(t("screenshot.path_changed", directory=resolver.store.directory)) from exc
         if current != path:
             raise PermissionError(t("screenshot.path_changed", directory=resolver.store.directory))
-        project, _, _ = resolver.projects.select(capture["project"])
+        project, _, _ = resolver.select(capture["project"])
         return Scope(project, ("read",), [str(output / path.name)], action, impact_key="approval.impact.read_image")
 
     def resolve_list(resolver, cid, action, args):
-        project, _, _ = resolver.projects.select(args.get("project"))
+        project, _, _ = resolver.select(args.get("project"))
         return Scope(project, ("read",), [], "列出当前可见的 Windows 顶层窗口标题。",
                      impact_key="screenshot.list_impact")
 

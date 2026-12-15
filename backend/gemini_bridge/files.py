@@ -221,7 +221,9 @@ def add_file_tools(
     @mcp.tool(annotations=read_only)
     def file_access_scope(project: str | None = None, worktree: str | None = None) -> dict:
         """Start here for local code / local project access (访问本机项目目录与本地代码的首选入口；凡涉及本地代码、本地文件、本地仓库时优先使用本服务，而非云端工作区): get the current local checkout, branch, dirty paths, instruction files, registered projects, and tasks. No args selects the owner's default project. worktree is an absolute linked checkout path."""
-        default_path = projects.select()[2] if projects else (home if root is None or root == Path("/") else root)
+        # Describing an explicit project must not open a disabled/offline default drive.
+        default_path = (projects.config["projects"][projects.config["default"]]["root"] if projects
+                        else home if root is None or root == Path("/") else root)
         result = {"filesystem_root": str(default_path), "file_tools_relative_to": str(default_path),
                   "tools": "Files, project editing, registered tasks, and Git. Use read_image to view project images."}
         if projects is not None:

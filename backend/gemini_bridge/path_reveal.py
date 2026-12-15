@@ -10,6 +10,7 @@ import sys
 import uuid
 
 from .i18n import t
+from .settings import drive_roots_allowed, is_drive_root
 
 
 class RevealError(ValueError):
@@ -29,6 +30,8 @@ def resolve_target(value, project_id, projects, *, account_access=False, directo
         raise RevealError("invalid_path", t("reveal.os_mismatch", directory=directory))
     registry = projects.config
     entries = registry["projects"]
+    if not account_access and not drive_roots_allowed(directory):
+        entries = {name: spec for name, spec in entries.items() if not is_drive_root(spec["root"])}
     if project_id is not None and (not isinstance(project_id, str) or project_id not in entries):
         raise RevealError("invalid_path", t("reveal.invalid_workspace", directory=directory))
     def _resolve_in_root(raw_path, root_path):

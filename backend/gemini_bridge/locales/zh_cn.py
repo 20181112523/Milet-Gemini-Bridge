@@ -86,6 +86,7 @@ MESSAGES = {
     "approval.reply_instructions": "批准后将附带本会话回邮指令（from: {sender}）。",
     "approval.required_permissions_changed": "此操作所需权限已变化，请重新发起请求。",
     "approval.scope.contains_checkout": "目标包含一个已登记的项目检出目录。",
+    "approval.scope.drive_root_disabled": "盘符根访问已停用。请先在扩展设置中放行整盘访问，或改用子目录工作区。",
     "approval.scope.explicit_git_paths": "请在 -- 后指定明确的项目文件路径。",
     "approval.scope.git_inspection_args": "当前项目权限不支持这些 Git 检查参数。",
     "approval.scope.git_remote": "请选择此检出目录中已配置的远程仓库。",
@@ -264,6 +265,7 @@ MESSAGES = {
     "workspace.picker_unavailable": "当前桌面环境暂不支持打开系统文件夹选择器。",
     "workspace.save_failed": "保存工作区失败，请检查本机助手。",
     "workspace.shutting_down": "本机助手正在关闭。",
+    "workspace.drive_root_disabled": "盘符根工作区已停用。请先在扩展设置中放行整盘访问。",
     "workspace.unsuitable_directory": "目录不存在、不可访问或属于受保护的位置。",
     "workspace.update_helper": "请更新并启动本机助手。",
 }

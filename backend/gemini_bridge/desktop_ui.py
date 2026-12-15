@@ -776,6 +776,8 @@ class DesktopBridgeApi:
 
     def add_folder_path(self, folder_path: str) -> dict:
         """将指定目录加入工作区白名单（服务在线时热添加，离线时直接写入配置）。"""
+        from .workspace_admin import WorkspaceError
+
         directory = self.directory
         cleaned = (folder_path or "").strip()
         if not cleaned:
@@ -806,9 +808,12 @@ class DesktopBridgeApi:
                 with state_lock(directory):
                     project_id = edit_projects(directory, args)
                 return {"ok": True, "projectId": project_id, "path": cleaned}
+            except WorkspaceError as exc:
+                return {"ok": False, "code": exc.code, "path": cleaned, "error": str(exc)}
             except (ValueError, OSError) as exc:
                 return {"ok": False, "error": t("desktop.add_folder_error", directory=directory, detail=exc)}
-        return {"ok": False, "error": error.get("message") or t("desktop.add_folder_failed", directory=directory)}
+        return {"ok": False, "code": error.get("code"), "path": cleaned,
+                "error": error.get("message") or t("desktop.add_folder_failed", directory=directory)}
 
     def remove_project(self, project_id: str) -> dict:
         """从工作区白名单移除指定项目（不删除磁盘文件；离线时直接更新 projects.json）。"""

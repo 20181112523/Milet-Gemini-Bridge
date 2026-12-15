@@ -12,6 +12,7 @@ import subprocess
 
 from .i18n import t
 from .path_reveal import RevealError, resolve_target
+from .settings import drive_roots_allowed, drive_roots_override, is_drive_root
 
 LIMIT = 8192
 NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
@@ -29,12 +30,25 @@ def workspace_root(value, guard, protected, *, directory=None):
         raise WorkspaceError("invalid_path", t("workspace.absolute_path", directory=directory))
     try:
         root = guard(value)
-        suitable = root.is_dir() and root != Path(root.anchor) and not Path.home().is_relative_to(root)
+        if root.is_dir() and is_drive_root(root):
+            # Drive roots are rejected by default; the owner must allow whole-disk access in the extension settings first.
+            if drive_roots_allowed(directory):
+                return root
+            raise WorkspaceError("drive_root_disabled", t("workspace.drive_root_disabled", directory=directory))
+        suitable = root.is_dir() and not Path.home().is_relative_to(root)
         if suitable and not any(p.is_relative_to(root) for p in protected):
             return root
+    except WorkspaceError:
+        raise
     except (OSError, ValueError, RuntimeError):
         pass
     raise WorkspaceError("invalid_path", t("workspace.unsuitable_directory", directory=directory))
+
+
+def workspace_name(root):
+    if is_drive_root(root):
+        return "drive-" + root.drive[0].upper() if root.drive else "root"
+    return re.sub(r"[^a-zA-Z0-9_-]+", "-", root.name).strip("-")
 
 
 def registered_workspace(root, entries, guard, *, directory, replacing=None):
@@ -126,7 +140,9 @@ class WorkspaceAdmin:
     async def listen(self):
         server = await asyncio.start_server(self._handle, "127.0.0.1", 0, limit=LIMIT + 256)
         async with server:
-            endpoint = {"port": server.sockets[0].getsockname()[1], "key": self.key}
+            # A browser-launched native host need not inherit the service's environment.
+            endpoint = {"port": server.sockets[0].getsockname()[1], "key": self.key,
+                        "driveRootsOverride": drive_roots_override()}
             with self.store.tx() as db:
                 self._update_catalog(db, workspaceEndpoint=endpoint, revealSupported=True,
                                      fileCardsSupported=self.file_cards is not None)
@@ -240,7 +256,7 @@ class WorkspaceAdmin:
         if existing:
             name = existing
         else:
-            name = name or re.sub(r"[^a-zA-Z0-9_-]+", "-", root.name).strip("-")[:64]
+            name = name or workspace_name(root)[:64]
             name = name or "project-" + hashlib.sha256(str(root).encode()).hexdigest()[:8]
             if len(entries) >= 64 or name in entries:
                 raise WorkspaceError("project_conflict", t("workspace.id_conflict", directory=self.directory))

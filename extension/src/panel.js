@@ -21,6 +21,7 @@ import {
   rotateSecretUrl,
   saveProjectPolicy,
   setAlwaysOnTop,
+  setDriveRoots,
   setLanguage,
   setPreviewScenario,
   startDesktopService,
@@ -91,6 +92,8 @@ const state = {
   removingProjectConfirmId: null,
   removingProjectId: null,
   moreSettingsOpen: false,
+  driveRootsConfirm: false,
+  driveRootsSaving: false,
   riskConfirm: null,
   policyDraft: null,
   policyBaseline: null,
@@ -382,6 +385,10 @@ function setActiveTab(tabName, moveFocus = false) {
   if (!TABS.includes(tabName)) return;
   const prevTab = state.activeTab;
   state.activeTab = tabName;
+  if (prevTab !== tabName && state.driveRootsConfirm) {
+    state.driveRootsConfirm = false;
+    renderOverviewPanel($("panel-overview"), state, handlers);
+  }
   if (prevTab !== tabName && (prevTab === "permissions" || tabName === "permissions")) {
     state.moreSettingsOpen = false;
     state.riskConfirm = null;
@@ -561,6 +568,29 @@ const handlers = {
     state.policySaveCode = null;
     updateDirtyFlag();
     renderPermissionsPanel($("panel-permissions"), state, handlers);
+  },
+
+  async onSetDriveRoots(next) {
+    if (state.driveRootsSaving || state.dashboard?.driveRootsLocked) return false;
+    state.driveRootsSaving = true;
+    renderOverviewPanel($("panel-overview"), state, handlers);
+    try {
+      const result = await setDriveRoots(next);
+      state.driveRootsConfirm = false;
+      await refreshAll(false);
+      if (result?.driveRootsAllowed !== next || state.dashboard?.driveRootsAllowed !== next) {
+        throw new Error(t(result?.driveRootsLocked || state.dashboard?.driveRootsLocked
+          ? "overlay.driveRootsLocked" : "overlay.driveRootsToggleFailed"));
+      }
+      showToast(t(next ? "overlay.driveRootsEnabledToast" : "overlay.driveRootsDisabledToast"));
+      return true;
+    } catch (error) {
+      showToast(error?.message || t("overlay.driveRootsToggleFailed"), "error");
+      return false;
+    } finally {
+      state.driveRootsSaving = false;
+      renderOverviewPanel($("panel-overview"), state, handlers);
+    }
   },
 
   onToggleMoreSettings() {
@@ -1101,6 +1131,7 @@ async function refreshAll(resetDraft = false, silent = false) {
       syncLangFromDashboard(dash.uiLanguage);
     }
     state.dashboard = dash;
+    if (dash.driveRootsAllowed || dash.driveRootsLocked) state.driveRootsConfirm = false;
     state.transportError = null;
     state.transportCode = null;
 
@@ -1451,7 +1482,16 @@ function setupControls() {
       const btn = $("desktop-add-folder");
       if (btn) btn.disabled = true;
       try {
-        const res = await pickFolderAndAdd();
+        let res = await pickFolderAndAdd();
+        if (res?.code === "drive_root_disabled" && res.path) {
+          if (state.dashboard?.driveRootsLocked) {
+            showToast(t("overlay.driveRootsLocked"), "error");
+            return;
+          }
+          if (!globalThis.confirm(t("overlay.driveRootsConfirmText"))) return;
+          if (!await handlers.onSetDriveRoots(true)) return;
+          res = await pickFolderAndAdd(res.path);
+        }
         if (res?.cancelled) return;
         if (res?.ok) {
           showToast(t("desktop.folderAdded", { target: res.projectId || res.path }));
@@ -1523,6 +1563,10 @@ function setupControls() {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const tag = event.target?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (event.key === "Escape" && state.driveRootsConfirm) {
+      state.driveRootsConfirm = false;
+      renderOverviewPanel($("panel-overview"), state, handlers);
+    }
     if (event.key === "r" || event.key === "R") {
       event.preventDefault();
       refreshAll(false);

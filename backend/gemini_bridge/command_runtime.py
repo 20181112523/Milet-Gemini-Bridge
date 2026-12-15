@@ -251,7 +251,7 @@ def register_commands(ctx):
         command = arguments["command"]
         if not command.strip() or "\0" in command:
             raise ValueError("Provide a non-empty shell command without NUL characters.")
-        _, _, checkout = resolver.projects.select(arguments["project"], arguments["worktree"])
+        _, _, checkout = resolver.select(arguments["project"], arguments["worktree"])
         cwd = resolver.projects.path(checkout, arguments["cwd"])
         if not cwd.is_dir():
             raise PermissionError("Command working directory must belong to the registered project.")

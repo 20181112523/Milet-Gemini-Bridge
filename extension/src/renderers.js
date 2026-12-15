@@ -1069,6 +1069,9 @@ export function renderPermissionsPanel(container, state, handlers) {
   const plugins = Array.isArray(dash.plugins) ? dash.plugins : [];
   const isSaving = state.policySaveState === "saving";
   const controlsDisabled = isSaving;
+  if (project.driveRootDisabled) {
+    container.append(el("div", { class: "policy-notice", "data-tone": "preview", text: t("overlay.driveRootDisabledBadge") }));
+  }
 
   if (dash.projects.length > 1) {
     const projSelect = el("select", { id: "perm-proj-select" });
@@ -1418,6 +1421,57 @@ export function renderPermissionsPanel(container, state, handlers) {
 // ============================================================
 // 3. 总览面板
 // ============================================================
+// One global setting, shared by the Gemini overlay and both overview panels.
+export function renderDriveRootsControl(state, apply, redraw, overlay = false) {
+  const { driveRootsAllowed: allowed, driveRootsLocked: locked } = state.dashboard;
+  const disabled = Boolean(state.driveRootsSaving || locked);
+  const toggle = el("button", {
+    type: "button",
+    role: "switch",
+    class: overlay ? "gb-toggle-pill" : "btn",
+    "aria-checked": String(allowed),
+    "aria-label": t("overlay.driveRootsLabel"),
+    text: overlay ? "" : t(allowed ? "overlay.driveRootsOn" : "overlay.driveRootsOff"),
+    disabled,
+  });
+  toggle.addEventListener("click", () => {
+    if (disabled) return;
+    if (allowed) return apply(false);
+    state.driveRootsConfirm = !state.driveRootsConfirm;
+    redraw();
+  });
+  const box = el("section", { class: overlay ? "gb-box" : "project-item", "data-section": "drive-roots" }, [
+    el("div", { class: overlay ? "gb-switch-row" : "project-head", "data-on": String(allowed) }, [
+      el("span", { class: overlay ? "gb-switch-title" : "project-name", text: t("overlay.driveRootsLabel") }),
+      toggle,
+    ]),
+    el("p", {
+      class: overlay ? "gb-switch-detail" : "section-sub",
+      text: t(locked ? "overlay.driveRootsLocked" : "overlay.driveRootsBoxHint"),
+    }),
+  ]);
+  if (state.driveRootsConfirm && !allowed && !locked) {
+    const cancel = el("button", {
+      type: "button", class: overlay ? "gb-btn-ghost" : "btn", disabled,
+      "data-action": "cancel-drive-roots", text: t("overlay.cancel"),
+    });
+    const confirm = el("button", {
+      type: "button", class: overlay ? "gb-btn-primary" : "btn btn-primary", disabled,
+      "data-action": "confirm-drive-roots", text: t("overlay.driveRootsConfirmAllow"),
+    });
+    cancel.addEventListener("click", () => {
+      state.driveRootsConfirm = false;
+      redraw();
+    });
+    confirm.addEventListener("click", () => apply(true));
+    box.append(el("div", { class: overlay ? "gb-risk-confirm" : "risk-confirm" }, [
+      el("p", { class: overlay ? "gb-risk-msg" : "risk-msg", role: "alert", text: t("overlay.driveRootsConfirmText") }),
+      el("div", { class: overlay ? "gb-risk-foot" : "risk-foot" }, [cancel, confirm]),
+    ]));
+  }
+  return box;
+}
+
 export function renderOverviewPanel(container, state, handlers) {
   container.replaceChildren();
 
@@ -1460,6 +1514,9 @@ export function renderOverviewPanel(container, state, handlers) {
     ]),
   ]);
   container.append(statGrid);
+  if (typeof dash.driveRootsAllowed === "boolean" && handlers.onSetDriveRoots) {
+    container.append(renderDriveRootsControl(state, handlers.onSetDriveRoots, () => renderOverviewPanel(container, state, handlers)));
+  }
 
   if (!svcReady) {
     container.append(renderSetupGuide(state, handlers));
@@ -1526,6 +1583,7 @@ export function renderOverviewPanel(container, state, handlers) {
     const card = el("article", { class: "project-item" }, [
       el("div", { class: "project-head" }, [
         el("span", { class: "project-name", text: project.id }),
+        project.driveRootDisabled ? el("span", { class: "tag", "data-tone": "ask", text: t("overlay.driveRootDisabledBadge") }) : null,
         project.isDefault ? el("span", { class: "tag", "data-tone": "neutral", text: t("overview.defaultTag") }) : null,
       ]),
       el("p", { class: "project-path mono", text: project.path }),

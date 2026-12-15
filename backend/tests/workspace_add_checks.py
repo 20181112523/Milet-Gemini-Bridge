@@ -96,6 +96,25 @@ async def verify_workspace_add(base, parent, token, native, policy_row, registry
                 await call("move_file", source=str(folder), destination=str(root / "moved"), deny=True)
                 assert note.is_file()
             assert native("dashboard.get")["pendingCount"] == previous["pendingCount"], access
+        # Use only the temporary marker, never scan the volume. A disabled
+        # default must leave separately authorized child projects usable.
+        if not previous.get("driveRootsLocked") and not previous.get("driveRootsAllowed"):
+            native("projects.add", "drive_root_disabled", path=root.anchor)
+            assert native("access.setDriveRoots", allowed=True)["driveRootsAllowed"]
+            disk = native("projects.add", path=root.anchor, name="disk", makeDefault=True)
+            native("policy.save", projectId=disk["id"], policy=full, revision=0)
+            marker = parent / "drive-marker.txt"
+            await call("write_file", path=str(marker), content="whole-disk")
+            assert (await call("read_file", path=str(marker)))["content"] == "whole-disk"
+            assert not native("access.setDriveRoots", allowed=False)["driveRootsAllowed"]
+            await call("read_file", path=str(marker), deny=True)
+            await call("file_access_scope", project="disk", deny=True)
+            catalog = await call("file_access_scope")
+            assert catalog["disabled_projects"] == ["disk"] and "disk" not in catalog["registered_projects"]
+            assert "nested" in catalog["registered_projects"] and not catalog["drive_roots_allowed"]
+            assert (await call("file_access_scope", project="nested"))["project"] == "nested"
+            assert (await call("read_file", path=str(note)))["content"] == "updated"
+            assert native("dashboard.get")["pendingCount"] == previous["pendingCount"]
     restored = native("projects.add", path=first["path"], makeDefault=True)
     assert restored == first
     print("PASS live workspace add, duplicate, default, persistence, isolated permissions and nested MCP access")

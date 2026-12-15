@@ -26,6 +26,7 @@ import {
   isHighRiskItem,
   isWindowsPlatform,
   sampleProjectPath,
+  renderDriveRootsControl,
 } from "./renderers.js";
 
 const TRI_OPTIONS = [
@@ -5328,6 +5329,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     // 是否自动跳过网页权限确认
     skipWebConsent: false,
     completionNotificationsEnabled: transport.completionNotificationsEnabled === true,
+    // 整盘访问（盘符根项目）放行开关状态：开启需二次确认，切换请求进行中时置 saving
+    driveRootsConfirm: false,
+    driveRootsSaving: false,
     // Gemini 网页 @ 菜单挂载的目标 MCP 连接名称（空字符串表示回退至 transport.defaultConnectorName）
     connectorName: "",
     connectorNameDraft: "",
@@ -5876,6 +5880,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.moreSettingsOpen = false;
     state.projectMenuOpen = false;
     state.riskConfirm = null;
+    state.driveRootsConfirm = false;
     state.workspaceAddForm = null;
     state.removingProjectConfirmId = null;
     state.connectorPicker = null;
@@ -5903,6 +5908,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.moreSettingsOpen = false;
     state.projectMenuOpen = false;
     state.riskConfirm = null;
+    state.driveRootsConfirm = false;
     state.workspaceAddForm = null;
     state.removingProjectConfirmId = null;
     state.connectorPicker = null;
@@ -6402,12 +6408,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.projectMenuOpen = false;
     state.riskConfirm = null;
     state.removingProjectConfirmId = null;
+    state.driveRootsConfirm = false;
     state.workspaceAddForm = {
       path: "",
       name: "",
       makeDefault: (dash?.projects?.length ?? 0) === 0,
       submitting: false,
       picking: false,
+      drivePrompt: false,
       error: "",
     };
     renderAll();
@@ -6426,6 +6434,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.workspaceAddForm.picking = false;
       const picked = typeof result?.path === "string" ? result.path.trim() : "";
       if (!result?.cancelled && picked) {
+        state.workspaceAddForm.drivePrompt = false;
         state.workspaceAddForm.path = picked;
         state.workspaceAddForm.error = "";
       }
@@ -6483,9 +6492,59 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (destroyed) return;
       if (state.workspaceAddForm) {
         state.workspaceAddForm.submitting = false;
-        state.workspaceAddForm.error = err?.message || tr("overlay.wsAddFailed");
+        if (err?.code === "drive_root_disabled" && state.dashboard?.driveRootsLocked) {
+          state.workspaceAddForm.error = tr("overlay.driveRootsLocked");
+        } else if (err?.code === "drive_root_disabled" && typeof transport.setDriveRoots === "function") {
+          // 路径是盘符根且整盘访问未放行：提示是否放行
+          state.workspaceAddForm.drivePrompt = true;
+          state.workspaceAddForm.error = "";
+        } else {
+          state.workspaceAddForm.error = err?.message || tr("overlay.wsAddFailed");
+        }
         renderTop();
       }
+    }
+  }
+
+  async function applyDriveRoots(next, form = null) {
+    if (state.driveRootsSaving || state.dashboard?.driveRootsLocked ||
+        (form && (form !== state.workspaceAddForm || form.submitting || form.picking))) return;
+    state.driveRootsSaving = true;
+    if (form) {
+      form.submitting = true;
+      form.drivePrompt = false;
+      form.error = "";
+    }
+    renderTop();
+    try {
+      const result = await transport.setDriveRoots(next);
+      if (destroyed) return;
+      state.driveRootsConfirm = false;
+      await refreshAll(false, false);
+      if (destroyed) return;
+      if (result?.driveRootsAllowed !== next || state.dashboard?.driveRootsAllowed !== next) {
+        throw new Error(tr(result?.driveRootsLocked || state.dashboard?.driveRootsLocked
+          ? "overlay.driveRootsLocked" : "overlay.driveRootsToggleFailed"));
+      }
+      if (form) {
+        if (form !== state.workspaceAddForm) return;
+        form.submitting = false;
+        await submitWorkspaceAdd();
+      } else {
+        showToast(tr(next ? "overlay.driveRootsEnabledToast" : "overlay.driveRootsDisabledToast"), "ok");
+      }
+    } catch (err) {
+      if (destroyed) return;
+      const message = err?.message || tr("overlay.driveRootsToggleFailed");
+      if (form) {
+        form.submitting = false;
+        form.error = message;
+      } else {
+        showToast(message, "error");
+      }
+    } finally {
+      state.driveRootsSaving = false;
+      if (!destroyed) renderTop();
     }
   }
 
@@ -8289,7 +8348,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         ev.preventDefault();
         ev.stopPropagation();
         if (!state.workspaceAddForm?.submitting && !state.workspaceAddForm?.picking) {
-          state.workspaceAddForm = null;
+          if (state.workspaceAddForm?.drivePrompt) state.workspaceAddForm.drivePrompt = false;
+          else state.workspaceAddForm = null;
           renderAll();
         }
       } else if (ev.key === "Enter" && !ev.isComposing) {
@@ -8299,6 +8359,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     pathInput.addEventListener("input", () => {
       formState.path = pathInput.value;
+      if (formState.drivePrompt) {
+        formState.drivePrompt = false;
+        form.querySelector('[data-role="drive-roots-prompt"]')?.remove();
+      }
       submitBtn.disabled = Boolean(formState.submitting || formState.picking) || !String(formState.path || "").trim();
     });
     pathInput.addEventListener("keydown", handleFieldKeyDown);
@@ -8350,6 +8414,35 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     if (formState.error) {
       form.append(el("div", { class: "gb-ws-error", role: "alert", text: formState.error }));
+    }
+
+    if (formState.drivePrompt) {
+      const allowAddBtn = el("button", {
+        type: "button",
+        class: "gb-btn-primary",
+        "data-action": "allow-drive-roots-add",
+        disabled: busy,
+        text: formState.submitting ? tr("overlay.wsAdding") : tr("overlay.driveRootsAllowAndAdd"),
+      });
+      const denyAddBtn = el("button", {
+        type: "button",
+        class: "gb-btn-ghost",
+        "data-action": "deny-drive-roots-add",
+        disabled: busy,
+        text: tr("overlay.cancel"),
+      });
+      allowAddBtn.addEventListener("click", () => applyDriveRoots(true, formState));
+      denyAddBtn.addEventListener("click", () => {
+        if (state.workspaceAddForm?.submitting || state.workspaceAddForm?.picking) return;
+        state.workspaceAddForm.drivePrompt = false;
+        renderTop();
+      });
+      form.append(
+        el("div", { class: "gb-ws-field", "data-role": "drive-roots-prompt" }, [
+          el("div", { class: "gb-ws-error", role: "alert", text: tr("overlay.driveRootsConfirmText") }),
+          el("div", { class: "gb-ws-foot" }, [denyAddBtn, allowAddBtn]),
+        ])
+      );
     }
 
     form.append(el("div", { class: "gb-ws-foot" }, [cancelBtn, submitBtn]));
@@ -8674,6 +8767,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 el("span", { class: "gb-proj-item-name", text: p.id }),
                 boundToSession ? el("span", { class: "gb-proj-default", text: tr("overlay.sessionBoundBadge") }) : null,
                 p.isDefault ? el("span", { class: "gb-proj-default", text: tr("overlay.defaultBadge") }) : null,
+                p.driveRootDisabled ? el("span", { class: "gb-proj-default", text: tr("overlay.driveRootDisabledBadge") }) : null,
               ]),
               selected ? el("span", { class: "gb-chip-dot" }) : null,
             ]
@@ -8856,6 +8950,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         body.append(renderRiskConfirmBox());
       } else {
         const project = dash.projects.find((p) => p.id === state.selectedProjectId) ?? dash.projects[0];
+        if (project.driveRootDisabled && typeof transport.setDriveRoots === "function") {
+          body.append(renderDriveRootsControl(state, applyDriveRoots, renderTop, true));
+        }
         const installedPlugins = Array.isArray(dash.plugins) ? dash.plugins : [];
         const draft = state.policyDraft;
         const saving = state.policySaveState === "saving";
@@ -9053,6 +9150,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         );
         moreBtn.addEventListener("click", () => {
           state.moreSettingsOpen = !state.moreSettingsOpen;
+          state.driveRootsConfirm = false;
           renderTop();
         });
         body.append(moreBtn);
@@ -9348,6 +9446,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               testNotifyBtn,
             ]);
             adv.append(notifyBox);
+          }
+
+          if (!project.driveRootDisabled && typeof transport.setDriveRoots === "function" &&
+              typeof dash.driveRootsAllowed === "boolean") {
+            adv.append(renderDriveRootsControl(state, applyDriveRoots, renderTop, true));
           }
 
           body.append(adv);
@@ -11543,6 +11646,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         if (destroyed || seq !== refreshSeq) return;
       } while (chatPath !== (location.pathname || "/") || projectWriteVersion !== state.sessionProjectWriteVersion);
       state.dashboard = dash;
+      if (dash.driveRootsLocked || dash.driveRootsAllowed) {
+        state.driveRootsConfirm = false;
+        if (state.workspaceAddForm?.drivePrompt) {
+          state.workspaceAddForm.drivePrompt = false;
+          if (!dash.driveRootsAllowed) state.workspaceAddForm.error = tr("overlay.driveRootsLocked");
+        }
+      }
       if (dash?.uiLanguage) syncLangFromDashboard(dash.uiLanguage);
       state.transportError = null;
       const nextServiceState = dash?.service?.state || "";
@@ -11663,6 +11773,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           origin: state.dashboard?.service?.origin ?? "",
           enf: state.dashboard?.enforcement,
           proj: state.selectedProjectId,
+          driveRoots: [state.dashboard?.driveRootsAllowed, state.dashboard?.driveRootsLocked],
           projs: (state.dashboard?.projects ?? []).map((p) => `${p.id}:${p.isDefault ? 1 : 0}`),
           sess: curSessForSig
             ? [
@@ -11744,7 +11855,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const path = event.composedPath?.() ?? [event.target];
     if (path.some(isEditableElement)) return;
     if (event.key === "Escape") {
-      if (state.allowMenuItemId) {
+      if (state.driveRootsConfirm || state.workspaceAddForm?.drivePrompt) {
+        state.driveRootsConfirm = false;
+        if (state.workspaceAddForm) state.workspaceAddForm.drivePrompt = false;
+        renderTop();
+      } else if (state.allowMenuItemId) {
         state.allowMenuItemId = null;
         renderTop();
       } else if (state.projectMenuOpen) {

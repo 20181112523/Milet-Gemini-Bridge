@@ -82,6 +82,14 @@ class RevealTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await self.frame("path.reveal",path=str(self.outside)))["ok"])
             self.assertEqual((await self.frame("path.reveal",path=str(self.state)))["error"]["code"], "invalid_path")
 
+    async def test_disabled_drive_does_not_expand_reveal_to_other_folders(self):
+        self.admin.projects.config["projects"]["disk"] = {"root": self.root.anchor}
+        with patch.dict(os.environ, GEMINI_BRIDGE_ALLOW_DRIVE_ROOTS="0"):
+            with self.assertRaises(path_reveal.RevealError):
+                self.admin.resolve_reveal({"path": str(self.outside)})
+            target = self.admin.resolve_reveal({"path": str(self.file)})
+            self.assertEqual(target["path"], str(self.file))
+
     async def test_file_cards_require_tool_reference_and_matching_chat(self):
         chat = {"path": "/app/test-chat"}
         sibling = self.workspace / "wrong.txt"

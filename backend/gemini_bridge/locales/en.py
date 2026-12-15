@@ -86,6 +86,7 @@ MESSAGES = {
     "approval.reply_instructions": "After approval, the command will include reply instructions for this chat (from: {sender}).",
     "approval.required_permissions_changed": "The permissions required for this operation changed. Submit a new request.",
     "approval.scope.contains_checkout": "Target contains a registered checkout.",
+    "approval.scope.drive_root_disabled": "Drive-root access is disabled. Enable whole-disk access in the extension settings first, or use a subdirectory workspace.",
     "approval.scope.explicit_git_paths": "Use explicit project file paths after --.",
     "approval.scope.git_inspection_args": "Unsupported scoped Git inspection arguments.",
     "approval.scope.git_remote": "Select a remote already configured in this checkout.",
@@ -264,6 +265,7 @@ MESSAGES = {
     "workspace.picker_unavailable": "System folder picker is unavailable in this desktop environment.",
     "workspace.save_failed": "Could not save the workspace. Check the local helper.",
     "workspace.shutting_down": "The local helper is shutting down.",
+    "workspace.drive_root_disabled": "Drive-root workspaces are disabled. Enable whole-disk access in the extension settings first.",
     "workspace.unsuitable_directory": "The directory does not exist, is inaccessible, or is protected.",
     "workspace.update_helper": "Update and start the local helper.",
 }

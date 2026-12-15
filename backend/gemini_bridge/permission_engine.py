@@ -18,6 +18,7 @@ from .control_store import Problem, Store
 from .files import before_publish, excluded_roots, path_bindings
 from .i18n import t
 from .permission_scope import Resolver, Scope, current_session, file_stamp, preview
+from .settings import drive_roots_allowed, is_drive_root
 
 active_call = contextvars.ContextVar("bridge_authorized_call")
 logger = logging.getLogger(__name__)
@@ -196,6 +197,8 @@ class Permissions:
             )
         path = Path(info["path"])
         generated = self.plugins.allows_download(path, b["rights"])
+        if generated:
+            self.resolver.select(b["project"])
         if not generated and self.resolver.owner(path) != b["project"]:
             raise PermissionError(self._text("permission.transfer_project_changed"))
         scope = Scope(b["project"], tuple(b["rights"]), [], "")
@@ -305,6 +308,19 @@ class Permissions:
             types.TextContent(type="text", text=json.dumps(data, ensure_ascii=False))
         ])
 
+    def _access_catalog(self, cid):
+        allowed = drive_roots_allowed(self.store.directory)
+        registered, disabled = [], []
+        with self.store.read_tx() as db:
+            for project, spec in self.projects.config["projects"].items():
+                if self.store.policy(db, cid, project)[1].get("read", "deny") == "deny":
+                    continue
+                if not allowed and is_drive_root(spec["root"]):
+                    disabled.append(project)
+                else:
+                    registered.append(project)
+        return {"drive_roots_allowed": allowed, "registered_projects": registered, "disabled_projects": disabled}
+
     async def _snapshot_call(self, cid, name, arguments, *, session=None):
         lang = self.store.language()
         tool = self.mcp._tool_manager.get_tool(name)
@@ -329,6 +345,18 @@ class Permissions:
                 result,
                 self.store.claim_pending_notes(self._session_cid(cid, session), name, session["token"] if session else None),
             )
+        if name == "file_access_scope" and not a.get("project") and not a.get("worktree"):
+            config = self.projects.config
+            default = config["projects"].get(config["default"])
+            if default and self.resolver.drive_root_disabled(default):
+                # Never silently redirect relative writes to a different project.
+                # Return discovery metadata only, without opening the volume.
+                if session and session["mode"] == "disabled":
+                    raise PermissionError(t("permission.session_disabled", lang=lang))
+                return self.attach_notes(
+                    {"project": None, "file_tools_relative_to": None, **self._access_catalog(cid)},
+                    self.store.claim_pending_notes(self._session_cid(cid, session), name, session["token"] if session else None),
+                )
         bound_project = self._bound_project(session)
         if bound_project and "project" in a and a["project"] is None:
             a["project"] = bound_project
@@ -634,12 +662,9 @@ class Permissions:
             current_session.reset(sess_ctx)
             active_call.reset(context)
         if name == "file_access_scope":
-            with self.store.read_tx() as db:
-                raw["registered_projects"] = [
-                    p
-                    for p in self.projects.config["projects"]
-                    if self.store.policy(db, cid, p)[1].get("read", "deny") != "deny"
-                ]
+            raw.update(self._access_catalog(cid))
+            if not raw["drive_roots_allowed"] and is_drive_root(raw["file_tools_relative_to"]):
+                raw["file_tools_relative_to"] = None
         if name == "run_task":
             self.remember_handle(raw["job_id"], "task", cid, scope, session=session)
         if plugin_tool and plugin_tool.on_result:

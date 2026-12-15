@@ -12,6 +12,7 @@ from pathlib import Path
 from .i18n import t
 from .project_edit import Edit, PatchFile, batch_paths, batch_write_data, make_edit, plan_patches, read_text, unified
 from .project_registry import git
+from .settings import drive_roots_allowed, is_drive_root
 
 current_session = contextvars.ContextVar("bridge_current_session", default=None)
 
@@ -164,6 +165,10 @@ def preview(action, args, scope, *, lang=None, allow_hints=False):
     if action in BATCH_EDIT_TOOLS:
         return signature, batch_edit_diff(action, args, paths, signature, lang=lang, allow_hints=allow_hints)
     for p, entry in zip(paths, signature):
+        # A read approval at a volume root must not walk the entire disk just
+        # to build a preview. The project and its policy are rechecked on use.
+        if is_drive_root(p) and action in {"file_access_scope", "list_directory", "search_files"}:
+            continue
         if p.is_dir() and action not in POWER and action != "run_command":
             entry.append(tree_stamp(p, scope.excluded_roots))
             if action.startswith("git_") and (p / ".git").is_file():
@@ -284,9 +289,22 @@ class Resolver:
     def __init__(self, projects, store, plugin_tools):
         self.projects, self.store, self.plugin_tools = projects, store, plugin_tools
 
+    def drive_root_disabled(self, spec):
+        # Drive-root projects are unavailable until whole-disk access is allowed.
+        return is_drive_root(spec["root"]) and not drive_roots_allowed(self.store.directory)
+
+    def select(self, project=None, worktree=None, *, checkouts=None):
+        config = self.projects.config
+        spec = config["projects"].get(project or config["default"])
+        if spec and self.drive_root_disabled(spec):
+            raise PermissionError(t("approval.scope.drive_root_disabled", directory=self.store.directory))
+        return self.projects.select(project, worktree, checkouts=checkouts)
+
     def project_roots(self, checkouts):
         result = {}
         for project, spec in self.projects.config["projects"].items():
+            if self.drive_root_disabled(spec):
+                continue
             root = self.projects.guard(spec["root"])
             roots = {root}
             if root.is_dir() and (root / ".git").exists():
@@ -316,6 +334,9 @@ class Resolver:
             if len(winners) == 1:
                 return winners[0]
             raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
+        for spec in self.projects.config["projects"].values():
+            if self.drive_root_disabled(spec) and path.is_relative_to(Path(spec["root"])):
+                raise PermissionError(t("approval.scope.drive_root_disabled", directory=self.store.directory))
         if contains_checkout:
             raise PermissionError(t("approval.scope.contains_checkout", directory=self.store.directory))
         raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
@@ -357,7 +378,7 @@ class Resolver:
         if action in PROJECT_TOOLS:
             if a.get("project") and a["project"] not in self.projects.config["projects"]:
                 raise PermissionError(t("approval.scope.unknown_project", directory=self.store.directory))
-            project, spec, checkout = self.projects.select(
+            project, spec, checkout = self.select(
                 a.get("project"), a.get("worktree"), checkouts=checkouts
             )
             if action in BATCH_EDIT_TOOLS:
@@ -398,7 +419,7 @@ class Resolver:
             checkout = self.projects.file_path(a["repo_path"])
             project_roots = self.project_roots(checkouts)
             project = self.owner(checkout, project_roots)
-            self.projects.select(project, str(checkout), checkouts=checkouts)
+            self.select(project, str(checkout), checkouts=checkouts)
             # Git otherwise walks up out of a plain nested workspace and
             # operates on its parent repository.
             if a.get("subcommand") != "init" and not (checkout / ".git").exists():
@@ -412,7 +433,7 @@ class Resolver:
             detail = a["job_id"]
             impact_args = {"job_id": detail}
         elif action in POWER:
-            project, _, checkout = self.projects.select(a.get("project"))
+            project, _, checkout = self.select(a.get("project"))
             paths, rights = [checkout], ("power",)
         else:
             raise PermissionError(t("approval.scope.no_grant", directory=self.store.directory))

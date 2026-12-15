@@ -168,6 +168,9 @@ export const pickWorkspaceDirectory = (initialPath = "") =>
 export const addWorkspace = (path, name = "", makeDefault = false) =>
   request("projects.add", { path, name, makeDefault });
 
+export const setDriveRoots = (allowed) =>
+  request("access.setDriveRoots", { allowed: Boolean(allowed) });
+
 export async function removeWorkspace(projectId) {
   const pid = String(projectId ?? "").trim();
   if (isDesktopApp()) {
@@ -228,6 +231,11 @@ export async function approveLink(rawCode) {
 export async function pickFolderAndAdd() {
   const api = await waitForDesktopApi();
   return api.pick_folder_and_add();
+}
+
+export async function addDesktopFolder(path) {
+  const api = await waitForDesktopApi();
+  return api.add_folder_path(path);
 }
 
 export async function copyDesktopText(text) {
