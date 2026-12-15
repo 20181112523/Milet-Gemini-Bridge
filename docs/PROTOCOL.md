@@ -332,8 +332,8 @@
 ### 3.2 核心通用命令行执行（`run_command` / `command_status` / `stop_command`）
 - 默认启用（无需额外启动参数），归属核心权限键 `command`（三态：`deny` / `ask` / `allow`）与按项目保存的同类白名单数组 `commandAllowPrefixes`（如 `["npm", "pytest"]`）；
 - **工具集（3 个）**：
-  - `run_command(command, cwd=".", timeout_seconds=60, background=False, project=None, worktree=None)` 在指定项目或其子目录 `cwd` 内执行命令。前台默认等待 60 秒，长测试可用 `timeout_seconds=1800` 等待最多 30 分钟。在等待时间内结束会直接返回 `exit_code`、`stdout_tail`、`stderr_tail` 和 `elapsed_seconds`。设置 `background=True` 或等待到期时命令仍在运行，会返回 `job_id`，命令继续在后台执行。
-  - `command_status(job_id, tail_bytes=8000)`：只读查询运行状态、退出码与最新输出日志；
+  - `run_command(command, cwd=".", timeout_seconds=20, background=False, project=None, worktree=None)` 在指定项目或其子目录 `cwd` 内执行命令。前台默认且最多等待 20 秒，兼容传入最长 1800 秒的旧参数，超出 20 秒按 20 秒处理。在等待时间内结束会直接返回 `exit_code`、`stdout_tail`、`stderr_tail` 和 `elapsed_seconds`。设置 `background=True` 或等待到期时命令仍在运行，会返回 `job_id`，命令继续在后台执行。
+  - `command_status(job_id, tail_bytes=8000, wait_seconds=0)`：只读查询运行状态、退出码与最新输出日志。默认立即返回，可等待 0–35 秒；命令结束或当前会话收到转向留言时提前返回，转向不会终止命令。主动后台运行的任务或常驻服务无需轮询至退出。
   - `stop_command(job_id)`：终止该命令的进程会话并保留最后日志。命令及仍在该会话内的子进程会一并停止。
 - 前台命令尚未返回时，同一连接发出的 MCP 取消通知会按请求 ID 停止该命令。已返回后台作业号的命令通过 `stop_command` 停止。
 - **权限与风险判定**：

@@ -272,7 +272,7 @@ def register_commands(ctx):
                           )] = FOREGROUND_WAIT_CAP,
                           background: bool = False, project: str | None = None,
                           worktree: str | None = None) -> CommandResult:
-        """Run an owner-approved local shell command in a local project directory (在本机项目目录运行终端命令、测试或构建脚本，需本机确认). The working directory is project-scoped; commands use the local OS account. Use regular file and Git tools for those operations. Foreground wait is capped at 20 seconds because the Gemini MCP client aborts near 60-90s. If the command outlives it, the receipt has state=running and a job_id — immediately call command_status(job_id, wait_seconds=35) repeatedly until state is no longer running; use stop_command to abort."""
+        """Run an owner-approved local shell command in a local project directory (在本机项目目录运行终端命令、测试或构建脚本，需本机确认). The working directory is project-scoped; commands use the local OS account. Use regular file and Git tools for those operations. Foreground wait is capped at 20 seconds because the Gemini MCP client aborts near 60-90s. Use background=true for dev servers or intentionally detached jobs; do not poll those until exit. For finite foreground jobs still running after handoff, call command_status(job_id, wait_seconds=35) until finished or redirected by the owner. Use stop_command to abort."""
         # The Gemini Web MCP client aborts a single request between 60 and 90 seconds
         # (a 90-second response was dropped client-side), so hand off early: return
         # job_id first, then let command_status short-polling carry the wait.
@@ -285,12 +285,17 @@ def register_commands(ctx):
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False))
     async def command_status(job_id: str, tail_bytes: Annotated[int, Field(ge=1, le=LOG_LIMIT)] = 8000,
                              wait_seconds: Annotated[float, Field(ge=0, le=STATUS_WAIT_MAX)] = 0) -> CommandResult:
-        """Read the last stdout and stderr, status and exit code of your command. wait_seconds (0-35) keeps this call open until the command finishes or the wait elapses; for long jobs call it repeatedly until state is no longer running."""
+        """Read the last stdout and stderr, status and exit code of your command. wait_seconds (0-35) keeps this call open until the command finishes or the wait elapses; steering messages also end the wait without stopping the command. Repeat only for finite foreground jobs whose result is still needed."""
         cid, _, _ = ctx.current_call()
         job = jobs.lookup(job_id, cid)
         if wait_seconds and not job.done.is_set():
+            pending_steer = getattr(ctx.mcp.permissions, "pending_steer", None)
             with anyio.move_on_after(wait_seconds):
-                await job.done.wait()
+                while not job.done.is_set():
+                    if pending_steer and pending_steer(cid):
+                        break
+                    with anyio.move_on_after(0.25):
+                        await job.done.wait()
         return job.result(tail_bytes)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))

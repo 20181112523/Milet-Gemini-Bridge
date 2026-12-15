@@ -116,6 +116,8 @@ class CommandHandoffTests(unittest.TestCase):
     def test_server_instructions_include_command_status_polling_exception(self):
         text = server_instructions()
         self.assertIn("command_status(job_id, wait_seconds=35)", text)
+        self.assertIn("background=true", text)
+        self.assertIn("常驻服务", text)
 
 
 if __name__ == "__main__":

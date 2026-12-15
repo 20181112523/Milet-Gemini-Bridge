@@ -339,6 +339,17 @@ export function formatTime(iso) {
   }).format(new Date(ts));
 }
 
+export function renderDesktopStopButton(button, activeCalls) {
+  const stoppable = activeCalls.filter((call) => call?.stoppable && call.id);
+  button.hidden = !stoppable.length;
+  if (button.hidden) {
+    delete button.dataset.callId;
+    return;
+  }
+  button.dataset.callId = stoppable[0].id;
+  button.textContent = t("desktop.stopCallCount", { count: stoppable.length });
+}
+
 export function formatRemaining(expiresAt) {
   const ts = Date.parse(expiresAt);
   if (!Number.isFinite(ts)) return "";
