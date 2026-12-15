@@ -5034,16 +5034,15 @@ function makeDoc(...cards) {
     doc.hidden = true;
     for (const fn of doc._listeners.get("visibilitychange") || []) fn();
     await new Promise((r) => setTimeout(r, 1100));
+    const finishedReply = () => new MockElement("model-response", { "aria-busy": "false" }, "已完成");
     const newResp = new MockElement("model-response");
     doc.body.append(newResp);
-    await new Promise((r) => setTimeout(r, 2700));
-    assert.equal(notified.length, 2, "发送后立即切到后台且新回复出现时也应触发完成通知");
 
     const send = () => {
       for (const fn of doc._listeners.get("click") || []) fn({ target: sendBtn });
     };
     // Drive the debounce deterministically to change the backend between scheduling and delivery.
-    const captureCompletion = async () => {
+    const captureCompletion = async (refresh = () => ov.refresh(false)) => {
       const original = globalThis.setTimeout;
       let deliver;
       globalThis.setTimeout = (callback, delay, ...args) => {
@@ -5052,24 +5051,39 @@ function makeDoc(...cards) {
         return callback;
       };
       try {
-        await ov.refresh(false);
+        await refresh();
         return deliver;
       } finally {
         globalThis.setTimeout = original;
       }
     };
+    assert.equal(await captureCompletion(), undefined, "回复占位节点不代表生成结束");
+    const body = new MockElement("message-content", {}, "正在生成");
+    newResp.append(body);
+    assert.equal(await captureCompletion(), undefined, "漏掉停止按钮时不能仅凭流式正文通知");
+    const actions = new MockElement("message-actions");
+    actions.append(makeBtn("复制"));
+    newResp.append(actions);
+    const earlyDelivery = await captureCompletion();
+    assert.equal(typeof earlyDelivery, "function");
+    body.textContent = "正在生成的完整回复";
+    const settledDelivery = await captureCompletion(earlyDelivery);
+    assert.equal(notified.length, 1, "投递前正文发生变化时应重新等待");
+    await settledDelivery();
+    assert.equal(notified.length, 2, "短回复完成后也应触发完成通知");
+
     globalThis.location.pathname = "/u/1/app";
     newResp.remove();
     send();
     globalThis.location.pathname = "/u/1/app/new-chat";
-    doc.body.append(new MockElement("user-query", {}, "第一条消息"), new MockElement("model-response"));
+    doc.body.append(new MockElement("user-query", {}, "第一条消息"), finishedReply());
     scopes = [{ connectionId: "conn_1", sessionPath: "/u/1/app/other" }];
     const firstChat = await captureCompletion();
     await firstChat();
     assert.equal(notified.length, 3, "首页首条消息跳转后应继续跟踪，其他会话的审批不应阻塞提醒");
 
     send();
-    doc.body.append(new MockElement("model-response"));
+    doc.body.append(finishedReply());
     const beforeApproval = await captureCompletion();
     // A new approval appears after the completion timer starts, before the next live poll.
     scopes = [{ connectionId: "conn_1", sessionPath: globalThis.location.pathname }];
@@ -5085,7 +5099,7 @@ function makeDoc(...cards) {
     assert.equal(notified.length, 4, "审批和调用结束后只通知一次");
 
     send();
-    doc.body.append(new MockElement("model-response"));
+    doc.body.append(finishedReply());
     const cancelled = await captureCompletion();
     onSettingChanged(false);
     assert.equal(toggle().getAttribute("aria-checked"), "false");
@@ -5094,7 +5108,7 @@ function makeDoc(...cards) {
     onSettingChanged(true);
     send();
     globalThis.location.pathname = "/u/1/app/unrelated";
-    doc.body.append(new MockElement("model-response"));
+    doc.body.append(finishedReply());
     assert.equal(await captureCompletion(), undefined, "切到其他会话不能沿用上一轮的发送记录");
   } finally {
     ov.destroy();

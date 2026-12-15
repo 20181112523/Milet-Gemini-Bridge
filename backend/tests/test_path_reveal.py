@@ -268,6 +268,7 @@ class RevealTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res["data"], {"sent": True, "backend": "osascript"})
             argv = launch.call_args.args[0]
             self.assertEqual(argv[0], "/usr/bin/osascript")
+            self.assertNotIn("sound name", " ".join(argv))
             self.assertEqual(argv[-2:], ["Gemini 回复已完成", '对话 "demo" 完成'])
             self.assertTrue(launch.call_args.kwargs["check"])
             for failure in (native_host.subprocess.CalledProcessError(1, "osascript"),

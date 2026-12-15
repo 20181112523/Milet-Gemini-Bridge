@@ -231,7 +231,7 @@ def _send_desktop_notification(title, message):
     clean_message = " ".join(message.split())[:300]
     if sys.platform != "darwin":
         return {"sent": False, "backend": "unsupported"}
-    script = 'display notification (item 2 of argv) with title (item 1 of argv) sound name "Glass"'
+    script = 'display notification (item 2 of argv) with title (item 1 of argv)'
     try:
         subprocess.run(
             ["/usr/bin/osascript", "-e", "on run argv", "-e", script, "-e", "end run", clean_title, clean_message],

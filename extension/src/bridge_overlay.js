@@ -10305,12 +10305,25 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
     if (!bgTurn) return;
     if (!bgTurn.sawActivity) {
-      // Short replies can complete between two background polls.
-      if (document.querySelectorAll("model-response").length <= bgTurn.responseCount) {
+      // A short reply can finish between polls, but the response element itself
+      // is mounted before streaming starts. Wait for a finished reply UI.
+      const replies = document.querySelectorAll("model-response");
+      const reply = replies.length > bgTurn.responseCount ? replies[replies.length - 1] : null;
+      const busy = reply?.getAttribute("aria-busy");
+      const finished = busy === "false" ||
+        (busy !== "true" && reply?.querySelector("message-actions")?.querySelector("button"));
+      const text = finished && (reply.querySelector("message-content") ?? reply).textContent.trim();
+      if (!text) {
+        cancelBgCompletion();
         if (Date.now() - bgTurn.submittedAt >= BG_START_TIMEOUT) resetBgCompletionTracker();
         return;
       }
-      bgTurn.sawActivity = true;
+      // The pre-delivery refresh also passes here. Restart the debounce if
+      // Gemini added more text while the timer was pending.
+      if (text !== bgTurn.replyText) {
+        cancelBgCompletion();
+        bgTurn.replyText = text;
+      }
     }
     if (hasNotificationApproval()) {
       cancelBgCompletion();
