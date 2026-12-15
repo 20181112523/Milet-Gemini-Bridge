@@ -381,7 +381,8 @@ def show_target(data, *, directory=None):
         opener = shutil.which("open")
         if not opener:
             raise RevealError("unavailable", t("reveal.no_manager", directory=directory))
-        cmd = [opener, "-R", str(path)] if kind == "file" else [opener, str(path)]
+        # Use `-R` for files and `-a Finder` for directories so .app bundles are never launched.
+        cmd = [opener, "-R", str(path)] if kind == "file" else [opener, "-a", "Finder", str(path)]
         try:
             reply = subprocess.run(cmd, timeout=5, **quiet)
         except (OSError, subprocess.TimeoutExpired) as exc:

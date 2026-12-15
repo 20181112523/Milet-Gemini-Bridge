@@ -662,7 +662,7 @@ class MacOSPathRevealTests(unittest.TestCase):
 
                 res_dir = path_reveal.show_target({"path": str(folder), "kind": "directory"})
                 self.assertTrue(res_dir["revealed"])
-                self.assertEqual(run_mock.call_args.args[0], ["/usr/bin/open", str(folder)])
+                self.assertEqual(run_mock.call_args.args[0], ["/usr/bin/open", "-a", "Finder", str(folder)])
 
     def test_darwin_pick_directory_select_and_cancel(self):
         with (
