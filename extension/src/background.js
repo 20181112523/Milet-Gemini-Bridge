@@ -16,6 +16,7 @@ import {
   listActivity,
   listApprovals,
   saveProjectPolicy,
+  sendDesktopNotification,
   setLanguage,
   setSessionMode,
   setSessionProject,
@@ -190,6 +191,95 @@ async function checkRepoUpdate({ force = false } = {}) {
   }
 }
 
+// The MV3 worker can stop while a notification is still in the system tray.
+// Store only its target, never the chat title or message.
+const notificationFallback = new Map();
+
+async function rememberNotification(id, tab) {
+  if (typeof tab?.id !== "number") return;
+  const target = { tabId: tab.id, windowId: tab.windowId };
+  try {
+    await ext.storage.session.set({ [id]: target });
+  } catch {
+    notificationFallback.set(id, target);
+    if (notificationFallback.size > 24) notificationFallback.delete(notificationFallback.keys().next().value);
+  }
+}
+
+async function forgetNotification(id) {
+  notificationFallback.delete(id);
+  try {
+    await ext.storage.session.remove(id);
+  } catch {}
+}
+
+async function createCompletionNotification(title, message, sender) {
+  const cleanTitle = String(title ?? "Gemini Bridge").trim().slice(0, 120) || "Gemini Bridge";
+  const cleanMessage = String(message ?? "").trim().slice(0, 300);
+  // macOS 上浏览器内置 chrome.notifications 常被系统静默，优先走 Native Host 原生通知
+  try {
+    const platform = await ext.runtime.getPlatformInfo();
+    if (platform.os === "mac") {
+      const nativeRes = await sendDesktopNotification(cleanTitle, cleanMessage);
+      if (nativeRes?.sent) return { notified: true, backend: nativeRes.backend || "native" };
+    }
+  } catch {}
+  const api = ext?.notifications;
+  if (!api?.create) return { notified: false, reason: "unsupported" };
+  if (typeof api.getPermissionLevel === "function") {
+    try {
+      const level = globalThis.browser
+        ? await api.getPermissionLevel()
+        : await new Promise((resolve) => api.getPermissionLevel(resolve));
+      if (level === "denied") return { notified: false, denied: true };
+    } catch {}
+  }
+  const notifId = `gb-done-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  await rememberNotification(notifId, sender?.tab);
+  const options = {
+    type: "basic",
+    iconUrl: ext.runtime.getURL("icons/icon-128.png"),
+    title: cleanTitle,
+    message: cleanMessage,
+  };
+  try {
+    if (globalThis.browser) {
+      await api.create(notifId, options);
+    } else {
+      await new Promise((resolve, reject) => {
+        api.create(notifId, options, () => {
+          const err = ext.runtime.lastError;
+          if (err) reject(new Error(err.message || "create_failed"));
+          else resolve();
+        });
+      });
+    }
+    return { notified: true, id: notifId };
+  } catch (err) {
+    await forgetNotification(notifId);
+    return { notified: false, reason: err?.message || "create_failed" };
+  }
+}
+
+ext?.notifications?.onClicked?.addListener(async (id) => {
+  if (!id.startsWith("gb-done-")) return;
+  try {
+    const target = notificationFallback.get(id) ?? (await ext.storage.session.get(id))[id];
+    if (typeof target?.tabId !== "number") return;
+    const tab = await ext.tabs.update(target.tabId, { active: true });
+    const windowId = tab?.windowId ?? target.windowId;
+    if (typeof windowId === "number") await ext.windows.update(windowId, { focused: true });
+  } catch {
+    // The originating tab may have closed.
+  } finally {
+    await forgetNotification(id);
+    try { await ext.notifications.clear(id); } catch {}
+  }
+});
+ext?.notifications?.onClosed?.addListener((id) => {
+  if (id.startsWith("gb-done-")) return forgetNotification(id);
+});
+
 // Chrome / Edge：点击工具栏扩展图标时直接打开侧栏面板
 try {
   ext?.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true })?.catch?.(() => {});
@@ -251,6 +341,8 @@ async function handleOperation(message, sender) {
       return setLanguage(message.lang);
     case "update.check":
       return checkRepoUpdate({ force: Boolean(message.force) });
+    case "notify.completion":
+      return createCompletionNotification(message.title, message.message, sender);
     case "sidebar.open":
       if (ext?.sidebarAction?.open) {
         await ext.sidebarAction.open();

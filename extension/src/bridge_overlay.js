@@ -5327,6 +5327,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     // 是否自动跳过网页权限确认
     skipWebConsent: false,
+    completionNotificationsEnabled: transport.completionNotificationsEnabled === true,
     // Gemini 网页 @ 菜单挂载的目标 MCP 连接名称（空字符串表示回退至 transport.defaultConnectorName）
     connectorName: "",
     connectorNameDraft: "",
@@ -9289,6 +9290,66 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           ]);
           adv.append(langBox);
 
+          if (typeof transport.notifyCompletion === "function") {
+            const notifyToggle = el("button", {
+              type: "button",
+              class: "gb-toggle-pill",
+              role: "switch",
+              "data-action": "toggle-completion-notify",
+              "aria-checked": String(state.completionNotificationsEnabled),
+              "aria-label": tr("overlay.notifyBoxTitle"),
+            });
+            notifyToggle.addEventListener("click", async () => {
+              const next = !state.completionNotificationsEnabled;
+              notifyToggle.disabled = true;
+              try {
+                await transport.setCompletionNotifications(next);
+                applyCompletionNotifications(next);
+              } catch {
+                if (!destroyed) showToast(tr("overlay.notifySaveFailed"), "error");
+              } finally {
+                notifyToggle.disabled = false;
+              }
+            });
+            const testNotifyBtn = el("button", {
+              type: "button",
+              class: "gb-btn-ghost",
+              "data-action": "test-completion-notify",
+              text: tr("overlay.notifyTestBtn"),
+            });
+            testNotifyBtn.addEventListener("click", async () => {
+              testNotifyBtn.disabled = true;
+              try {
+                const res = await transport.notifyCompletion({
+                  title: tr("overlay.notifyDoneTitle"),
+                  message: tr("overlay.notifyTestBody"),
+                });
+                if (res?.denied) {
+                  showToast(tr("overlay.notifyTestDenied"), "error");
+                } else if (res?.notified) {
+                  showToast(tr("overlay.notifyTestOk"), "ok");
+                } else {
+                  showToast(tr("overlay.notifyTestFailed", { reason: res?.reason || "unknown" }), "error");
+                }
+              } catch (err) {
+                showToast(tr("overlay.notifyTestFailed", { reason: err?.message || "unknown" }), "error");
+              } finally {
+                testNotifyBtn.disabled = false;
+              }
+            });
+            const notifyBox = el("div", { class: "gb-box", "data-section": "completion-notify" }, [
+              el("div", { class: "gb-switch-row", "data-on": String(state.completionNotificationsEnabled) }, [
+                el("div", { class: "gb-switch-info" }, [
+                  el("div", { class: "gb-switch-title", text: tr("overlay.notifyBoxTitle") }),
+                  el("div", { class: "gb-switch-detail", text: tr("overlay.notifyBoxHint") }),
+                ]),
+                notifyToggle,
+              ]),
+              testNotifyBtn,
+            ]);
+            adv.append(notifyBox);
+          }
+
           body.append(adv);
         }
       }
@@ -10081,6 +10142,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     for (const sel of [
       'button[aria-label*="Stop" i]',
       'button[aria-label*="停止"]',
+      'button[aria-label*="中断"]',
+      'button.stop',
+      '[data-test-id*="stop"]',
+      'mat-icon[fonticon="stop"]',
       'model-response[aria-busy="true"]',
     ]) {
       const node = doc.querySelector(sel);
@@ -10130,7 +10195,163 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.domMcpCalling = calling;
       renderBottom();
     }
+    updateBackgroundCompletionTracker(generating);
     return generating || calling;
+  }
+
+  const BG_START_TIMEOUT = 20000;
+  let bgTurn = null;
+  let bgCompletionTimer = null;
+  let bgWatchTimer = null;
+
+  function applyCompletionNotifications(value) {
+    if (destroyed || state.completionNotificationsEnabled === (value === true)) return;
+    state.completionNotificationsEnabled = value === true;
+    if (!state.completionNotificationsEnabled) resetBgCompletionTracker();
+    renderTop();
+  }
+  const unsubCompletionStorage = transport.onCompletionNotificationsChange?.(applyCompletionNotifications);
+
+  function isPageUnfocused() {
+    if (document.hidden) return true;
+    if (typeof document.hasFocus === "function") {
+      try {
+        return !document.hasFocus();
+      } catch {}
+    }
+    return false;
+  }
+
+  function extractChatTitle() {
+    const raw = String(document.title ?? "")
+      .replace(/\s*[-–|]\s*Google Gemini$/i, "")
+      .replace(/\s*[-–|]\s*Gemini$/i, "")
+      .trim();
+    if (!raw || /^gemini$/i.test(raw)) return tr("overlay.notifyDoneDefaultChat");
+    return raw.length > 48 ? raw.slice(0, 47) + "…" : raw;
+  }
+
+  function matchesNotificationChat(item) {
+    if (!item) return false;
+    if (item.sessionPath) {
+      return item.sessionPath === (location.pathname || "/") || item.sessionPath === bgTurn?.draftPath;
+    }
+    // Older hosts and calls without tickets may only identify the connection.
+    return !item.connectionId || !state.selectedConnectionId || item.connectionId === state.selectedConnectionId;
+  }
+
+  function hasNotificationApproval() {
+    const scopes = state.dashboard?.activeApprovalScopes;
+    if (Array.isArray(scopes)) return scopes.some(matchesNotificationChat);
+    const active = activeApprovals();
+    return active.some(matchesNotificationChat) ||
+      (state.dashboard?.pendingCount ?? 0) > active.filter((item) => item.status === "pending").length;
+  }
+
+  function cancelBgCompletion() {
+    clearTimeout(bgCompletionTimer);
+    bgCompletionTimer = null;
+  }
+
+  function resetBgCompletionTracker() {
+    bgTurn = null;
+    cancelBgCompletion();
+    clearInterval(bgWatchTimer);
+    bgWatchTimer = null;
+  }
+
+  function ensureBgWatchTimer() {
+    if (bgWatchTimer || destroyed) return;
+    bgWatchTimer = setInterval(updateBackgroundCompletionTracker, 1200);
+  }
+
+  function markBgTurnPendingStart() {
+    if (destroyed || !state.completionNotificationsEnabled) return;
+    resetBgCompletionTracker();
+    bgTurn = {
+      path: location.pathname || "/",
+      draftPath: isHomeUrlPath() ? homeDraftKey : null,
+      submittedAt: Date.now(),
+      responseCount: document.querySelectorAll("model-response").length,
+      sawActivity: false,
+    };
+    ensureBgWatchTimer();
+  }
+
+  function isFirstChatTransition(path) {
+    if (!bgTurn?.submittedAt || !isHomeUrlPath(bgTurn.path)) return false;
+    const chat = path.match(/^\/(?:u\/(\d+)\/)?app\/[\w-]+$/);
+    const account = bgTurn.path.match(/^\/u\/(\d+)\//)?.[1];
+    return chat && chat[1] === account && Date.now() - bgTurn.submittedAt < BG_START_TIMEOUT &&
+      allUserTurns().length <= 1;
+  }
+
+  function updateBackgroundCompletionTracker(generating) {
+    if (destroyed || !state.completionNotificationsEnabled) return;
+    const curPath = location.pathname || "/";
+    if (bgTurn && curPath !== bgTurn.path) {
+      // A first send promotes /app to /app/<id>, even while the tab is hidden.
+      if (isFirstChatTransition(curPath)) bgTurn.path = curPath;
+      else resetBgCompletionTracker();
+    }
+    const busyNow = (generating ?? isGeminiGenerating(document)) ||
+      state.dashboard?.activeCalls?.some(matchesNotificationChat);
+    if (busyNow) {
+      bgTurn ??= { path: curPath, draftPath: isHomeUrlPath(curPath) ? homeDraftKey : null };
+      bgTurn.sawActivity = true;
+      cancelBgCompletion();
+      if (isPageUnfocused()) ensureBgWatchTimer();
+      return;
+    }
+    if (!bgTurn) return;
+    if (!bgTurn.sawActivity) {
+      // A short reply can finish between polls, but the response element itself
+      // is mounted before streaming starts. Wait for a finished reply UI.
+      const replies = document.querySelectorAll("model-response");
+      const reply = replies.length > bgTurn.responseCount ? replies[replies.length - 1] : null;
+      const busy = reply?.getAttribute("aria-busy");
+      const finished = busy === "false" ||
+        (busy !== "true" && reply?.querySelector("message-actions")?.querySelector("button"));
+      const text = finished && (reply.querySelector("message-content") ?? reply).textContent.trim();
+      if (!text) {
+        cancelBgCompletion();
+        if (Date.now() - bgTurn.submittedAt >= BG_START_TIMEOUT) resetBgCompletionTracker();
+        return;
+      }
+      // The pre-delivery refresh also passes here. Restart the debounce if
+      // Gemini added more text while the timer was pending.
+      if (text !== bgTurn.replyText) {
+        cancelBgCompletion();
+        bgTurn.replyText = text;
+      }
+    }
+    if (hasNotificationApproval()) {
+      cancelBgCompletion();
+      return;
+    }
+    if (!isPageUnfocused()) {
+      resetBgCompletionTracker();
+      return;
+    }
+    if (bgCompletionTimer !== null) return;
+    const turn = bgTurn;
+    const timer = setTimeout(async () => {
+      if (destroyed || turn !== bgTurn || timer !== bgCompletionTimer) return;
+      // Force a fresh snapshot before delivery. refreshAll also runs this tracker,
+      // so keep the timer registered until the snapshot has been checked.
+      await refreshAll(false, true);
+      if (destroyed || turn !== bgTurn || timer !== bgCompletionTimer) return;
+      const shouldNotify = state.dashboard && turn.path === (location.pathname || "/") && isPageUnfocused();
+      resetBgCompletionTracker();
+      if (!shouldNotify) return;
+      try {
+        await transport.notifyCompletion({
+          title: tr("overlay.notifyDoneTitle"),
+          message: tr("overlay.notifyDoneBody", { chat: extractChatTitle() }),
+        });
+      } catch {}
+    }, 1200);
+    bgCompletionTimer = timer;
   }
 
   function getActiveMcpSignal() {
@@ -11492,6 +11713,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         }
         scanRevealablePaths();
         scanFileCardBlocks();
+        updateBackgroundCompletionTracker();
         if (queuedRefresh) {
           const next = queuedRefresh;
           const resolve = queuedRefreshResolve;
@@ -11511,6 +11733,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const inOverlay = path.some((n) => n === topHost || n === bottomHost);
       if (!inOverlay) {
         commitPendingDraftActivation();
+        if (state.completionNotificationsEnabled && path.includes(findComposerEditor(document, cachedFound?.pill))) {
+          markBgTurnPendingStart();
+        }
       }
       // 发送首条消息启动会话时，跟随输入框下滑动画贴身过渡
       scheduleTrack(620, true);
@@ -11567,10 +11792,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       return;
     }
     const clickedBtn = target?.closest?.("button");
-    if (clickedBtn && state.connectorDraftActive) {
+    if (clickedBtn) {
       const btnHint = `${clickedBtn.getAttribute?.("aria-label") || ""} ${clickedBtn.textContent || ""}`.toLowerCase();
       if (btnHint.includes("send") || btnHint.includes("发送") || clickedBtn.className?.includes?.("send")) {
-        commitPendingDraftActivation();
+        if (state.connectorDraftActive) commitPendingDraftActivation();
+        markBgTurnPendingStart();
       }
     }
     // 提前刷新停泊坐标接力（防止点击 <a> 发起新对话触发跨文档重载时丢掉起飞位置）
@@ -11586,7 +11812,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
     scheduleTrack(620, true);
   };
+  const onFocusChange = () => updateBackgroundCompletionTracker();
   window.addEventListener("resize", onResize, { passive: true });
+  window.addEventListener("focus", onFocusChange);
+  window.addEventListener("blur", onFocusChange);
   window.addEventListener("popstate", onPopState);
   window.addEventListener("pageshow", onPageShow);
   window.addEventListener("pagehide", onPageHide);
@@ -11605,6 +11834,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         trackRaf = 0;
       }
       clearTimeout(mutateTimer);
+      updateBackgroundCompletionTracker();
       return;
     }
     const hadPending = pendingVisibleRescan;
@@ -11745,10 +11975,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         (scanDomMcpActivity() ||
           state.dashboard?.activeCalls?.some((call) => call && isCurrentSessionItem(call)) ||
           getLegacyRunningApproval());
-      const delay = document.hidden ? 6000 : busy ? 850 : 3000;
+      const delay = document.hidden ? (bgTurn ? 1500 : 6000) : busy ? 850 : 3000;
       liveTimer = setTimeout(async () => {
         if (destroyed) return;
-        if (!document.hidden && !state.loading && state.decidingIds.size === 0 && state.policySaveState !== "saving") {
+        if ((!document.hidden || bgTurn) && !state.loading && state.decidingIds.size === 0 && state.policySaveState !== "saving") {
           await refreshAll(false, true);
         }
         scheduleLivePoll();
@@ -11775,11 +12005,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     document.removeEventListener?.("gemini-bridge:overlay-replace", onOverlayReplace);
     unsubLangChange?.();
     unsubSkipStorage?.();
+    unsubCompletionStorage?.();
     unsubConnectorStorage?.();
     bottomRoot.removeEventListener("mouseenter", onIslandMouseEnter);
     bottomRoot.removeEventListener("mouseleave", onIslandMouseLeave);
     document.removeEventListener("keydown", onKeyDown);
     window.removeEventListener("resize", onResize);
+    window.removeEventListener?.("focus", onFocusChange);
+    window.removeEventListener?.("blur", onFocusChange);
     window.removeEventListener("popstate", onPopState);
     window.removeEventListener("pageshow", onPageShow);
     window.removeEventListener("pagehide", onPageHide);
@@ -11821,6 +12054,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     clearTimeout(updateCheckTimer);
     clearTimeout(islandHoverTimer);
     clearInterval(countdownTimer);
+    resetBgCompletionTracker();
     const pendingResolve = queuedRefreshResolve;
     queuedRefresh = null;
     queuedRefreshPromise = null;

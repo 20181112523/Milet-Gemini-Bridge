@@ -4,6 +4,7 @@ import http.client
 import json
 import sqlite3
 import struct
+import subprocess
 import sys
 
 from . import __version__
@@ -66,7 +67,8 @@ def dashboard(directory, store, instance, service, chat_path=None):
         capabilities["ownerNoteScopes"] = True
     capabilities["uiLanguage"] = True
     summary = store.dashboard(instance) if store else {
-        "connections": [], "policies": [], "pendingCount": 0, "activeCalls": [], "lastToolCall": None,
+        "connections": [], "policies": [], "pendingCount": 0, "activeApprovalScopes": [],
+        "activeCalls": [], "lastToolCall": None,
     }
     if capabilities.get("command"):
         for row in summary["policies"]:
@@ -111,6 +113,7 @@ def dispatch(request, directory=None):
             "session.mode": {"cid", "path", "mode"},
             "session.project": {"cid", "path", "project"},
             "prefs.setLanguage": {"lang"},
+            "notify.send": {"title", "message"},
         }
         op = request.get("op")
         if not isinstance(op, str) or op not in fields:
@@ -131,6 +134,8 @@ def dispatch(request, directory=None):
             fields[op] = {"cursor"}
         if request.keys() != fields[op] | {"v", "op"}:
             return error("invalid_request", t("native.invalid_fields", directory=directory))
+        if op == "notify.send":
+            return {"v": 1, "ok": True, "data": _send_desktop_notification(request["title"], request["message"])}
         instance, service = health(directory)
         path = directory / "control.sqlite3"
         store = Store(path, note_instance=instance) if instance and path.is_file() else None
@@ -217,6 +222,25 @@ def dispatch(request, directory=None):
         return error("invalid_request", t("native.invalid_data", directory=directory))
     except (OSError, sqlite3.Error):
         return error("unavailable", t("native.control_unavailable", directory=directory))
+
+
+def _send_desktop_notification(title, message):
+    if not isinstance(title, str) or not isinstance(message, str):
+        raise Problem("invalid_request", "Notification title and message must be strings.")
+    clean_title = " ".join(title.split())[:120] or "Gemini Bridge"
+    clean_message = " ".join(message.split())[:300]
+    if sys.platform != "darwin":
+        return {"sent": False, "backend": "unsupported"}
+    script = 'display notification (item 2 of argv) with title (item 1 of argv)'
+    try:
+        subprocess.run(
+            ["/usr/bin/osascript", "-e", "on run argv", "-e", script, "-e", "end run", clean_title, clean_message],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=3, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {"sent": False, "backend": "osascript_failed"}
+    return {"sent": True, "backend": "osascript"}
 
 
 def error(code, message):

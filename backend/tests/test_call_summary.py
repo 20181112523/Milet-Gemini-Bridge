@@ -107,6 +107,7 @@ class ToolSummaryTests(unittest.IsolatedAsyncioTestCase):
             (await self.engine.call(self.cid, "approval_status", {"id": aid}))["status"], "pending",
         )
         self.assertEqual(self.dashboard()["pendingCount"], 1)
+        self.assertEqual(self.dashboard()["activeApprovalScopes"], [{"connectionId": self.cid, "sessionPath": None}])
         self.assertEqual(self.dashboard()["activeCalls"], [])
         self.assertIsNone(self.dashboard()["lastToolCall"])
         self.engine.store.decide(aid, "allow_once", instance=self.auth.issuer)
@@ -154,6 +155,23 @@ class ToolSummaryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await second
         self.assert_finished(pending, "interrupted")
+
+    async def test_approval_scope_follows_draft_and_clears_after_decision(self):
+        store, instance = self.engine.store, self.auth.issuer
+        draft = f"draft:{uuid4()}"
+        token = store.chat_ticket(instance, self.cid, draft)["sessionToken"]
+        queued = await self.engine.call(self.cid, "write_file", {
+            "path": str(self.file), "content": "updated", "session_id": token,
+        })
+        aid = queued.structuredContent["id"]
+        self.assertEqual(self.dashboard()["activeApprovalScopes"], [{"connectionId": self.cid, "sessionPath": draft}])
+        self.assertEqual(store.dashboard("other")["activeApprovalScopes"], [])
+        store.chat_ticket(instance, self.cid, "/app/new", token)
+        store.decide(aid, "allow_once", instance=instance)
+        self.assertEqual(self.dashboard()["pendingCount"], 0)
+        self.assertEqual(self.dashboard()["activeApprovalScopes"], [{"connectionId": self.cid, "sessionPath": "/app/new"}])
+        store.decide(aid, "cancel", instance=instance)
+        self.assertEqual(self.dashboard()["activeApprovalScopes"], [])
 
     async def test_draft_promotion_carries_active_and_finished_calls_to_the_chat(self):
         store, instance = self.engine.store, self.auth.issuer

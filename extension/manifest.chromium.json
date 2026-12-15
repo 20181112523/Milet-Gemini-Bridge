@@ -10,7 +10,7 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "permissions": ["nativeMessaging", "sidePanel", "storage"],
+  "permissions": ["nativeMessaging", "notifications", "sidePanel", "storage"],
   "host_permissions": ["https://gemini.google.com/*"],
   "background": {
     "service_worker": "background.js",

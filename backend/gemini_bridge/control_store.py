@@ -941,6 +941,17 @@ class Store(NoteRouting):
         with self.read_tx() as db:
             last = db.execute("SELECT * FROM last_tool_calls WHERE instance=?", (instance,)).fetchone()
             return {
+                # Resolve paths at read time so approvals follow a draft into its permanent chat.
+                # The global, paginated approval list is not a reliable per-chat busy signal.
+                "activeApprovalScopes": [
+                    {"connectionId": row["cid"], "sessionPath": row["chat_path"]}
+                    for row in db.execute(
+                        "SELECT DISTINCT a.cid, s.chat_path FROM approvals a "
+                        "LEFT JOIN chat_sessions s ON s.token=a.session_token "
+                        "WHERE a.instance=? AND a.status IN ('pending','approved','running')",
+                        (instance,),
+                    )
+                ],
                 "activeCalls": [
                     {
                         "id": row["id"], "action": row["action"], "projectId": row["project"],
