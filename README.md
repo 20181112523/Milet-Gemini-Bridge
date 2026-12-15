@@ -30,7 +30,7 @@ Supports **Linux, macOS, and Windows**. Optional headless web preview is availab
 - **Mid-Run Live Notes & Steer (`note` / `steer`)**: Queue live notes or steering instructions for the current chat—or broadcast across all chats—while Gemini is working, plus `gemini-bridge reply` receipts from local scripts.
 - **Interactive File Cards (`GB_FILES_V1`)**: Successful file tools issue chat-scoped `fileRef` tokens rendered inline as one-click cards that highlight the file or folder in your OS file manager (strictly reveal, never execute).
 - **Bilingual UI (English & 简体中文)**: Unified `auto` / `en` / `zh-CN` language preference synced across the browser extension, side panel, and Desktop Companion.
-- **Single-Codebase MV3 Extension**: Zero-dependency build outputs packages for both **Firefox** (Mozilla AMO signed `.xpi` on Releases) and **Chrome / Edge / Brave** with minimal permissions (`https://gemini.google.com/*`, `nativeMessaging`, local `storage`, plus `sidePanel` on Chromium). **Zero telemetry, zero data collection.**
+- **Single-Codebase MV3 Extension**: Zero-dependency build outputs packages for both **Firefox** (Mozilla AMO signed `.xpi` on Releases) and **Chrome / Edge / Brave** with minimal permissions (`https://gemini.google.com/*`, `nativeMessaging`, `notifications`, local `storage`, plus `sidePanel` on Chromium). **Zero telemetry, zero data collection.**
 - **Modular Plugin Architecture**: The core stays lean with no browser-engine or game-engine dependencies. Install optional plugins like `plugins/web` (local headless Chromium screenshots & console/network diagnostics) or `plugins/godot` as needed—permission switches appear automatically in *More Settings*.
 - **Standalone Desktop Companion (Windows)**: Run `gemini-bridge app` for a native window and system tray that shares the local control plane in-process (no extra HTTP control port). Start/stop `tunnel` or `serve`, configure a Cloudflare Named Tunnel, or enable 256-bit secret-URL mode for direct pairing with the official Windows Gemini desktop client without external browser OAuth redirects.
 
@@ -73,7 +73,7 @@ irm https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/b
 By default on Windows, this installs the **Desktop Companion + Desktop shortcut + `cloudflared` + pre-registered Chromium extension** (`%LOCALAPPDATA%\GeminiBridge\extension\chromium`):
 - **Official Windows Gemini desktop client**: Double-click the **Gemini Bridge** Desktop shortcut to add a project folder, start the tunnel, and copy the `/mcp` URL—no browser extension required.
 - **Chrome / Edge / Brave web UI**: Open `chrome://extensions` (or `edge://extensions`) → enable **Developer mode** → **Load unpacked** → select `%LOCALAPPDATA%\GeminiBridge\extension\chromium` (the Extension ID is already pre-registered).
-- Optional plugins: set `$env:GEMINI_BRIDGE_WEB = '1'` before running the command above; pin a specific tag with `$env:GEMINI_BRIDGE_VERSION = 'v0.2.3'`.
+- Optional plugins: set `$env:GEMINI_BRIDGE_WEB = '1'` before running the command above; pin a specific tag with `$env:GEMINI_BRIDGE_VERSION = 'v0.2.4'`.
 
 ### Linux / macOS
 
