@@ -254,6 +254,27 @@ class OwnerNotesTests(unittest.TestCase):
                                              arguments={"session_token": chat_token, "path": "."})
                     self.assertEqual([n["text"] for n in response["structuredContent"]["_owner_messages"]], [msg])
 
+                # A steer wakes only the addressed status poll and does not stop the job.
+                cmd = "Start-Sleep -Seconds 15" if os.name == "nt" else "sleep 15"
+                job = (await call("run_command", command=cmd, background=True))["structuredContent"]
+                job_id = job["job_id"]
+                poll = asyncio.create_task(call("command_status", job_id=job_id, wait_seconds=35))
+                async with asyncio.timeout(3):
+                    while not any(c["action"] == "command_status" for c in native("dashboard.get")["activeCalls"]):
+                        await asyncio.sleep(.05)
+                native("notes.enqueue", text="只给 B", cid=cid, sessionPath="/app/B", mode="steer")
+                await asyncio.sleep(.4)
+                self.assertFalse(poll.done())
+                native("notes.enqueue", text="换方向", cid=cid, sessionPath="/app/A", mode="steer")
+                status = (await asyncio.wait_for(poll, 3))["structuredContent"]
+                self.assertEqual(status["state"], "running")
+                self.assertEqual([n["text"] for n in status["_owner_messages"]], ["换方向"])
+                self.assertNotIn("_owner_messages", (await call("command_status", job_id=job_id))["structuredContent"])
+                self.assertEqual((await call("stop_command", job_id=job_id))["structuredContent"]["state"], "cancelled")
+                other = await request("tools/call", name="list_directory",
+                                      arguments={"session_token": ticket_b, "path": "."})
+                self.assertEqual([n["text"] for n in other["structuredContent"]["_owner_messages"]], ["只给 B"])
+
                 # The worker mints a binding on approved execution, tied to the original chat.
                 native("session.mode", cid=cid, path="/app/B", mode="ask")
                 waiting = await call_as(ticket_b, env_cmd)

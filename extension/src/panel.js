@@ -41,6 +41,7 @@ import {
   formatRemaining,
   renderActivityPanel,
   renderApprovalsPanel,
+  renderDesktopStopButton,
   renderOverviewPanel,
   renderPermissionsPanel,
 } from "./renderers.js";
@@ -1035,18 +1036,7 @@ function renderDesktopBar() {
   if (skillBtn) {
     skillBtn.hidden = !info?.skillDir;
   }
-  if (stopBtn) {
-    const activeCalls = state.dashboard?.activeCalls ?? [];
-    const runningCall = activeCalls.find((c) => c?.id);
-    if (runningCall) {
-      stopBtn.hidden = false;
-      stopBtn.dataset.callId = runningCall.id;
-      stopBtn.textContent = t("desktop.stopCallCount", { count: activeCalls.length });
-    } else {
-      stopBtn.hidden = true;
-      delete stopBtn.dataset.callId;
-    }
-  }
+  if (stopBtn) renderDesktopStopButton(stopBtn, state.dashboard?.activeCalls ?? []);
 }
 
 function renderAll() {

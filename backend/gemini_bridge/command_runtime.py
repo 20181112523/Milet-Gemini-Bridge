@@ -25,6 +25,8 @@ ACTIONS = {"run_command", "command_status", "stop_command"}
 MAX_ACTIVE = 6
 MAX_HISTORY = 48
 LOG_LIMIT = 64_000
+FOREGROUND_WAIT_CAP = 20.0
+STATUS_WAIT_MAX = 35.0
 WINDOWS_TERMINATE_TIMEOUT = 3.0
 WINDOWS_DRAIN_TIMEOUT = 1.5
 
@@ -261,21 +263,40 @@ def register_commands(ctx):
     async def run_command(command: Annotated[str, Field(min_length=1, max_length=4000)],
                           cwd: str = ".",
                           timeout_seconds: Annotated[float, Field(
-                              gt=0, le=1800, description="Foreground wait in seconds. For long tests, request up to 1800 (30 minutes)."
-                          )] = 60,
+                              gt=0, le=1800,
+                              description=(
+                                  "Foreground wait in seconds (capped at 20s before handing off to "
+                                  "command_status so MCP clients do not time out). Larger values are "
+                                  "accepted for backwards compatibility and clamped to 20s."
+                              ),
+                          )] = FOREGROUND_WAIT_CAP,
                           background: bool = False, project: str | None = None,
                           worktree: str | None = None) -> CommandResult:
-        """Run an owner-approved local shell command in a local project directory (在本机项目目录运行终端命令、测试或构建脚本，需本机确认). The working directory is project-scoped; commands use the local OS account. Use regular file and Git tools for those operations. Supply background=true for a local dev server. If it outlives the foreground wait, use command_status or stop_command with job_id."""
+        """Run an owner-approved local shell command in a local project directory (在本机项目目录运行终端命令、测试或构建脚本，需本机确认). The working directory is project-scoped; commands use the local OS account. Use regular file and Git tools for those operations. Foreground wait is capped at 20 seconds because the Gemini MCP client aborts near 60-90s. Use background=true for dev servers or intentionally detached jobs; do not poll those until exit. For finite foreground jobs still running after handoff, call command_status(job_id, wait_seconds=35) until finished or redirected by the owner. Use stop_command to abort."""
+        # The Gemini Web MCP client aborts a single request between 60 and 90 seconds
+        # (a 90-second response was dropped client-side), so hand off early: return
+        # job_id first, then let command_status short-polling carry the wait.
+        timeout_seconds = min(timeout_seconds, FOREGROUND_WAIT_CAP)
         cid, scope, _ = ctx.current_call()
         return await jobs.run(command, Path(scope.targets[0]), cid, scope.project, timeout_seconds, background,
                               bind_job=getattr(ctx.mcp.permissions, "bind_job", None),
                               prepare_command=getattr(ctx.mcp.permissions, "prepare_command", None))
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False))
-    async def command_status(job_id: str, tail_bytes: Annotated[int, Field(ge=1, le=LOG_LIMIT)] = 8000) -> CommandResult:
-        """Read the last stdout and stderr, status and exit code of your command."""
+    async def command_status(job_id: str, tail_bytes: Annotated[int, Field(ge=1, le=LOG_LIMIT)] = 8000,
+                             wait_seconds: Annotated[float, Field(ge=0, le=STATUS_WAIT_MAX)] = 0) -> CommandResult:
+        """Read the last stdout and stderr, status and exit code of your command. wait_seconds (0-35) keeps this call open until the command finishes or the wait elapses; steering messages also end the wait without stopping the command. Repeat only for finite foreground jobs whose result is still needed."""
         cid, _, _ = ctx.current_call()
-        return jobs.lookup(job_id, cid).result(tail_bytes)
+        job = jobs.lookup(job_id, cid)
+        if wait_seconds and not job.done.is_set():
+            pending_steer = getattr(ctx.mcp.permissions, "pending_steer", None)
+            with anyio.move_on_after(wait_seconds):
+                while not job.done.is_set():
+                    if pending_steer and pending_steer(cid):
+                        break
+                    with anyio.move_on_after(0.25):
+                        await job.done.wait()
+        return job.result(tail_bytes)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
     async def stop_command(job_id: str) -> CommandResult:

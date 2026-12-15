@@ -123,6 +123,14 @@ class Permissions:
     def _text(self, key):
         return t(key, directory=self.store.directory)
 
+    def pending_steer(self, cid):
+        # Only peek here; the normal result path claims and delivers notes once.
+        session = current_session.get()
+        with self.store.read_tx() as db:
+            return self.store.pending_steer(
+                db, self._session_cid(cid, session), time.time(), session["token"] if session else None
+            )
+
     def prepare_command(self, cid, command):
         directory = str(Path(self.store.path).resolve().parent)
         return prepare_dispatch(self.store, cid, command, ["gemini-bridge", "reply", "--state-dir", directory],

@@ -22,6 +22,7 @@ import {
   isWindowsPlatform,
   renderActivityPanel,
   renderApprovalsPanel,
+  renderDesktopStopButton,
   renderOverviewPanel,
   renderOwnerNotesSection,
   renderSetupGuide,
@@ -43,6 +44,18 @@ import {
   parseMentionMenuItem,
   pickAutoWebConsentButton,
 } from "./src/bridge_overlay.js";
+
+{
+  const button = { dataset: {} };
+  const poll = { id: "poll", action: "command_status" };
+  renderDesktopStopButton(button, [poll, { id: "job", action: "run_command", stoppable: true }]);
+  assert.equal(button.hidden, false);
+  assert.equal(button.dataset.callId, "job");
+  assert.equal(button.textContent, "停止运行中命令（1）");
+  renderDesktopStopButton(button, [poll]);
+  assert.equal(button.hidden, true);
+  assert.equal(button.dataset.callId, undefined);
+}
 
 // 轻量 DOM 模拟，用于无浏览器依赖快速回归 DOM 识别器逻辑
 {
