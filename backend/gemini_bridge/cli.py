@@ -83,10 +83,12 @@ def edit_projects(directory, args):
         if name in projects and not args.replace:
             raise ValueError(t("desktop.workspace_already_registered", directory=directory, name=name))
         reset_access = name not in projects
+        # Allow registering a workspace nested inside another one; ownership resolution
+        # picks the most specific project (see Resolver.owner). Exact duplicate roots
+        # under a different name are still rejected.
         for other, spec in projects.items():
-            other_root = Path(spec["root"])
-            if other != name and (root.is_relative_to(other_root) or other_root.is_relative_to(root)):
-                raise ValueError(t("desktop.workspace_overlap", directory=directory, name=other))
+            if other != name and Path(spec["root"]) == root:
+                raise ValueError(t("desktop.workspace_already_registered", directory=directory, name=other))
         projects[name] = {
             "root": str(root), "instructions": [], "tasks": registered_tasks(args.tasks_file),
         }

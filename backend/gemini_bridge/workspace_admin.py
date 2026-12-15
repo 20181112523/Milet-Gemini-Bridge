@@ -223,14 +223,8 @@ class WorkspaceAdmin:
             name = name or "project-" + hashlib.sha256(str(root).encode()).hexdigest()[:8]
             if len(entries) >= 64 or name in entries:
                 raise WorkspaceError("project_conflict", t("workspace.id_conflict", directory=self.directory))
-            def checkouts(directory):
-                trees = self.projects.checkouts(directory) if (directory / ".git").exists() else ()
-                return {directory, *trees}
-            new_roots = checkouts(root)
-            for entry in entries.values():
-                old_roots = checkouts(Path(entry["root"]))
-                if any(a.is_relative_to(b) or b.is_relative_to(a) for a in new_roots for b in old_roots):
-                    raise WorkspaceError("project_conflict", t("workspace.overlap", directory=self.directory))
+            # Nested registrations are allowed; ownership resolution picks the most
+            # specific project. Exact duplicate roots were de-duplicated above.
             entries[name] = {"root": str(root), "instructions": [], "tasks": {}}
         default = name if make_default or current["default"] is None else current["default"]
 

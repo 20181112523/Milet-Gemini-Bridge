@@ -293,17 +293,28 @@ class Resolver:
     def owner(self, path, project_roots=None):
         if project_roots is None:
             project_roots = self.project_roots(self.projects.checkouts)
-        matches = set()
+        # Nested registrations: a path may live inside several roots (e.g. a parent
+        # workspace and a repository inside it). Collect matches first and prefer the
+        # most specific (deepest) one; reject ambiguous ties and paths that merely
+        # contain a registered checkout.
+        matches = {}
+        contains_checkout = False
         for project, roots in project_roots.items():
             for checkout in roots:
                 if path.is_relative_to(checkout):
                     self.projects.path(checkout, str(path))
-                    matches.add(project)
-                elif checkout.is_relative_to(path) and not any(path.is_relative_to(r) for r in roots):
-                    raise PermissionError(t("approval.scope.contains_checkout", directory=self.store.directory))
-        if len(matches) != 1:
+                    matches[project] = max(matches.get(project, 0), len(checkout.parts))
+                elif checkout.is_relative_to(path):
+                    contains_checkout = True
+        if matches:
+            best_depth = max(matches.values())
+            winners = [project for project, depth in matches.items() if depth == best_depth]
+            if len(winners) == 1:
+                return winners[0]
             raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
-        return matches.pop()
+        if contains_checkout:
+            raise PermissionError(t("approval.scope.contains_checkout", directory=self.store.directory))
+        raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
 
     def handle(self, cid, kind, key, *, session=None):
         sess = session if session is not None else current_session.get()

@@ -218,7 +218,7 @@
 - `path` 必须为本机已有、非受保护目录的绝对路径；`name` 为空时由服务端自动生成 ID；首个工作区自动成为默认项。
 - 重复提交相同目录返回已有项；对已有项指定 `makeDefault: true` 会将其更新为默认目录。登记本身**不写权限策略、不自动授予任何新权限**。
 - 成功响应 `data`：`{ "id": "<string>", "path": "<string>", "tasks": ["..."], "isDefault": <boolean> }`，此时目录已落盘并可用于 MCP 调用，前端立即刷新总览并选中该项。
-- 常见错误码：不存在/受保护/非绝对路径返回 `invalid_path`；无效简称返回 `invalid_name`；名称占用/目录重叠/达到 64 个上限返回 `project_conflict`；宿主离线返回 `unavailable`。
+- 常见错误码：不存在/受保护/非绝对路径返回 `invalid_path`；无效简称返回 `invalid_name`；名称占用/达到 64 个上限返回 `project_conflict`；宿主离线返回 `unavailable`。支持嵌套目录登记，归属判定自动选择最具体的已登记工作区。
 
 #### 2.7.1 `projects.remove`
 请求：`{ "v": 1, "op": "projects.remove", "projectId": "demo" }`
