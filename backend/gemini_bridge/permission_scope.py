@@ -12,6 +12,7 @@ from pathlib import Path
 from .i18n import t
 from .project_edit import Edit, PatchFile, batch_paths, batch_write_data, make_edit, plan_patches, read_text, unified
 from .project_registry import git
+from .settings import drive_roots_allowed, is_drive_root
 
 current_session = contextvars.ContextVar("bridge_current_session", default=None)
 
@@ -280,9 +281,15 @@ class Resolver:
     def __init__(self, projects, store, plugin_tools):
         self.projects, self.store, self.plugin_tools = projects, store, plugin_tools
 
+    def _drive_root_disabled(self, spec):
+        # Drive-root projects are unavailable until whole-disk access is allowed.
+        return is_drive_root(spec["root"]) and not drive_roots_allowed(self.store.directory)
+
     def project_roots(self, checkouts):
         result = {}
         for project, spec in self.projects.config["projects"].items():
+            if self._drive_root_disabled(spec):
+                continue
             root = self.projects.guard(spec["root"])
             roots = {root}
             if root.is_dir() and (root / ".git").exists():
@@ -312,6 +319,9 @@ class Resolver:
             if len(winners) == 1:
                 return winners[0]
             raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
+        for spec in self.projects.config["projects"].values():
+            if self._drive_root_disabled(spec) and path.is_relative_to(Path(spec["root"])):
+                raise PermissionError(t("approval.scope.drive_root_disabled", directory=self.store.directory))
         if contains_checkout:
             raise PermissionError(t("approval.scope.contains_checkout", directory=self.store.directory))
         raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
@@ -356,6 +366,8 @@ class Resolver:
             project, spec, checkout = self.projects.select(
                 a.get("project"), a.get("worktree"), checkouts=checkouts
             )
+            if self._drive_root_disabled(spec):
+                raise PermissionError(t("approval.scope.drive_root_disabled", directory=self.store.directory))
             if action in BATCH_EDIT_TOOLS:
                 paths = batch_paths(self.projects, checkout, (item["path"] for item in a["files"]))
             elif action == "read_project_files":
@@ -404,7 +416,9 @@ class Resolver:
             detail = a["job_id"]
             impact_args = {"job_id": detail}
         elif action in POWER:
-            project, _, checkout = self.projects.select(a.get("project"))
+            project, spec, checkout = self.projects.select(a.get("project"))
+            if self._drive_root_disabled(spec):
+                raise PermissionError(t("approval.scope.drive_root_disabled", directory=self.store.directory))
             paths, rights = [checkout], ("power",)
         else:
             raise PermissionError(t("approval.scope.no_grant", directory=self.store.directory))

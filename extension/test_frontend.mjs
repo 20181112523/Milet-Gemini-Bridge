@@ -4915,6 +4915,151 @@ function makeDoc(...cards) {
       setUiLangPref("zh-CN", { persistLocal: false, silent: true });
     }
   }
+
+  // Whole-disk access (drive-root switch): second confirmation, disable toggle, and add-workspace retry prompt
+  {
+    const prevDoc = globalThis.document;
+    const prevLoc = globalThis.location;
+    const prevWin = globalThis.window;
+    const doc = makeDoc();
+    globalThis.document = doc;
+    globalThis.location = { pathname: "/app/drive-roots-test", reload() {} };
+    const pill = new MockElement("div", { class: "text-input-field" });
+    doc.body.append(pill);
+
+    let driveAllowed = false;
+    const setCalls = [];
+    const addCalls = [];
+    const makeDash = () => {
+      const projects = [
+        { id: "demo", path: "D:\\demo", tasks: [], isDefault: true, driveRootDisabled: false },
+        { id: "drive-d", path: "D:\\", tasks: [], isDefault: false, driveRootDisabled: !driveAllowed },
+      ];
+      return {
+        service: { state: "ready", version: "0.2.3", port: 47645 },
+        registry: "ready",
+        enforcement: "active",
+        driveRootsAllowed: driveAllowed,
+        capabilities: { command: true, workspaceAdd: true, workspaceRemove: true },
+        projects,
+        plugins: [],
+        connections: [{ id: "conn_ws", label: "Gemini · ws" }],
+        policies: projects.map((p) => ({
+          projectId: p.id,
+          revision: 1,
+          policy: {
+            connectionId: "conn_ws",
+            read: "allow",
+            write: "ask",
+            delete: "deny",
+            push: "deny",
+            power: "deny",
+            command: "ask",
+            commandAllowPrefixes: [],
+            tasks: {},
+            plugins: {},
+          },
+        })),
+        pendingCount: 0,
+        activeCalls: [],
+        lastToolCall: null,
+      };
+    };
+
+    let ov = null;
+    try {
+      setUiLangPref("en", { persistLocal: false, silent: true });
+      ov = mountGeminiBridgeOverlay({
+        shadowMode: "open",
+        transport: {
+          mode: "extension",
+          getDashboard: async () => makeDash(),
+          listApprovals: async () => ({ items: [] }),
+          listActivity: async () => ({ items: [], nextCursor: null }),
+          setDriveRoots: async (allowed) => {
+            setCalls.push(Boolean(allowed));
+            driveAllowed = Boolean(allowed);
+            return { driveRootsAllowed: driveAllowed };
+          },
+          addWorkspace: async (path, name, makeDefault) => {
+            addCalls.push({ path, name, makeDefault });
+            if (!driveAllowed && path === "E:\\") {
+              const err = new Error("Drive-root workspaces are disabled.");
+              err.code = "drive_root_disabled";
+              throw err;
+            }
+            return { id: name || "drive-e", path, tasks: [], isDefault: Boolean(makeDefault) };
+          },
+        },
+      });
+      await new Promise((r) => setTimeout(r, 35));
+
+      const topShadow = doc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
+      ov.openDrawer("settings");
+      await new Promise((r) => setTimeout(r, 15));
+
+      // Open project menu to verify disabled badge on drive-root project
+      const projMenuBtn = topShadow.querySelector(".gb-proj-trigger");
+      assert.ok(projMenuBtn, "project menu trigger should exist");
+      projMenuBtn.click();
+      assert.ok(
+        topShadow.textContent.includes("Disabled (whole-disk access off)"),
+        "disabled drive-root project should render disabled badge"
+      );
+
+      // Expand advanced settings
+      const moreBtn = topShadow.querySelector(".gb-more-toggle");
+      assert.ok(moreBtn, "advanced settings toggle should exist");
+      moreBtn.click();
+
+      const driveSection = topShadow.querySelector('[data-section="drive-roots"]');
+      assert.ok(driveSection, "drive-roots section should render inside advanced settings");
+      const toggle = driveSection.querySelector('[role="switch"]');
+      assert.equal(toggle?.getAttribute("aria-checked"), "false");
+
+      // Enabling requires second confirmation
+      toggle.click();
+      assert.deepEqual(setCalls, [], "first click must show confirmation without toggling yet");
+      const confirmBtn = topShadow.querySelector('[data-action="confirm-drive-roots"]');
+      assert.ok(confirmBtn, "confirmation button should appear");
+      confirmBtn.click();
+      await new Promise((r) => setTimeout(r, 25));
+      assert.deepEqual(setCalls, [true], "confirming should call setDriveRoots(true)");
+      assert.equal(
+        topShadow.querySelector('[data-section="drive-roots"]')?.querySelector('[role="switch"]')?.getAttribute("aria-checked"),
+        "true"
+      );
+
+      // Disabling applies directly without confirmation
+      topShadow.querySelector('[data-section="drive-roots"]').querySelector('[role="switch"]').click();
+      await new Promise((r) => setTimeout(r, 25));
+      assert.deepEqual(setCalls, [true, false], "turning off should call setDriveRoots(false) directly");
+
+      // Adding a drive root while disabled prompts to allow and retries automatically
+      if (!topShadow.querySelector('[data-action="open-workspace-add"]')) {
+        topShadow.querySelector(".gb-proj-trigger").click();
+      }
+      topShadow.querySelector('[data-action="open-workspace-add"]').click();
+      const wsForm = topShadow.querySelector(".gb-ws-box");
+      const pathInput = wsForm.querySelector('[data-field="workspace-path"]');
+      pathInput.value = "E:\\";
+      pathInput.dispatchEvent({ type: "input", target: pathInput });
+      wsForm.dispatchEvent({ type: "submit", target: wsForm, preventDefault() {}, stopPropagation() {} });
+      await new Promise((r) => setTimeout(r, 25));
+      const promptBox = topShadow.querySelector('[data-role="drive-roots-prompt"]');
+      assert.ok(promptBox, "drive_root_disabled should render allow-and-add prompt");
+      promptBox.querySelector('[data-action="allow-drive-roots-add"]').click();
+      await new Promise((r) => setTimeout(r, 35));
+      assert.deepEqual(setCalls, [true, false, true], "allow-and-add should enable drive roots");
+      assert.equal(addCalls.length, 2, "allow-and-add should retry addWorkspace after enabling");
+    } finally {
+      ov?.destroy();
+      globalThis.document = prevDoc;
+      globalThis.location = prevLoc;
+      globalThis.window = prevWin;
+      setUiLangPref("zh-CN", { persistLocal: false, silent: true });
+    }
+  }
 }
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + session_projects + repo_update + activation_persistence + approved_status_meta + i18n_parity + file_cards_v1 + issue22_mention_filter + auto_all_skip_decouple + audit_p0_p1_p2_regressions + pair_connected_apps_guide + connector_readd_mcp_guide + context_invalidated_reload_prompt)");
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + session_projects + repo_update + activation_persistence + approved_status_meta + i18n_parity + file_cards_v1 + issue22_mention_filter + auto_all_skip_decouple + audit_p0_p1_p2_regressions + pair_connected_apps_guide + connector_readd_mcp_guide + context_invalidated_reload_prompt + drive_roots_switch)");

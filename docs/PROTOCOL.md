@@ -135,6 +135,7 @@
 - `lastToolCall` 为最近结束的 MCP 工具调用，形如 `{id,action,projectId,status,createdAt,sessionPath?}`，`createdAt` 为结束时间。一次调用从执行中转为最近调用时沿用同一个 ID。等待审批、未执行的拒绝、审批状态查询与撤销、控制台保存权限均不计为工具执行。离线时是 `[]` 和 `null`；旧宿主可能省略字段。
 - `sessionPath` 是该调用绑定的会话路径。草稿转正时，已有调用也会更新为正式路径。页内灵动岛用它过滤执行状态，缺省时兼容原有显示；侧边栏和桌面伴侣仍监控全部调用。
 - `uiLanguage` 为本机统一的界面语言状态（持久化在状态目录 `ui_prefs.json`），浏览器扩展与桌面伴侣共享同一配置源。可通过 `prefs.setLanguage`（`{"v": 1, "op": "prefs.setLanguage", "lang": "auto" | "en" | "zh-CN"}`）在服务在线或离线时更新。
+- `driveRootsAllowed` 表示本机是否已放行「整盘访问」（盘符根项目），持久化在状态目录 `local_settings.json` 的 `allow_drive_roots`（默认 `false`）。可通过 `access.setDriveRoots`（`{"v": 1, "op": "access.setDriveRoots", "allowed": true | false}`）在服务在线或离线时更新，每次校验现读文件、立即生效无需重启；环境变量 `GEMINI_BRIDGE_ALLOW_DRIVE_ROOTS=1/0` 可覆盖（供测试用）。`projects[]` 中盘符根项目（如 `C:\`、`D:\`）在未放行时带 `driveRootDisabled: true`；未放行时禁止注册盘符根（`drive_root_disabled`），文件工具与显式选择盘符根项目也会以 `drive_root_disabled` 拒绝，子目录项目不受影响；放行后文件工具可读写盘符根项目覆盖的整个磁盘（系统受保护路径仍由路径守卫拦截）。注意该开关不限制 `run_command` 的 shell 执行范围。
 
 ### 2.2 `policy.save`
 请求：
@@ -215,10 +216,10 @@
 ### 2.7 `projects.add`
 请求：`{ "v": 1, "op": "projects.add", "path": "/workspace/demo", "name": "demo", "makeDefault": false }`
 - 仅通过本机 Native Messaging 控制面调用，且只允许在扩展界面中由用户明确提交表单触发；前端先检查 `dashboard.get` 的 `capabilities.workspaceAdd === true`，扩展方法为 `addWorkspace(path, name = "", makeDefault = false)`。
-- `path` 必须为本机已有、非受保护目录的绝对路径；`name` 为空时由服务端自动生成 ID；首个工作区自动成为默认项。
+- `path` 必须为本机已有、非受保护目录的绝对路径；`name` 为空时由服务端自动生成 ID；首个工作区自动成为默认项。盘符根目录（如 `C:\`、`D:\`）默认拒绝并返回 `drive_root_disabled`，需先在扩展设置中放行「整盘访问」（见 `access.setDriveRoots`）；放行后可登记，受保护路径仍由路径守卫拦截。
 - 重复提交相同目录返回已有项；对已有项指定 `makeDefault: true` 会将其更新为默认目录。登记本身**不写权限策略、不自动授予任何新权限**。
 - 成功响应 `data`：`{ "id": "<string>", "path": "<string>", "tasks": ["..."], "isDefault": <boolean> }`，此时目录已落盘并可用于 MCP 调用，前端立即刷新总览并选中该项。
-- 常见错误码：不存在/受保护/非绝对路径返回 `invalid_path`；无效简称返回 `invalid_name`；名称占用/达到 64 个上限返回 `project_conflict`；宿主离线返回 `unavailable`。支持嵌套目录登记，归属判定自动选择最具体的已登记工作区。
+- 常见错误码：不存在/受保护/非绝对路径返回 `invalid_path`；盘符根未放行返回 `drive_root_disabled`；无效简称返回 `invalid_name`；名称占用/达到 64 个上限返回 `project_conflict`；宿主离线返回 `unavailable`。支持嵌套目录登记，归属判定自动选择最具体的已登记工作区。
 
 #### 2.7.1 `projects.remove`
 请求：`{ "v": 1, "op": "projects.remove", "projectId": "demo" }`

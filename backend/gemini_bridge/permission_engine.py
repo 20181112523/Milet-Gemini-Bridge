@@ -18,6 +18,7 @@ from .control_store import Problem, Store
 from .files import before_publish, path_bindings
 from .i18n import t
 from .permission_scope import Resolver, Scope, current_session, file_stamp, preview
+from .settings import drive_roots_allowed, is_drive_root
 
 active_call = contextvars.ContextVar("bridge_authorized_call")
 logger = logging.getLogger(__name__)
@@ -628,6 +629,15 @@ class Permissions:
                     for p in self.projects.config["projects"]
                     if self.store.policy(db, cid, p)[1].get("read", "deny") != "deny"
                 ]
+            allowed_drive = drive_roots_allowed(self.store.directory)
+            raw["drive_roots_allowed"] = allowed_drive
+            if not allowed_drive:
+                disabled = [
+                    p for p, spec in self.projects.config["projects"].items()
+                    if is_drive_root(spec["root"])
+                ]
+                if disabled:
+                    raw["disabled_projects"] = disabled
         if name == "run_task":
             self.remember_handle(raw["job_id"], "task", cid, scope, session=session)
         if plugin_tool and plugin_tool.on_result:

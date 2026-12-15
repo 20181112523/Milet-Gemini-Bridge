@@ -9,7 +9,7 @@ import sys
 from . import __version__
 from .control_store import Problem, Store
 from .i18n import save_ui_lang_pref, t, ui_language_payload
-from .settings import read_json, state_dir
+from .settings import drive_roots_allowed, is_drive_root, read_json, set_drive_roots_allowed, state_dir
 
 from .workspace_admin import WorkspaceError, native_add, native_remove, native_workspace_request
 from .path_reveal import RevealError, desktop_available, pick_directory, picker_available, show_target
@@ -41,6 +41,7 @@ def health(directory):
 def dashboard(directory, store, instance, service, chat_path=None):
     projects, registry, plugins = [], "ready", []
     capabilities = {}
+    drive_allowed = drive_roots_allowed(directory)
     try:
         data = (
             store.catalog(instance) if store else read_json(directory / "projects.json", {"projects": {}, "default": None})
@@ -58,6 +59,7 @@ def dashboard(directory, store, instance, service, chat_path=None):
                     "path": p["root"],
                     "tasks": list(p["tasks"])[:32],
                     "isDefault": name == data.get("default"),
+                    "driveRootDisabled": is_drive_root(p["root"]) and not drive_allowed,
                 }
             )
     except (OSError, KeyError, TypeError, ValueError, AttributeError):
@@ -78,6 +80,7 @@ def dashboard(directory, store, instance, service, chat_path=None):
         "registry": registry,
         "enforcement": "active" if store else "not_installed",
         "mode": "local",
+        "driveRootsAllowed": drive_allowed,
         "plugins": plugins,
         "capabilities": capabilities,
         "uiLanguage": ui_language_payload(directory),
@@ -111,6 +114,7 @@ def dispatch(request, directory=None):
             "session.mode": {"cid", "path", "mode"},
             "session.project": {"cid", "path", "project"},
             "prefs.setLanguage": {"lang"},
+            "access.setDriveRoots": {"allowed"},
         }
         op = request.get("op")
         if not isinstance(op, str) or op not in fields:
@@ -145,6 +149,14 @@ def dispatch(request, directory=None):
             except ValueError as exc:
                 return error("invalid_request", str(exc))
             data = {"uiLanguage": ui_language_payload(directory)}
+        elif op == "access.setDriveRoots":
+            if type(request["allowed"]) is not bool:
+                return error("invalid_request", t("native.invalid_fields", directory=directory))
+            try:
+                set_drive_roots_allowed(directory, request["allowed"])
+            except ValueError as exc:
+                return error("invalid_request", str(exc))
+            data = {"driveRootsAllowed": drive_roots_allowed(directory)}
         elif not store:
             return error("unavailable", t("native.service_unavailable", directory=directory))
         elif op == "session.ticket":

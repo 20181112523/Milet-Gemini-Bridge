@@ -5327,6 +5327,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     // 是否自动跳过网页权限确认
     skipWebConsent: false,
+    // 整盘访问（盘符根项目）放行开关状态：开启需二次确认，切换请求进行中时置 saving
+    driveRootsConfirm: false,
+    driveRootsSaving: false,
     // Gemini 网页 @ 菜单挂载的目标 MCP 连接名称（空字符串表示回退至 transport.defaultConnectorName）
     connectorName: "",
     connectorNameDraft: "",
@@ -5875,6 +5878,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.moreSettingsOpen = false;
     state.projectMenuOpen = false;
     state.riskConfirm = null;
+    state.driveRootsConfirm = false;
     state.workspaceAddForm = null;
     state.removingProjectConfirmId = null;
     state.connectorPicker = null;
@@ -5902,6 +5906,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.moreSettingsOpen = false;
     state.projectMenuOpen = false;
     state.riskConfirm = null;
+    state.driveRootsConfirm = false;
     state.workspaceAddForm = null;
     state.removingProjectConfirmId = null;
     state.connectorPicker = null;
@@ -6407,6 +6412,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       makeDefault: (dash?.projects?.length ?? 0) === 0,
       submitting: false,
       picking: false,
+      drivePrompt: false,
       error: "",
     };
     renderAll();
@@ -6482,9 +6488,65 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (destroyed) return;
       if (state.workspaceAddForm) {
         state.workspaceAddForm.submitting = false;
-        state.workspaceAddForm.error = err?.message || tr("overlay.wsAddFailed");
+        if (err?.code === "drive_root_disabled") {
+          // 路径是盘符根且整盘访问未放行：提示是否放行
+          state.workspaceAddForm.drivePrompt = true;
+          state.workspaceAddForm.error = "";
+        } else {
+          state.workspaceAddForm.error = err?.message || tr("overlay.wsAddFailed");
+        }
         renderTop();
       }
+    }
+  }
+
+  async function allowDriveRootsAndAdd() {
+    const form = state.workspaceAddForm;
+    if (!form || form.submitting || form.picking) return;
+    if (typeof transport.setDriveRoots !== "function") {
+      form.error = tr("overlay.wsAddFailed");
+      renderTop();
+      return;
+    }
+    form.submitting = true;
+    form.drivePrompt = false;
+    form.error = "";
+    renderTop();
+    try {
+      await transport.setDriveRoots(true);
+      if (destroyed || !state.workspaceAddForm) return;
+      await refreshAll(true, false);
+      if (destroyed || !state.workspaceAddForm) return;
+      state.workspaceAddForm.submitting = false;
+      await submitWorkspaceAdd();
+    } catch (err) {
+      if (destroyed) return;
+      if (state.workspaceAddForm) {
+        state.workspaceAddForm.submitting = false;
+        state.workspaceAddForm.error = err?.message || tr("overlay.driveRootsToggleFailed");
+        renderTop();
+      }
+    }
+  }
+
+  async function applyDriveRoots(next) {
+    if (state.driveRootsSaving || typeof transport.setDriveRoots !== "function") return;
+    state.driveRootsSaving = true;
+    renderTop();
+    try {
+      await transport.setDriveRoots(Boolean(next));
+      if (destroyed) return;
+      state.driveRootsSaving = false;
+      state.driveRootsConfirm = false;
+      await refreshAll(true, false);
+      if (destroyed) return;
+      showToast(tr(next ? "overlay.driveRootsEnabledToast" : "overlay.driveRootsDisabledToast"), "ok");
+      renderAll();
+    } catch (err) {
+      if (destroyed) return;
+      state.driveRootsSaving = false;
+      showToast(err?.message || tr("overlay.driveRootsToggleFailed"), "error");
+      renderTop();
     }
   }
 
@@ -8351,6 +8413,35 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       form.append(el("div", { class: "gb-ws-error", role: "alert", text: formState.error }));
     }
 
+    if (formState.drivePrompt) {
+      const allowAddBtn = el("button", {
+        type: "button",
+        class: "gb-btn-primary",
+        "data-action": "allow-drive-roots-add",
+        disabled: busy,
+        text: formState.submitting ? tr("overlay.wsAdding") : tr("overlay.driveRootsAllowAndAdd"),
+      });
+      const denyAddBtn = el("button", {
+        type: "button",
+        class: "gb-btn-ghost",
+        "data-action": "deny-drive-roots-add",
+        disabled: busy,
+        text: tr("overlay.cancel"),
+      });
+      allowAddBtn.addEventListener("click", () => allowDriveRootsAndAdd());
+      denyAddBtn.addEventListener("click", () => {
+        if (state.workspaceAddForm?.submitting || state.workspaceAddForm?.picking) return;
+        state.workspaceAddForm.drivePrompt = false;
+        renderTop();
+      });
+      form.append(
+        el("div", { class: "gb-ws-field", "data-role": "drive-roots-prompt" }, [
+          el("div", { class: "gb-ws-error", role: "alert", text: tr("overlay.driveRootsAddPrompt") }),
+          el("div", { class: "gb-ws-foot" }, [denyAddBtn, allowAddBtn]),
+        ])
+      );
+    }
+
     form.append(el("div", { class: "gb-ws-foot" }, [cancelBtn, submitBtn]));
     return form;
   }
@@ -8673,6 +8764,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 el("span", { class: "gb-proj-item-name", text: p.id }),
                 boundToSession ? el("span", { class: "gb-proj-default", text: tr("overlay.sessionBoundBadge") }) : null,
                 p.isDefault ? el("span", { class: "gb-proj-default", text: tr("overlay.defaultBadge") }) : null,
+                p.driveRootDisabled ? el("span", { class: "gb-proj-default", text: tr("overlay.driveRootDisabledBadge") }) : null,
               ]),
               selected ? el("span", { class: "gb-chip-dot" }) : null,
             ]
@@ -9288,6 +9380,76 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             }),
           ]);
           adv.append(langBox);
+
+          // 整盘访问（盘符根项目）放行开关：默认关闭，开启需二次确认
+          const driveAllowed = Boolean(dash?.driveRootsAllowed);
+          const canToggleDriveRoots = typeof transport.setDriveRoots === "function";
+          const driveToggle = el("button", {
+            type: "button",
+            class: "gb-toggle-pill",
+            role: "switch",
+            "aria-checked": String(driveAllowed),
+            "aria-label": tr("overlay.driveRootsLabel"),
+            disabled: Boolean(state.driveRootsSaving) || !canToggleDriveRoots,
+          });
+          driveToggle.addEventListener("click", () => {
+            if (state.driveRootsSaving) return;
+            if (driveAllowed) {
+              applyDriveRoots(false);
+            } else {
+              state.driveRootsConfirm = true;
+              renderTop();
+            }
+          });
+          const driveBox = el("div", { class: "gb-box", "data-section": "drive-roots" }, [
+            el("h4", { class: "gb-box-title", text: tr("overlay.driveRootsBoxTitle") }),
+            el("div", { class: "gb-switch-row", "data-on": String(driveAllowed) }, [
+              el("div", { class: "gb-switch-left" }, [
+                el("span", { class: "gb-icon-badge", "data-tone": driveAllowed ? "cobalt" : "neutral" }, [
+                  svgIcon("folder", 13),
+                ]),
+                el("div", { class: "gb-switch-info" }, [
+                  el("div", { class: "gb-switch-title", text: tr("overlay.driveRootsLabel") }),
+                ]),
+              ]),
+              driveToggle,
+            ]),
+            el("div", {
+              style: "font-size:11.5px;color:var(--ink-muted);margin-top:6px;line-height:1.45;",
+              text: tr("overlay.driveRootsBoxHint"),
+            }),
+          ]);
+          if (state.driveRootsConfirm && !driveAllowed) {
+            const confirmDriveAllow = el("button", {
+              type: "button",
+              class: "gb-btn-primary",
+              "data-action": "confirm-drive-roots",
+              disabled: Boolean(state.driveRootsSaving),
+              text: state.driveRootsSaving ? tr("overlay.wsAdding") : tr("overlay.driveRootsConfirmAllow"),
+            });
+            confirmDriveAllow.addEventListener("click", () => applyDriveRoots(true));
+            const confirmDriveCancel = el("button", {
+              type: "button",
+              class: "gb-btn-ghost",
+              "data-action": "cancel-drive-roots",
+              disabled: Boolean(state.driveRootsSaving),
+              text: tr("overlay.driveRootsCancel"),
+            });
+            confirmDriveCancel.addEventListener("click", () => {
+              state.driveRootsConfirm = false;
+              renderTop();
+            });
+            driveBox.append(
+              el("div", { style: "margin-top:8px;padding:8px;border-radius:8px;background:rgba(255,176,32,0.12);" }, [
+                el("div", {
+                  style: "font-size:11.5px;line-height:1.5;color:var(--ink);",
+                  text: tr("overlay.driveRootsConfirmText"),
+                }),
+                el("div", { class: "gb-ws-foot", style: "margin-top:8px;" }, [confirmDriveCancel, confirmDriveAllow]),
+              ])
+            );
+          }
+          adv.append(driveBox);
 
           body.append(adv);
         }

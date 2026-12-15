@@ -41,6 +41,36 @@ def write_json(path, data):
             temporary.unlink(missing_ok=True)
 
 
+LOCAL_SETTINGS_FILE = "local_settings.json"
+
+
+def is_drive_root(value) -> bool:
+    path = Path(value)
+    return path.is_absolute() and path == Path(path.anchor)
+
+
+def drive_roots_allowed(directory=None) -> bool:
+    """Whether whole-disk access (drive-root projects) is allowed. Off by default; env override for tests."""
+    override = os.environ.get("GEMINI_BRIDGE_ALLOW_DRIVE_ROOTS")
+    if override is not None:
+        return override.strip().lower() in {"1", "true", "yes", "on"}
+    root = Path(directory) if directory is not None else state_dir()
+    data = read_json(root / LOCAL_SETTINGS_FILE, {})
+    return bool(data.get("allow_drive_roots", False)) if isinstance(data, dict) else False
+
+
+def set_drive_roots_allowed(directory, allowed: bool) -> bool:
+    if type(allowed) is not bool:
+        raise ValueError("allowed must be a boolean")
+    path = Path(directory) / LOCAL_SETTINGS_FILE
+    data = read_json(path, {})
+    if not isinstance(data, dict):
+        data = {}
+    data["allow_drive_roots"] = allowed
+    write_json(path, data)
+    return allowed
+
+
 @contextmanager
 def state_lock(directory):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)

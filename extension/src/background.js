@@ -16,6 +16,7 @@ import {
   listActivity,
   listApprovals,
   saveProjectPolicy,
+  setDriveRoots,
   setLanguage,
   setSessionMode,
   setSessionProject,
@@ -249,6 +250,8 @@ async function handleOperation(message, sender) {
       return setSessionProject(message.cid, message.path, message.project);
     case "prefs.setLanguage":
       return setLanguage(message.lang);
+    case "access.setDriveRoots":
+      return setDriveRoots(message.allowed);
     case "update.check":
       return checkRepoUpdate({ force: Boolean(message.force) });
     case "sidebar.open":

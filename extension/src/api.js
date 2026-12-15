@@ -168,6 +168,9 @@ export const pickWorkspaceDirectory = (initialPath = "") =>
 export const addWorkspace = (path, name = "", makeDefault = false) =>
   request("projects.add", { path, name, makeDefault });
 
+export const setDriveRoots = (allowed) =>
+  request("access.setDriveRoots", { allowed: Boolean(allowed) });
+
 export async function removeWorkspace(projectId) {
   const pid = String(projectId ?? "").trim();
   if (isDesktopApp()) {
