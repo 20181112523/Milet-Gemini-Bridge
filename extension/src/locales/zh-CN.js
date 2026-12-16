@@ -568,6 +568,7 @@ export default Object.freeze({
   "overlay.toastMultipleConns": "检测到多个自定义连接，请点选一次以记住",
   "overlay.toastNoEditor": "未找到 Gemini 输入框，请先切到对话输入区域",
   "overlay.toastNoMentionMenu": "未能唤起 Gemini @ 菜单，请先点一下输入框后再试",
+  "overlay.errMentionNotAttached": "已点击「{name}」，但未确认工具已挂载。请在 @ 菜单中手动选中，再点钥匙填入会话编号。",
   "overlay.errConnNotInMenu": "菜单中未找到「{name}」，请确认已在 Gemini 关联本机 MCP，或在下方核对连接名称。",
   "overlay.toastActivateFailed": "激活工具失败",
   "overlay.wsAddUnsupported": "当前扩展环境暂不支持添加工作区。",

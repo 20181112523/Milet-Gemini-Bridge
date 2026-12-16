@@ -3506,10 +3506,27 @@ function buttonCleanText(node) {
   return (node.getAttribute?.("aria-label") || "").trim();
 }
 
+// Agent 的补充回答框可能排在主输入框之前。定位和自动输入都优先使用发送表单里的 Lexical。
+function findPromptEditor(scope) {
+  let prompt = null;
+  let bottom = -Infinity;
+  for (const editor of scope.querySelectorAll('[data-lexical-editor="true"]')) {
+    if (editor.getAttribute("contenteditable") !== "true" || !editor.closest("form")) continue;
+    if (editor.closest("[data-gemini-bridge-host]") || /搜索|search/i.test(editor.getAttribute("aria-label") || "")) continue;
+    const rect = editor.getBoundingClientRect();
+    if (isVisibleRect(rect) && rect.bottom > bottom) {
+      prompt = editor;
+      bottom = rect.bottom;
+    }
+  }
+  return prompt;
+}
+
 function findComposerPill(rootDoc) {
   const explicit = rootDoc.querySelector("[data-gemini-bridge-composer]");
   if (explicit) return { pill: explicit, explicit: true };
 
+  const prompt = findPromptEditor(rootDoc);
   // 优先直接命中 Gemini 输入胶囊主体；会话页若短暂并存多个视图（如首页退出中+缓存旧会话进入），优先选最靠底部的可见输入框
   const preferLowest = !/^\/(?:u\/\d+\/)?(?:app\/?)?$/.test(location.pathname || "/");
   const maxW = Math.min(window.innerWidth * 0.94, 1000);
@@ -3517,6 +3534,7 @@ function findComposerPill(rootDoc) {
     let best = null;
     let bestBottom = -Infinity;
     for (const found of rootDoc.querySelectorAll(sel)) {
+      if (prompt && !found.contains(prompt)) continue;
       const rect = found.getBoundingClientRect();
       if (isVisibleRect(rect, 220, 34) && rect.width <= maxW) {
         if (!preferLowest) return { pill: found, explicit: false };
@@ -3530,12 +3548,16 @@ function findComposerPill(rootDoc) {
   }
 
   // 兜底：从真实可编辑输入框往上找最紧凑的输入胶囊外框（止于 input-container 之前）
-  const boxes = [...rootDoc.querySelectorAll('rich-textarea, [contenteditable="true"][role="textbox"], textarea')];
+  const boxes = prompt ? [prompt] : rootDoc.querySelectorAll(
+    'rich-textarea, [contenteditable="true"][role="textbox"], [contenteditable="true"][data-lexical-editor="true"], textarea'
+  );
+  let pill = null;
+  let bottom = -Infinity;
   for (const box of boxes) {
     const aria = (box.getAttribute("aria-label") || "").toLowerCase();
     if (aria.includes("搜索") || aria.includes("search")) continue;
     const r = box.getBoundingClientRect();
-    if (!isVisibleRect(r, 150, 20)) continue;
+    if ((!prompt && !isVisibleRect(r, 150, 20)) || r.bottom <= bottom) continue;
     let best = box;
     let cur = box.parentElement;
     for (let depth = 0; depth < 6 && cur && cur !== rootDoc.body; depth++) {
@@ -3544,11 +3566,14 @@ function findComposerPill(rootDoc) {
       const cr = cur.getBoundingClientRect();
       if (cr.width > Math.min(window.innerWidth * 0.92, 980) || cr.height > 260) break;
       if (cr.width >= 220 && cr.height >= 34) best = cur;
+      if (tag === "form") break;
       cur = cur.parentElement;
     }
-    return { pill: best, explicit: false };
+    pill = best;
+    bottom = r.bottom;
+    if (!preferLowest) break;
   }
-  return null;
+  return pill ? { pill, explicit: false } : null;
 }
 
 function findModesInfo(rootDoc, pillRect) {
@@ -3654,6 +3679,10 @@ function consumeDockHandoff(currentIsHome) {
 
 function isHomeUrlPath(pathname = location.pathname || "/") {
   return /^\/(?:u\/\d+\/)?(?:app\/?)?$/.test(pathname);
+}
+
+function isAgentUrlPath(pathname) {
+  return /^\/(?:u\/\d+\/)?agent$/.test(pathname);
 }
 
 function hasVisibleChatTurn(doc) {
@@ -3944,6 +3973,8 @@ export function findComposerEditor(doc, pillEl = null) {
   ];
   const scopes = pillEl && pillEl.isConnected ? [pillEl, doc] : [doc];
   for (const scope of scopes) {
+    const prompt = findPromptEditor(scope);
+    if (prompt) return prompt;
     for (const sel of selectors) {
       for (const candidate of scope.querySelectorAll(sel)) {
         if (candidate.closest?.("[data-gemini-bridge-host]")) continue;
@@ -3960,24 +3991,31 @@ export function findComposerEditor(doc, pillEl = null) {
   return null;
 }
 
+// 新版 Gemini 的锁形图标由 mention-chip-icon 样式绘制；工具名本身仍是普通 Lexical 文本节点。
+// 不能只匹配名称或 @查询串，否则尚未点选工具就会申请会话凭证。
+const MENTION_CHIP_SELECTOR = [
+  '[data-lexical-text="true"][style*="mention-chip-icon"]',
+  '[data-lexical-decorator="true"]',
+  '[contenteditable="false"]',
+  '[class*="mention"]',
+  '[class*="chip"]',
+  "[data-mention]",
+  "[data-extension-name]",
+].join(", ");
+
+function mentionChipName(node) {
+  return normalizeConnectorName(
+    node.textContent?.trim() || node.getAttribute("data-extension-name") || node.getAttribute("data-mention") ||
+    node.getAttribute("aria-label") || ""
+  ).toLowerCase();
+}
+
 export function hasConnectorMentionInEditor(editor, name) {
   const norm = normalizeConnectorName(name).toLowerCase();
   if (!editor || !norm) return false;
-  const raw =
-    editor.tagName === "TEXTAREA" || editor.tagName === "INPUT"
-      ? String(editor.value ?? "")
-      : String(editor.textContent ?? "");
-  // Gemini 官方提及芯片文本以 \ufeff<Name>\ufeff 形式存在于富文本编辑器中
-  const lower = raw.toLowerCase();
-  if (lower.includes(`\ufeff${norm}\ufeff`)) return true;
-  const chipNodes = editor.querySelectorAll?.(
-    '[contenteditable="false"], [class*="mention"], [class*="chip"], [data-mention], [data-extension-name]'
-  );
-  if (chipNodes) {
-    for (const chip of chipNodes) {
-      const chipText = normalizeConnectorName(chip.textContent || chip.getAttribute?.("data-extension-name") || "").toLowerCase();
-      if (chipText === norm) return true;
-    }
+  if (getEditorPlainText(editor).toLowerCase().includes(`\ufeff${norm}\ufeff`)) return true;
+  for (const chip of editor.querySelectorAll?.(MENTION_CHIP_SELECTOR) || []) {
+    if (mentionChipName(chip) === norm) return true;
   }
   return false;
 }
@@ -3986,6 +4024,61 @@ function getEditorPlainText(editor) {
   if (!editor) return "";
   if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") return String(editor.value ?? "");
   return String(editor.textContent ?? "");
+}
+
+function isLexicalEditor(editor) {
+  return editor.getAttribute?.("data-lexical-editor") === "true";
+}
+
+// Lexical 异步提交编辑，连续两次读到预期内容才算稳定；不能因 DOM 尚未更新而立即补写。
+async function waitForStableEditor(editor, ready, timeoutMs = 600) {
+  const deadline = Date.now() + timeoutMs;
+  let previous = null;
+  while (true) {
+    if (!editor.isConnected) return false;
+    const text = getEditorPlainText(editor);
+    const current = ready(text) ? text : null;
+    if (current !== null && current === previous) return true;
+    // Firefox 后台计时器可能一次就超过超时值。醒来先检查实际结果，刚读到目标时再确认一次。
+    if (Date.now() >= deadline && (current === null || previous !== null)) return false;
+    previous = current;
+    await new Promise((resolve) => setTimeout(resolve, 16));
+  }
+}
+
+function insertLexicalText(editor, doc, text) {
+  // 用一次纯文本粘贴保留换行。数据只附在事件上，不读写系统剪贴板。
+  const { DataTransfer, ClipboardEvent } = doc.defaultView || globalThis;
+  if (typeof DataTransfer === "function" && typeof ClipboardEvent === "function") {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    const options = { bubbles: true, cancelable: true, composed: true };
+    let event = new ClipboardEvent("paste", { ...options, clipboardData: data });
+    // Firefox 会忽略传入的 clipboardData，生成空的粘贴事件。先核实事件载荷，再交给 Lexical。
+    if (event.clipboardData?.getData("text/plain") !== text) {
+      event = new ClipboardEvent("paste", { ...options, dataType: "text/plain", data: text });
+    }
+    if (event.clipboardData?.getData("text/plain") === text) {
+      const before = getEditorPlainText(editor);
+      editor.dispatchEvent(event);
+      if (event.defaultPrevented || getEditorPlainText(editor) !== before) return;
+    }
+  }
+  // 没有粘贴处理器的编辑框走原生插入，不再补 DOM 节点或 input 事件。
+  doc.execCommand?.("insertText", false, text);
+}
+
+function insertLexicalBeforeInput(editor, doc, text) {
+  const { DataTransfer, InputEvent } = doc.defaultView || globalThis;
+  if (typeof DataTransfer !== "function" || typeof InputEvent !== "function") return false;
+  const dataTransfer = new DataTransfer();
+  dataTransfer.setData("text/plain", text);
+  const event = new InputEvent("beforeinput", {
+    inputType: "insertText", dataTransfer, bubbles: true, cancelable: true, composed: true,
+  });
+  if (event.dataTransfer?.getData("text/plain") !== text) return false;
+  editor.dispatchEvent(event);
+  return true;
 }
 
 function makeKeyEvent(type, key, code, shiftKey = false) {
@@ -4058,7 +4151,13 @@ function moveCaretToStart(editor, doc, offset = 0) {
   if (!sel || typeof doc.createRange !== "function") return;
   const range = doc.createRange();
   const block = findFirstEditableBlock(editor) || editor;
-  const firstChild = block.firstChild;
+  let firstChild = block.firstChild;
+  // Lexical 把 @ 放在文本叶子里，外层还可能有格式节点。段落偏移 0 会把名称写成「名称@」。
+  if (isLexicalEditor(editor)) {
+    while (firstChild?.nodeType === 1 && firstChild.getAttribute("contenteditable") !== "false") {
+      firstChild = firstChild.firstChild;
+    }
+  }
   if (firstChild && firstChild.nodeType === 3) {
     const len = String(firstChild.nodeValue || "").length;
     range.setStart(firstChild, Math.max(0, Math.min(offset, len)));
@@ -4107,6 +4206,10 @@ const TICKET_MARKER = new RegExp(
 
 function formatTicketMarker(token) {
   return `会话编号：${token}`;
+}
+
+function ticketAddition(before, token, headerMode) {
+  return (before.trim() ? "\n" : "") + formatTicketMarker(token) + (headerMode ? "\n\n" : "");
 }
 
 function extractTicketTokens(text) {
@@ -4166,7 +4269,6 @@ function appendPlainLine(editor, doc, line) {
 export function fillChatTicketDraft(editor, token, doc = document, { headerMode = false } = {}) {
   const cleanToken = String(token ?? "").trim();
   if (!TICKET_VALUE_RE.test(cleanToken)) throw new Error(tr("overlay.errInvalidToken"));
-  const marker = formatTicketMarker(cleanToken);
   const before = getEditorPlainText(editor);
   const existingTokens = extractTicketTokens(before);
   if (existingTokens.some((value) => value.toLowerCase() !== cleanToken.toLowerCase())) {
@@ -4174,14 +4276,15 @@ export function fillChatTicketDraft(editor, token, doc = document, { headerMode 
   }
   if (existingTokens.length) return;
   moveCaretToEnd(editor, doc);
-  if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
-    const addition = headerMode
-      ? (before.trim() ? "\n" : "") + marker + "\n\n"
-      : (before.trim() ? "\n" : "") + marker;
+  const lexical = isLexicalEditor(editor);
+  if (lexical || editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
+    const addition = ticketAddition(before, cleanToken, headerMode);
+    if (lexical) return insertLexicalText(editor, doc, addition);
     editor.setRangeText(addition, before.length, before.length, "end");
     editor.dispatchEvent(makeInputEvent("input", "insertText", addition));
     return;
   }
+  const marker = formatTicketMarker(cleanToken);
   // 方案 3 自然多行抬头：
   // - headerMode（紧随 @工具芯片 后）：芯片换行 -> 「会话编号：...」 -> 空一行 -> 正文起始行
   // - 普通模式（单独点「填入凭证」）：若有草稿则另起一行写入「会话编号：...」
@@ -4277,7 +4380,7 @@ function extractEditorDraftText(editor) {
     .replace(/\r\n?/g, "\n");
 }
 
-function clearEditorContent(editor, doc) {
+async function clearEditorContent(editor, doc, assertCurrentEditor) {
   if (!editor) return;
   editor.focus?.();
   if (editor.tagName === "TEXTAREA" || editor.tagName === "INPUT") {
@@ -4291,6 +4394,25 @@ function clearEditorContent(editor, doc) {
   }
 
   const sel = globalThis.getSelection?.() || doc.defaultView?.getSelection?.();
+  if (isLexicalEditor(editor)) {
+    // 直接移除 DOM 不会清空 Lexical 的内部草稿，选完工具后会把旧正文再还原一遍。
+    const before = getEditorPlainText(editor);
+    if (!before) return;
+    if (!sel) throw new Error(tr("overlay.errCannotInsert"));
+    sel.selectAllChildren(editor);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assertCurrentEditor();
+    if (sel.isCollapsed || !editor.contains(sel.anchorNode) || !editor.contains(sel.focusNode) ||
+        getEditorPlainText(editor) !== before || sel.getRangeAt(0).toString() !== before) {
+      throw new Error(tr("overlay.errCannotInsert"));
+    }
+    const deletion = makeInputEvent("beforeinput", "deleteContentBackward", null);
+    if (editor.dispatchEvent(deletion)) doc.execCommand?.("delete", false);
+    const cleared = await waitForStableEditor(editor, (text) => !text);
+    assertCurrentEditor();
+    if (!cleared) throw new Error(tr("overlay.errCannotInsert"));
+    return;
+  }
   if (sel && typeof doc.createRange === "function" && typeof doc.execCommand === "function") {
     try {
       const range = doc.createRange();
@@ -4341,9 +4463,13 @@ function restoreEditorDraftText(editor, doc, draftText, { afterChip = false } = 
   }
 
   moveCaretToEnd(editor, doc);
-  const lastBlockText = String((findLastEditableBlock(editor) || editor).textContent ?? "");
+  const lexical = isLexicalEditor(editor);
+  const lastBlockText = lexical
+    ? extractEditorDraftText(editor)
+    : String((findLastEditableBlock(editor) || editor).textContent ?? "");
   const needsSpace = afterChip && lastBlockText.length > 0 && !/\s$/.test(lastBlockText) && !/^\s/.test(normalizedDraft);
   const textToInsert = (needsSpace ? " " : "") + normalizedDraft;
+  if (lexical) return insertLexicalText(editor, doc, textToInsert);
   const lines = textToInsert.split("\n");
 
   // 逐行写入：Firefox + Quill 下若一次性 execCommand("insertText", "a\nb")，Quill 会吞掉文本节点里的 '\n'；
@@ -4367,8 +4493,10 @@ function restoreEditorDraftText(editor, doc, draftText, { afterChip = false } = 
 }
 
 function fireAtMentionPoke(editor, doc) {
-  const inp = makeInputEvent("input", "insertText", "@");
-  if (inp) editor.dispatchEvent(inp);
+  if (!isLexicalEditor(editor)) {
+    const inp = makeInputEvent("input", "insertText", "@");
+    if (inp) editor.dispatchEvent(inp);
+  }
   try {
     doc.dispatchEvent?.(new Event("selectionchange"));
   } catch {}
@@ -4388,6 +4516,11 @@ function insertAtTrigger(editor, doc) {
     const inp = makeInputEvent("input", "insertText", "@");
     if (inp) editor.dispatchEvent(inp);
     return { method: "textarea", insertedText };
+  }
+
+  if (isLexicalEditor(editor)) {
+    doc.execCommand?.("insertText", false, insertedText);
+    return { method: "execCommand", insertedText };
   }
 
   // Gemini 网页端仅识别输入头部的 @ 工具调用：先在头部补分隔空格（若有正文），再把光标移回 0 插入 '@'，确保 '@' 位于第 0 位且光标紧跟其后
@@ -4540,17 +4673,14 @@ function dismissFloatingMenus(doc) {
 function findMentionChipNode(editor, name) {
   const norm = normalizeConnectorName(name).toLowerCase();
   if (!editor || !norm) return null;
-  const candidates = editor.querySelectorAll?.(
-    '[contenteditable="false"], [data-mention], [data-extension-name], [class*="mention"], [class*="chip"], span'
-  );
+  const candidates = editor.querySelectorAll?.(isLexicalEditor(editor) ? MENTION_CHIP_SELECTOR : MENTION_CHIP_SELECTOR + ", span");
   if (!candidates) return null;
   let best = null;
   for (const node of candidates) {
     const tag = node.tagName?.toLowerCase();
     const isNonEditable = node.getAttribute?.("contenteditable") === "false";
     if ((tag === "p" || tag === "div") && !isNonEditable) continue;
-    const text = normalizeConnectorName(node.textContent || node.getAttribute?.("data-extension-name") || "").toLowerCase();
-    if (text !== norm) continue;
+    if (mentionChipName(node) !== norm) continue;
     best = node;
     // 向上取完整的 inline blot 包装（如 Quill 外层 span），避免留下空的不可编辑外壳
     let cur = node;
@@ -4792,6 +4922,7 @@ export async function activateGeminiConnector({
   timeoutMs = 1500,
   pollMs = 16,
   beforeRestore = null,
+  isCurrent = () => true,
 } = {}) {
   const editor = findComposerEditor(doc, pillEl);
   if (!editor) {
@@ -4802,6 +4933,12 @@ export async function activateGeminiConnector({
     moveCaretToEnd(editor, doc);
     return { status: "already_active", name: wanted };
   }
+  const lexical = isLexicalEditor(editor);
+  const assertCurrentEditor = () => {
+    if (!isCurrent() || !editor.isConnected || editor !== findComposerEditor(doc, pillEl)) {
+      throw new Error(tr("overlay.errChatOrEditorSwitched"));
+    }
+  };
 
   // 只有输入框头部本来就有 '@' 且菜单已打开时，才复用当前已打开的 @ 菜单；否则页面上已有的 menuitem/option 必为无关菜单，绝不复用
   const initialText = getEditorPlainText(editor);
@@ -4816,9 +4953,18 @@ export async function activateGeminiConnector({
   const rootEl = doc.documentElement;
   let suppressedOverlay = false;
 
-  const rollbackStashedOrAt = () => {
+  const rollbackStashedOrAt = async () => {
+    if (lexical && inserted.insertedText) {
+      const current = getEditorPlainText(editor);
+      // 只撤回本次插入的临时查询，不能清掉等待菜单时用户另写的内容。
+      if (current === inserted.insertedText || current === "@") {
+        await clearEditorContent(editor, doc, assertCurrentEditor);
+      }
+      if (stashedDraft) restoreEditorDraftText(editor, doc, stashedDraft);
+      return;
+    }
     if (stashedDraft) {
-      clearEditorContent(editor, doc);
+      await clearEditorContent(editor, doc, assertCurrentEditor);
       restoreEditorDraftText(editor, doc, stashedDraft, { afterChip: false });
       stashedDraft = "";
       return;
@@ -4880,21 +5026,25 @@ export async function activateGeminiConnector({
       // 先点击并聚焦输入框，等一帧让焦点完全脱离 Shadow DOM 按钮、Quill/Angular 激活编辑态
       editor.click?.();
       editor.focus?.();
-      await new Promise((r) => setTimeout(r, 50));
+      if (lexical) {
+        const focused = await waitForStableEditor(editor, () => !doc.activeElement || doc.activeElement === editor);
+        if (!focused) throw new Error(tr("overlay.errCannotInsert"));
+      } else {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assertCurrentEditor();
 
       // Gemini 网页端在已有正文的首部原地插 '@' 易受 Quill 选区异步影响而无法唤起菜单；
       // 若输入框已有正文，先暂存多段正文并清空，在空框里稳定挂载头部工具芯片后再回填正文。
       const rawDraft = extractEditorDraftText(editor);
       const trimmedDraft = rawDraft.trim();
-      if (trimmedDraft.length > 0 && !/^@+$/.test(trimmedDraft)) {
-        stashedDraft = rawDraft;
-        clearEditorContent(editor, doc);
-        await new Promise((r) => setTimeout(r, 25));
-      } else if (/^@+$/.test(trimmedDraft)) {
-        clearEditorContent(editor, doc);
-        await new Promise((r) => setTimeout(r, 25));
+      if (trimmedDraft) {
+        if (!/^@+$/.test(trimmedDraft)) stashedDraft = rawDraft;
+        await clearEditorContent(editor, doc, assertCurrentEditor);
+        if (!lexical) await new Promise((r) => setTimeout(r, 25));
       }
 
+      assertCurrentEditor();
       inserted = insertAtTrigger(editor, doc);
 
       const startedAt = Date.now();
@@ -4906,6 +5056,7 @@ export async function activateGeminiConnector({
         if (!poked && Date.now() - startedAt >= 240) {
           poked = true;
           if (getEditorPlainText(editor).startsWith("@")) {
+            assertCurrentEditor();
             moveCaretToStart(editor, doc, 1);
             fireAtMentionPoke(editor, doc);
           }
@@ -4914,8 +5065,9 @@ export async function activateGeminiConnector({
       }
     }
 
+    assertCurrentEditor();
     if (menu.all.length === 0) {
-      rollbackStashedOrAt();
+      await rollbackStashedOrAt();
       dismissFloatingMenus(doc);
       return { status: "menu_timeout" };
     }
@@ -4963,19 +5115,20 @@ export async function activateGeminiConnector({
       }
     }
 
+    assertCurrentEditor();
     if (!matched) {
       if (menu.customApps.length === 1) {
         matched = menu.customApps[0];
         autoDetected = true;
       } else if (menu.customApps.length > 1) {
-        rollbackStashedOrAt();
+        await rollbackStashedOrAt();
         dismissFloatingMenus(doc);
         return {
           status: "needs_choice",
           candidates: menu.customApps.map((it) => it.name),
         };
       } else {
-        rollbackStashedOrAt();
+        await rollbackStashedOrAt();
         dismissFloatingMenus(doc);
         return {
           status: "not_found",
@@ -4992,11 +5145,25 @@ export async function activateGeminiConnector({
       if (!matched.el.isConnected || extractConnectorMenuCandidates(doc).all.length === 0) break;
       await new Promise((r) => setTimeout(r, 16));
     }
-    await new Promise((r) => setTimeout(r, 25));
+    if (lexical) {
+      // 菜单卸载可能早于 Lexical 提交芯片，不能在临时的 @ 后面填凭证。
+      const attached = await waitForStableEditor(editor, () => hasConnectorMentionInEditor(editor, matched.name));
+      assertCurrentEditor();
+      if (!attached) {
+        await rollbackStashedOrAt();
+        dismissFloatingMenus(doc);
+        throw new Error(tr("overlay.errMentionNotAttached", { name: matched.name }));
+      }
+    } else {
+      await new Promise((r) => setTimeout(r, 25));
+      assertCurrentEditor();
+    }
     if (suppressedOverlay && rootEl?.removeAttribute) {
       rootEl.removeAttribute("data-gb-activating-mention");
       suppressedOverlay = false;
     }
+    // 旧版过滤失败可能只留下「连接器名@」。仅在该连接器已挂载后丢弃这一整条残留。
+    if (lexical && matched.name === wanted && stashedDraft.trim() === wanted + "@") stashedDraft = "";
     let beforeRestoreError = null;
     if (typeof beforeRestore === "function") {
       try {
@@ -5005,6 +5172,7 @@ export async function activateGeminiConnector({
         beforeRestoreError = err;
       }
     }
+    assertCurrentEditor();
     if (stashedDraft) {
       let textToRestore = stashedDraft;
       const editorNow = getEditorPlainText(editor);
@@ -5922,7 +6090,21 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   const DEACTIVATED_PATHS_KEY = "gemini_bridge_deactivated_paths_v1";
   let homeDraftKey = null;
   let pendingHomeTicket = null;
-  const allUserTurns = () => [...document.querySelectorAll("user-query, [data-message-author-role='user']")];
+  // 新版对话用本地化的作者标签标记轮次。只认完整标签，不能把模型引用的编号当成用户凭证。
+  const userTurnLabel = /^(?:[你您](?:\s*\(\s*第\s*\d+\s*[轮輪]\s*\))?|You(?:\s*\(\s*Turn\s+\d+\s*\))?)$/i;
+  function allUserTurns(doc = document) {
+    const turns = [];
+    for (const node of doc.querySelectorAll('user-query, [data-message-author-role="user"], section[aria-label]')) {
+      if (node.tagName === "SECTION" && node.getAttribute("data-message-author-role") !== "user") {
+        if (!node.closest("article") || node.closest(MODEL_REPLY_SELECTOR)) continue;
+        const label = node.getAttribute("aria-label").normalize("NFKC").trim();
+        if (!userTurnLabel.test(label)) continue;
+      }
+      // 新旧标记可能嵌套，同一条消息只计一次。
+      if (!turns.at(-1)?.contains(node)) turns.push(node);
+    }
+    return turns;
+  }
   function findExistingTicketInUserTurns(turns = allUserTurns()) {
     for (const turn of turns) {
       const token = extractTicketTokens(turn?.textContent || "")[0];
@@ -5974,9 +6156,20 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
   }
 
-  async function fillCurrentChatTicketLocked(pathname, cid, fallbackDraftToken = null, { headerMode = false } = {}) {
+  async function fillCurrentChatTicketLocked(pathname, cid, fallbackDraftToken = null, { headerMode = false, mention = "" } = {}) {
     const editor = findComposerEditor(document, cachedFound?.pill || null);
     if (!editor || !cid) throw new Error(tr("overlay.errSelectConnAndEditor"));
+    const lexical = isLexicalEditor(editor);
+    const assertCurrentEditor = () => {
+      if (location.pathname !== pathname || destroyed) throw new Error(tr("overlay.errChatSwitched"));
+      if (cid !== state.selectedConnectionId || !editor.isConnected ||
+          editor !== findComposerEditor(document, cachedFound?.pill || null)) {
+        throw new Error(tr("overlay.errChatOrEditorSwitched"));
+      }
+      if (lexical && mention && !hasConnectorMentionInEditor(editor, mention)) {
+        throw new Error(tr("overlay.errCannotInsert"));
+      }
+    };
     let key = pathname;
     let draftToken;
     let reply;
@@ -5984,22 +6177,17 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       homeDraftKey ??= "draft:" + crypto.randomUUID();
       key = homeDraftKey;
       draftToken = extractTicketTokens(getEditorPlainText(editor))[0] || fallbackDraftToken || undefined;
-    } else {
+    } else if (!isAgentUrlPath(pathname)) {
       reply = await transport.chatTicket(cid, key, null, true);
-      if (location.pathname !== pathname || destroyed) throw new Error(tr("overlay.errChatSwitched"));
+      assertCurrentEditor();
       if (!reply.sessionToken) {
         const turns = allUserTurns();
         if (turns.length === 0) throw new Error(tr("overlay.errWaitHistory"));
         draftToken = findExistingTicketInUserTurns(turns);
       }
     }
+    // /agent 是账号下唯一的常驻会话。直接按原路径取回或签发，不依赖普通聊天的历史节点。
     if (!reply?.sessionToken) reply = await transport.chatTicket(cid, key, draftToken);
-    const assertCurrentEditor = () => {
-      if (destroyed || location.pathname !== pathname || cid !== state.selectedConnectionId ||
-          !editor.isConnected || editor !== findComposerEditor(document, cachedFound?.pill || null)) {
-        throw new Error(tr("overlay.errChatOrEditorSwitched"));
-      }
-    };
     assertCurrentEditor();
     const pending = state.pendingSessionProject;
     if (
@@ -6015,7 +6203,34 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       assertCurrentEditor();
       if (state.pendingSessionProject === pending) state.pendingSessionProject = null;
     }
+    if (lexical) {
+      // 先把选区从菜单/工具栏交还给编辑器，让 Lexical 同步光标，再重新核对会话。
+      moveCaretToEnd(editor, document);
+      const ready = await waitForStableEditor(editor, () => !document.activeElement || document.activeElement === editor);
+      assertCurrentEditor();
+      if (!ready) throw new Error(tr("overlay.errCannotInsert"));
+    }
+    const before = lexical ? getEditorPlainText(editor) : "";
     fillChatTicketDraft(editor, reply.sessionToken, document, { headerMode });
+    if (lexical) {
+      const containsTicket = (text) => {
+        const tokens = extractTicketTokens(text);
+        return tokens.length === 1 && tokens[0].toLowerCase() === reply.sessionToken.toLowerCase();
+      };
+      let written = await waitForStableEditor(editor, containsTicket);
+      assertCurrentEditor();
+      // 有的粘贴处理器取消了事件却没写入。仅在原草稿和焦点都没变时重试一次，不重复签发。
+      if (!written && document.activeElement === editor && document.getSelection?.()?.isCollapsed &&
+          getEditorPlainText(editor) === before &&
+          !extractTicketTokens(before).length) {
+        const addition = ticketAddition(before, reply.sessionToken, headerMode);
+        if (insertLexicalBeforeInput(editor, document, addition)) {
+          written = await waitForStableEditor(editor, containsTicket);
+          assertCurrentEditor();
+        }
+      }
+      if (!written) throw new Error(tr("overlay.errCannotInsert"));
+    }
     if (isHomeUrlPath(pathname)) {
       pendingHomeTicket = { cid, token: reply.sessionToken, marker: formatTicketMarker(reply.sessionToken) };
     }
@@ -6072,7 +6287,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   function hasSentConnectorInChat(doc, targetName) {
     if (!doc?.querySelectorAll) return false;
-    const turns = doc.querySelectorAll("user-query, [data-message-author-role='user']");
+    const turns = allUserTurns(doc);
     if (!turns || turns.length === 0) return false;
     const wanted = normalizeConnectorName(targetName).toLowerCase();
     for (const turn of turns) {
@@ -6083,19 +6298,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           return true;
         }
         TICKET_MARKER.lastIndex = 0;
-        if (wanted && txt.toLowerCase().includes(`\ufeff${wanted}\ufeff`)) return true;
       }
-      if (wanted && turn?.querySelectorAll) {
-        const chipNodes = turn.querySelectorAll(
-          '[contenteditable="false"], [class*="mention"], [class*="chip"], [data-mention], [data-extension-name]'
-        );
-        for (const chip of chipNodes) {
-          const chipText = normalizeConnectorName(
-            chip.textContent || chip.getAttribute?.("data-extension-name") || chip.getAttribute?.("data-mention") || ""
-          ).toLowerCase();
-          if (chipText === wanted) return true;
-        }
-      }
+      if (wanted && hasConnectorMentionInEditor(turn, wanted)) return true;
     }
     return false;
   }
@@ -6316,6 +6520,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.activatingConnector = true;
     const activationPath = location.pathname;
     const activationCid = state.selectedConnectionId;
+    const isCurrent = () => !destroyed && location.pathname === activationPath && state.selectedConnectionId === activationCid;
     state.connectorPicker = null;
     renderBottom();
     renderTop();
@@ -6326,16 +6531,16 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         doc: document,
         pillEl: cachedFound?.pill || findComposerPill(document)?.pill || null,
         targetName,
+        isCurrent,
         beforeRestore: shouldFillTicket
-          ? async ({ stashedDraft }) => {
-              if (destroyed || location.pathname !== activationPath || state.selectedConnectionId !== activationCid) return;
+          ? async ({ stashedDraft, name }) => {
               const stashedToken = stashedDraft ? extractTicketTokens(stashedDraft)[0] || null : null;
-              await fillCurrentChatTicket(activationPath, activationCid, stashedToken, { headerMode: true });
+              await fillCurrentChatTicket(activationPath, activationCid, stashedToken, { headerMode: true, mention: name });
               ticketFilledInHook = true;
             }
           : null,
       });
-      if (destroyed || location.pathname !== activationPath || state.selectedConnectionId !== activationCid) return res;
+      if (!isCurrent()) return res;
       if (res.status === "activated" || res.status === "already_active") {
         if (res.autoDetected && res.name) {
           setConnectorName(res.name);
@@ -6350,7 +6555,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           triggerActivateMorph();
         }
         if (shouldFillTicket && !ticketFilledInHook) {
-          await fillCurrentChatTicket(activationPath, activationCid);
+          await fillCurrentChatTicket(activationPath, activationCid, null, { mention: res.name });
         } else if (ticketFilledInHook) {
           // fillCurrentChatTicket 已提示「凭证已填入草稿，请检查后发送」
         } else if (res.status === "already_active") {
@@ -6583,12 +6788,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   let observedPill = null;
   let paddedContainer = null;
-  let paddedOrigBottom = "";
   let topPadContainer = null;
   let topPadOrig = "";
   let topPadBasePx = 0;
   let cachedScroller = null;
   let lastChatClearance = 0;
+  let chatBarLift = 0;
   let lastIsHomeMode = isHomePage(document, null);
   let lastPathname = location.pathname || "/";
   let lastStableRect = null;
@@ -6646,10 +6851,84 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   function restorePaddedContainer() {
     if (!paddedContainer) return;
-    paddedContainer.style.paddingBottom = paddedOrigBottom;
-    paddedContainer.removeAttribute("data-gb-padded");
+    const { node, property, original } = paddedContainer;
+    node.style[property] = original;
+    node.removeAttribute("data-gb-padded");
     paddedContainer = null;
-    paddedOrigBottom = "";
+  }
+
+  // Agent 可能在输入框正上方另放一条「补充回答 / 跳过」。只探测工具栏将占用的区域。
+  function findUpperInput(pill, rect, barHeight) {
+    const x = rect.left + rect.width / 2;
+    const fields = 'textarea, [contenteditable="true"], [role="textbox"], input[type="text"]';
+    let panel = null;
+    for (const y of [rect.top - 24, rect.top - barHeight - 5]) {
+      for (const node of document.elementsFromPoint?.(x, y) || []) {
+        if (node === bottomHost || node === topHost || node.contains(pill)) continue;
+        const r = node.getBoundingClientRect();
+        if (r.top >= rect.top || r.bottom > rect.bottom || r.width < 150 || r.height > 260) continue;
+        if (node.matches(fields) || node.querySelector(fields)) panel = node;
+      }
+      if (panel) break;
+    }
+    return panel;
+  }
+
+  // 普通会话与 Agent 的输入条布局不同。停泊与穿梭共用实测位置，不依赖模式名或 URL。
+  function resolveChatDock(pill, rect) {
+    const vh = window.innerHeight;
+    // 用布局高度避免穿梭动画的缩放影响测量；工具栏初次渲染前按标准高度预留。
+    const barHeight = Math.max(40, bottomHost.offsetHeight || 0);
+    // 旧版给外壳加内边距；新版 form 本身就是输入条，用外边距抬起它，避免撑高输入条。
+    const inputWrap = pill.closest("input-container, .input-area-container") || pill.closest("form");
+    if (paddedContainer && (paddedContainer.node !== inputWrap || paddedContainer.pill !== pill)) {
+      restorePaddedContainer();
+      rect = pill.getBoundingClientRect();
+    }
+    // 按未抬高时的底边计算缺口，避免每帧重复加留白；窗口变大时归还多余空间。
+    const naturalBottom = rect.bottom + (paddedContainer?.moved || 0);
+    const needed = Math.max(0, Math.ceil(naturalBottom + barHeight + 8 - vh));
+    // 卡片也可能在输入条已上移后才出现，或被用户跳过。变化时需重新判断能否一起上移。
+    const upper = needed ? findUpperInput(pill, rect, barHeight) : null;
+    if (inputWrap && (needed !== (paddedContainer?.needed || 0) || upper !== (paddedContainer?.upper || null))) {
+      if (paddedContainer) {
+        restorePaddedContainer();
+        rect = pill.getBoundingClientRect();
+      }
+      if (needed) {
+        const property = inputWrap.tagName === "FORM" ? "marginBottom" : "paddingBottom";
+        const original = inputWrap.style[property] || "";
+        const base = parseFloat(getComputedStyle(inputWrap)[property]) || 0;
+        inputWrap.style[property] = `${base + needed}px`;
+        const shifted = pill.getBoundingClientRect();
+        const overlaps = upper && shifted.top < upper.getBoundingClientRect().bottom + 4;
+        if (overlaps || shifted.bottom > vh - barHeight - 6) {
+          // 固定定位不随留白移动，或抬高后会碰到独立的回答框：撤回这次尝试。
+          inputWrap.style[property] = original;
+        } else {
+          inputWrap.setAttribute("data-gb-padded", "1");
+          rect = shifted;
+        }
+        paddedContainer = { node: inputWrap, pill, property, original, needed, moved: naturalBottom - rect.bottom, upper };
+      }
+    }
+    if (rect.bottom < vh * 0.78) {
+      // 路由切换期间输入框还在屏幕中段，不能把中途位置当穿梭终点。
+      return { rect, top: Math.max(60, vh - barHeight - 4), settled: false, lift: 0 };
+    }
+    const below = Math.min(Math.round(rect.bottom + 6), vh - barHeight - 2);
+    if (below >= rect.bottom + 4) return { rect, top: below, settled: true, lift: 0 };
+
+    // 无法抬起时才停在上方，让开补充回答框和原生「回到底部」按钮。
+    let edge = upper ? upper.getBoundingClientRect().top : rect.top;
+    const hit = document.elementsFromPoint?.(rect.left + rect.width / 2, edge - 24);
+    const button = hit?.find((node) => node.matches('button, [role="button"]'));
+    if (button) {
+      const r = button.getBoundingClientRect();
+      if (r.bottom <= edge && r.width <= 64 && r.height <= 64) edge = r.top;
+    }
+    const top = Math.max(4, Math.floor(edge - barHeight - 6));
+    return { rect, top, settled: true, lift: rect.top - top };
   }
 
   function restoreChatClearance() {
@@ -6675,7 +6954,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     const topRect = topHost.getBoundingClientRect();
     const topH = Math.ceil(topRect.height);
-    const desired = topH > 4 ? topH + 22 : 0;
+    const desired = Math.ceil(chatBarLift) + (topH > 4 ? topH + 22 : 0);
 
     if (!cachedScroller || !cachedScroller.isConnected) {
       cachedScroller = findChatScroller(document);
@@ -6705,7 +6984,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     let usedPaddingTop = false;
 
     // 方案 1：优先给流内底部输入容器加 padding-top，直接把聊天滚动区物理底边抬到审批卡上方
-    if (inputWrap && inputWrap.isConnected) {
+    if (inputWrap && inputWrap !== pill && inputWrap.isConnected) {
       const pos = getComputedStyle(inputWrap).position;
       if (pos !== "absolute" && pos !== "fixed") {
         const pillTopBefore = pill.getBoundingClientRect().top;
@@ -6896,35 +7175,17 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     if (found?.pill) {
       const pill = found.pill;
-      let pillRect = pill.getBoundingClientRect();
+      const pillRect = pill.getBoundingClientRect();
       if (isVisibleRect(pillRect, 120, 24)) {
-        const atBottom = pillRect.bottom >= vh * 0.78;
-        if (atBottom) {
-          const inputWrap = pill.closest("input-container") || pill.closest(".input-area-container");
-          if (inputWrap && vh - pillRect.bottom < 46) {
-            if (paddedContainer !== inputWrap || inputWrap.style.paddingBottom !== "48px") {
-              if (paddedContainer !== inputWrap) {
-                restorePaddedContainer();
-                paddedContainer = inputWrap;
-                paddedOrigBottom = inputWrap.style.paddingBottom || "";
-                inputWrap.setAttribute("data-gb-padded", "1");
-              }
-              inputWrap.style.paddingBottom = "48px";
-              pillRect = pill.getBoundingClientRect();
-            }
-          }
-        }
-        const pillWidth = Math.round(Math.min(Math.max(pillRect.width, 300), vw - 24));
-        const pillLeft = Math.round(Math.max(12, Math.min(pillRect.left, vw - pillWidth - 12)));
-        // 输入框未彻底落底前先直奔视口底边，绝不把屏幕中段/输入框上方误当终点；落底后精确锁在输入框下沿 +6px
-        const bottomTop = atBottom
-          ? Math.round(Math.min(pillRect.bottom + 6, vh - 42))
-          : Math.round(Math.max(60, vh - 44));
+        const dock = resolveChatDock(pill, pillRect);
+        const pillWidth = Math.round(Math.min(Math.max(dock.rect.width, 300), vw - 24));
+        const pillLeft = Math.round(Math.max(12, Math.min(dock.rect.left, vw - pillWidth - 12)));
         return {
           cx: pillLeft + pillWidth / 2,
-          top: bottomTop,
+          top: dock.top,
           width: pillWidth,
-          pillSettled: atBottom,
+          pillSettled: dock.settled,
+          aboveComposer: dock.lift > 0,
         };
       }
     }
@@ -7059,9 +7320,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         shuttleState.w += shuttleState.vwVel * h;
       }
 
-      // 仅对“越过终点后的过冲”做软垫限幅：上飞不超顶边，下潜停在输入框下方软弹绝不撞进输入框
+      // 停在输入框上方时不向下过冲，避免压住输入框或「回到底部」按钮。
       if (shuttleState.dirY > 0) {
-        const capY = Math.min(vh - 34, target.top + 11);
+        const capY = target.aboveComposer ? target.top : Math.min(vh - 34, target.top + 11);
         if (shuttleState.y > capY) {
           shuttleState.y = capY;
           if (shuttleState.vy > 0) shuttleState.vy *= -0.05;
@@ -7127,7 +7388,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const pathChanged = curPath !== lastPathname;
     if (pathChanged) {
       homeDraftKey = null;
-      if (isHomeUrlPath(curPath)) pendingHomeTicket = null;
+      const standalone = isHomeUrlPath(curPath) || isAgentUrlPath(curPath);
+      if (standalone) pendingHomeTicket = null;
       const prevPath = lastPathname;
       lastPathname = curPath;
       forceRescan = true;
@@ -7142,13 +7404,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       // 首页激活工具后发出首条消息跳进具体对话时，自动将该会话记为已激活
       if (
         isHomeUrlPath(prevPath) &&
-        !isHomeUrlPath(curPath) &&
+        !standalone &&
         state.pendingHomeActivatedAt > 0 &&
         Date.now() - state.pendingHomeActivatedAt < 10 * 60 * 1000
       ) {
         markChatPathActivated(curPath);
         state.pendingHomeActivatedAt = 0;
-      } else if (isHomeUrlPath(curPath)) {
+      } else if (standalone) {
         state.pendingHomeActivatedAt = 0;
       }
       syncPolicySelection(true);
@@ -7185,6 +7447,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (found?.explicit && found.pill.parentElement) {
       cancelShuttle();
       restorePaddedContainer();
+      chatBarLift = 0;
+      restoreChatClearance();
       bottomBaseStyled = false;
       const composer = found.pill;
       if (topHost.parentElement !== composer.parentElement || topHost.nextSibling !== composer) {
@@ -7257,21 +7521,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const modeFlipped = hasInitialAnchor && isHomeMode !== lastIsHomeMode;
       lastIsHomeMode = isHomeMode;
 
-      // 会话页（非首页）且输入框贴近视口底边时，给输入外框补足底部呼吸间距
-      if (!isHomeMode) {
-        const inputWrap = pill.closest("input-container") || pill.closest(".input-area-container");
-        if (inputWrap && vh - pillRect.bottom < 46) {
-          if (paddedContainer !== inputWrap || inputWrap.style.paddingBottom !== "48px") {
-            if (paddedContainer !== inputWrap) {
-              restorePaddedContainer();
-              paddedContainer = inputWrap;
-              paddedOrigBottom = inputWrap.style.paddingBottom || "";
-              inputWrap.setAttribute("data-gb-padded", "1");
-            }
-            inputWrap.style.paddingBottom = "48px";
-            pillRect = pill.getBoundingClientRect();
-          }
-        }
+      const wasAbove = chatBarLift > 0;
+      const dock = isHomeMode ? null : resolveChatDock(pill, pillRect);
+      chatBarLift = dock?.lift || 0;
+      if (dock) {
+        pillRect = dock.rect;
       } else if (paddedContainer) {
         restorePaddedContainer();
         pillRect = pill.getBoundingClientRect();
@@ -7297,8 +7551,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           `position:fixed;left:${drawerLeft}px;top:${drawerTop}px;width:${drawerWidth}px;` +
           `z-index:${topZ};margin:0;box-sizing:border-box;pointer-events:none;`;
       } else {
-        // 会话工作台态：审批卡与抽屉贴在输入框正上方
-        const topBottom = Math.round(Math.min(Math.max(58, vh - pillRect.top + 10), Math.max(58, vh - 190)));
+        // 上移的工具栏也占用聊天区，审批卡和抽屉必须随之上移。
+        const topBottom = chatBarLift > 0
+          ? vh - dock.top + 10
+          : Math.round(Math.min(Math.max(58, vh - pillRect.top + 10), Math.max(58, vh - 190)));
         maxDrawerH = Math.max(160, Math.min(480, Math.floor(vh - topBottom - 16)));
         nextTopCss =
           `position:fixed;left:${pillLeft}px;bottom:${topBottom}px;width:${pillWidth}px;` +
@@ -7337,10 +7593,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         } else {
           barWidth = pillWidth;
           barLeft = pillLeft;
-          const atBottom = pillRect.bottom >= vh * 0.78;
-          bottomTop = atBottom
-            ? Math.round(Math.min(pillRect.bottom + 6, vh - 42))
-            : Math.round(Math.max(60, vh - 44));
+          bottomTop = dock.top;
         }
         applyBottomRestStyle({
           left: barLeft,
@@ -7349,7 +7602,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           zIndex: baseZ,
           opacity: 1,
           pointerEvents: "auto",
-          withTransition: hasInitialAnchor,
+          // 输入框变高或切换停泊侧时立即避让，不让过渡动画划过输入区。
+          withTransition: hasInitialAnchor && !wasAbove && !chatBarLift,
         });
         lastStableRect = { left: barLeft, top: bottomTop, width: barWidth };
         persistDockState(lastStableRect, isHomeMode);
@@ -7362,6 +7616,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
       syncChatBottomClearance();
     } else {
+      chatBarLift = 0;
       restorePaddedContainer();
       restoreChatClearance();
       const homeUrl = isHomePage(document, null);
@@ -7655,11 +7910,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const curPath = location.pathname || "/";
     if (!cid || isHomeUrlPath(curPath)) return null;
     const list = Array.isArray(dash?.chatSessions) ? dash.chatSessions : [];
-    return (
-      list.find((s) => s.cid === cid && s.path === curPath) ||
-      list.find((s) => s.path === curPath) ||
-      null
-    );
+    const session = list.find((s) => s.cid === cid && s.path === curPath);
+    // 不同连接的私人助理都使用同一个路由，不能只凭路径套用另一连接的项目或模式。
+    if (session || isAgentUrlPath(curPath)) return session || null;
+    return list.find((s) => s.path === curPath) || null;
   }
 
   async function submitSessionMode(mode) {
@@ -10811,10 +11065,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         );
         fill.addEventListener("click", (event) => {
           if (transport.mode === "extension" && !event.isTrusted) return;
+          const pathname = location.pathname;
+          const cid = state.selectedConnectionId;
           triggerActivateConnector()
             .then((res) => {
+              if (destroyed || location.pathname !== pathname || state.selectedConnectionId !== cid) return;
               if (res?.status === "menu_timeout" || res?.status === "not_found" || res?.status === "needs_choice") {
-                return fillCurrentChatTicket(location.pathname, state.selectedConnectionId);
+                return fillCurrentChatTicket(pathname, cid);
               }
             })
             .catch((err) => showToast(err.message, "error"));
@@ -11646,6 +11903,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         if (destroyed || seq !== refreshSeq) return;
       } while (chatPath !== (location.pathname || "/") || projectWriteVersion !== state.sessionProjectWriteVersion);
       state.dashboard = dash;
+      // 等待审批、活动列表时工具栏可能已可点击；先同步连接，避免激活途中从空 ID 切到默认连接。
+      syncPolicySelection(resetDraft);
       if (dash.driveRootsLocked || dash.driveRootsAllowed) {
         state.driveRootsConfirm = false;
         if (state.workspaceAddForm?.drivePrompt) {
@@ -11741,7 +12000,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         }
       }
       if (destroyed || seq !== refreshSeq) return;
-      syncPolicySelection(resetDraft);
       ensureRunningPoll();
     } catch (error) {
       if (destroyed || seq !== refreshSeq) return;

@@ -90,6 +90,14 @@ class RevealTests(unittest.IsolatedAsyncioTestCase):
             target = self.admin.resolve_reveal({"path": str(self.file)})
             self.assertEqual(target["path"], str(self.file))
 
+    async def test_agent_file_card_requires_matching_agent_path(self):
+        output = {"path": str(self.file)}
+        self.cards.publish("read_file", output, {"path": "/u/2/agent"})
+        ref = output["file_cards"][0]["fileRef"]
+        self.assertEqual(self.cards.path_for(ref, "/u/2/agent"), str(self.file))
+        for other in ("/agent", "/u/1/agent", "/u/2/app/agent"):
+            self.assertIsNone(self.cards.path_for(ref, other))
+
     async def test_file_cards_require_tool_reference_and_matching_chat(self):
         chat = {"path": "/app/test-chat"}
         sibling = self.workspace / "wrong.txt"

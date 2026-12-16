@@ -81,6 +81,29 @@ class ChatTicketTests(unittest.TestCase):
                 store.check_chat_ticket("other", token)
             store.check_chat_ticket("other", None)
 
+    def test_agent_is_a_permanent_conversation_scoped_to_account_and_connection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = Path(folder) / "store.db"
+            store = Store(db)
+            store.sync_links("local", {"link": "Gemini"})
+            self.assertIsNone(store.chat_ticket("local", "link", "/agent", lookup_only=True)["sessionToken"])
+            token = store.chat_ticket("local", "link", "/agent")["sessionToken"]
+            store.set_chat_mode("local", "link", "/agent", "readonly")
+            store = Store(db)
+            for lookup in (True, False):
+                session = store.chat_ticket("local", "link", "/agent", lookup_only=lookup)
+                self.assertEqual((session["sessionToken"], session["mode"]), (token, "readonly"))
+            self.assertEqual([s["path"] for s in store.list_chat_sessions("local")], ["/agent"])
+            for path in ("/u/2/agent", "/app/agent"):
+                self.assertNotEqual(store.chat_ticket("local", "link", path)["sessionToken"], token)
+            for path in ("/agents", "/agent/extra", "/app/chat/agent", "/u/x/agent", "/agent?x", "/app/" + "x" * 161):
+                with self.subTest(path=path), self.assertRaises(Problem):
+                    store.chat_ticket("local", "link", path)
+            store.sync_links("local", {"another": "Gemini"})
+            fresh = store.chat_ticket("local", "another", "/agent")
+            self.assertNotEqual(fresh["sessionToken"], token)
+            self.assertEqual(fresh["mode"], "inherit")
+
     def test_sibling_gemini_oauth_links_share_ticket_on_same_origin(self):
         with tempfile.TemporaryDirectory() as folder:
             store = Store(Path(folder) / "store.db")

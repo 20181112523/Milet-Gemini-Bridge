@@ -7,6 +7,8 @@ import re
 import secrets
 import sqlite3
 
+from .control_store import CHAT_PATH
+
 
 FILE_CARD_INSTRUCTIONS = '''
 When replying in the Gemini web chat, append one file-card block after
@@ -29,7 +31,6 @@ answer useful on its own, using plain file names in the Gemini reply rather
 than wrapping paths in inline backticks for the old reveal buttons.
 '''.strip()
 
-_CHAT_PATH = re.compile(r"/(?:u/\d+/)?app/[\w-]{1,160}")
 _REFERENCE = re.compile(r"gbf_[0-9a-f]{32}")
 _MAX_CARDS = 8
 _MAX_STORED = 2048
@@ -50,7 +51,7 @@ class FileCards:
 
     def publish(self, name, result, session):
         chat_path = session["path"] if session else ""
-        if not _CHAT_PATH.fullmatch(chat_path) or not isinstance(result, dict):
+        if not CHAT_PATH.fullmatch(chat_path) or not isinstance(result, dict):
             return
         if name in ("read_file", "read_lines", "list_directory", "apply_patch"):
             paths = [result.get("path")]
@@ -100,7 +101,7 @@ class FileCards:
 
     def path_for(self, ref, chat_path):
         if (not isinstance(ref, str) or not _REFERENCE.fullmatch(ref)
-                or not isinstance(chat_path, str) or not _CHAT_PATH.fullmatch(chat_path)):
+                or not isinstance(chat_path, str) or not CHAT_PATH.fullmatch(chat_path)):
             return None
         with self.store.read_tx() as db:
             row = db.execute(

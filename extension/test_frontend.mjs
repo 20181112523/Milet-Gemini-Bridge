@@ -36,6 +36,7 @@ import {
   extractConnectorMenuCandidates,
   extractRevealableLocalPath,
   fillChatTicketDraft,
+  findComposerEditor,
   hasConnectorMentionInEditor,
   isBridgeConsentCard,
   isCodeInModelReply,
@@ -245,10 +246,15 @@ class MockElement {
         return this.className.split(/\s+/).includes(s.slice(1));
       }
       if (s === "button") return this.tagName === "BUTTON";
-      const attrEq = s.match(/^\[([a-z0-9_-]+)="([^"]+)"\]$/i);
-      if (attrEq) return this.getAttribute(attrEq[1]) === attrEq[2];
-      const attrOnly = s.match(/^\[([a-z0-9_-]+)\]$/i);
-      if (attrOnly) return this.hasAttribute(attrOnly[1]);
+      const attrs = s.match(/\[[^\]]+\]/g);
+      if (attrs?.length > 1 && attrs.join("") === s) return attrs.every((attr) => this.matches(attr));
+      const attrEq = s.match(/^\[([a-z0-9_-]+)(\*?=)"([^"]+)"\]$/i);
+      if (attrEq) {
+        const value = this.getAttribute(attrEq[1]);
+        return attrEq[2] === "*=" ? Boolean(value?.includes(attrEq[3])) : value === attrEq[3];
+      }
+      const attrOnly = s.match(/^([a-z0-9_-]+)?\[([a-z0-9_-]+)\]$/i);
+      if (attrOnly) return (!attrOnly[1] || this.matches(attrOnly[1])) && this.hasAttribute(attrOnly[2]);
       return this.tagName.toLowerCase() === s.toLowerCase();
     });
   }
@@ -1128,6 +1134,7 @@ function makeDoc(...cards) {
 
   globalThis.getComputedStyle = (node) => ({
     display: node?.getAttribute?.("data-mock-hidden") === "1" ? "none" : "block",
+    marginBottom: node?.style.marginBottom || "0px",
     visibility: "visible",
     opacity: "1",
     backgroundColor: "rgb(14, 16, 21)",
@@ -1210,6 +1217,31 @@ function makeDoc(...cards) {
     assert.ok(parseTranslateY(bottomHost) >= 840, `去程落地应在底部，实际: ${parseTranslateY(bottomHost)}`);
     assert.equal(parseWidth(bottomHost), 720, "去程落地宽度应对齐输入框");
 
+    // #36：Agent 输入条贴底，且不一定有可垫高的 input-container。
+    pill._rect = { ...pill._rect, top: 812, bottom: 876 };
+    globalThis.location.pathname = "/agent";
+    emitWin("popstate");
+    stepFrames(3);
+    assert.ok(parseTranslateY(bottomHost) + 40 <= pill._rect.top - 6, "下方放不下时工具栏应避开输入框");
+    const jump = new MockElement("button");
+    jump._rect = { left: 663, top: 766, width: 34, height: 34, right: 697, bottom: 800 };
+    doc.elementsFromPoint = (x, y) => jump._rect.left <= x && x <= jump._rect.right &&
+      jump._rect.top <= y && y <= jump._rect.bottom ? [jump] : [];
+    bottomHost.offsetHeight = 44;
+    emitWin("resize");
+    stepFrames(3);
+    const barTop = parseTranslateY(bottomHost);
+    assert.ok(barTop + 44 <= jump._rect.top - 6, "工具栏也应让开原生回到底部按钮");
+    const topHost = doc.querySelector('[data-gemini-bridge-host="top"]');
+    const drawerBottom = Number(topHost.style.cssText.match(/bottom:(\d+)px/)[1]);
+    assert.ok(window.innerHeight - drawerBottom < barTop, "审批卡和设置应在工具栏上面");
+    delete doc.elementsFromPoint;
+    delete bottomHost.offsetHeight;
+    pill._rect = { ...pill._rect, top: 764, bottom: 828 };
+    emitWin("resize");
+    stepFrames(3);
+    assert.equal(parseTranslateY(bottomHost), 834, "同一会话恢复底部空间后应停回输入框下方");
+
     // 6B. 对话页 -> 返回首页（并故意保留一个 display:none 的隐藏 user-query 退场节点）
     userTurn.setAttribute("data-mock-hidden", "1");
     pill._rect = { left: 320, top: 420, width: 720, height: 64, right: 1040, bottom: 484 };
@@ -1271,6 +1303,57 @@ function makeDoc(...cards) {
     const bottomHost3 = doc3.querySelector('[data-gemini-bridge-host="bottom"]');
     assert.equal(parseTranslateY(bottomHost3), 14, "首页同态刷新应直接落位顶部，不误触发穿梭");
     ov3.destroy();
+
+    // 6D. Agent 的「跳过」卡先于主表单。可挪动时只给工具栏补足缺口，不能挤到独立固定的卡片。
+    for (const fixedCard of [false, true]) {
+      ssMap.clear();
+      globalThis.location.pathname = "/agent";
+      const answer = new MockElement("textarea");
+      const card = new MockElement("section").append(answer, makeBtn("跳过"));
+      const prompt = new MockElement("div", {
+        contenteditable: "true", role: "textbox", "data-lexical-editor": "true", "aria-label": "问问 Gemini",
+      });
+      const form = new MockElement("form").append(prompt);
+      form.style.marginBottom = "3px";
+      const lift = () => parseFloat(form.style.marginBottom) - 3;
+      form.getBoundingClientRect = () => ({
+        left: 320, top: 812 - lift(), width: 720, height: 64, right: 1040, bottom: 876 - lift(),
+      });
+      prompt.getBoundingClientRect = form.getBoundingClientRect;
+      card.getBoundingClientRect = () => {
+        const top = 723 - (fixedCard ? 0 : lift());
+        return { left: 280, top, width: 575, height: 64, right: 855, bottom: top + 64 };
+      };
+      answer.getBoundingClientRect = card.getBoundingClientRect;
+      const agentDoc = makeDoc(card, form);
+      agentDoc.elementsFromPoint = (_x, y) => {
+        const r = card.getBoundingClientRect();
+        return y >= r.top && y <= r.bottom ? [answer, card] : [];
+      };
+      const agent = mountGeminiBridgeOverlay({ transport: shuttleTransport, shadowMode: "open" });
+      stepFrames(6);
+      const bar = agentDoc.querySelector('[data-gemini-bridge-host="bottom"]');
+      assert.equal(findComposerEditor(agentDoc), prompt, "不能向补充回答框输入连接器名");
+      assert.equal(parseWidth(bar), 720, "工具栏以主表单为准，不跟随补充回答框");
+      if (fixedCard) {
+        assert.equal(lift(), 0, "上移会撞到独立回答框时必须撤回");
+        assert.ok(parseTranslateY(bar) + 40 <= card.getBoundingClientRect().top - 6);
+        const hitCard = agentDoc.elementsFromPoint;
+        agentDoc.elementsFromPoint = () => [];
+        emitWin("resize");
+        stepFrames(3);
+        assert.equal(lift(), 24, "卡片被跳过后工具栏应回到主输入框下方");
+        agentDoc.elementsFromPoint = hitCard;
+        emitWin("resize");
+        stepFrames(3);
+        assert.equal(lift(), 0, "后出现的卡片也不能压住已经抬起的输入框");
+      } else {
+        assert.equal(lift(), 24, "只补缺少的 24px，多帧不累加");
+        assert.equal(parseTranslateY(bar), form.getBoundingClientRect().bottom + 6);
+      }
+      agent.destroy();
+      assert.equal(form.style.marginBottom, "3px", "卸载时还原原生表单间距");
+    }
   } finally {
     globalThis.requestAnimationFrame = origRaf;
     globalThis.cancelAnimationFrame = origCancelRaf;
@@ -2210,6 +2293,218 @@ function makeDoc(...cards) {
       ["第一段说明", "", "第二段补充"],
       "取消激活后不应残留会话编号或抬头空行，且应完整保留用户正文与中间空行"
     );
+  }
+
+  // Firefox 实页：锁形图标在内联样式中，名称和尾随空格都是 Lexical 文本，没有不可编辑外壳或 BOM。
+  {
+    const name = "Linux Files Lisa";
+    const token = "GB-ABCD-0123-FADE";
+    const leaf = (text) => new MockElement("span", { "data-lexical-text": "true" }, text);
+    const chip = leaf(name);
+    const line = new MockElement("p").append(chip, leaf(" "));
+    const editor = new MockElement("div", {
+      contenteditable: "true", role: "textbox", "data-lexical-editor": "true",
+    }).append(line);
+    const form = new MockElement("form").append(editor);
+    const user = new MockElement("section", { "aria-label": "你" }, "你好");
+    const doc = makeDoc(new MockElement("article").append(user), form);
+    globalThis.location = { pathname: "/app/lexical-mention" };
+    assert.equal(hasConnectorMentionInEditor(editor, name), false, "同名普通文字不是工具");
+    chip.setAttribute("style", "--test-mention-chip-icon-source: url(icon.png)");
+    assert.equal(hasConnectorMentionInEditor(editor, "Linux Files"), false, "工具名必须完整匹配");
+    assert.equal(hasConnectorMentionInEditor(editor, name), true);
+    line.replaceChildren();
+    let selected = 0;
+    doc.execCommand = (cmd, _ui, value) => {
+      if (cmd !== "insertText") return false;
+      line.append(leaf(value));
+      if (value === "@") {
+        const item = makeMenuItem(name);
+        item.addEventListener("click", () => {
+          selected++;
+          item.remove();
+          line.replaceChildren(chip, leaf(" "));
+        });
+        doc.body.append(item);
+      }
+      return true;
+    };
+    const dashboard = await new MockWorkbenchBackend("single_workspace").getDashboard();
+    dashboard.capabilities.sessionTickets = true;
+    const requests = [];
+    const ov = mountGeminiBridgeOverlay({ shadowMode: "open", transport: {
+      mode: "extension", defaultConnectorName: name,
+      getDashboard: async () => dashboard,
+      listApprovals: async () => ({ items: [] }),
+      listActivity: async () => ({ items: [] }),
+      chatTicket: async (_cid, _path, _proof, lookupOnly) => {
+        requests.push(lookupOnly ? "lookup" : "issue");
+        return { sessionToken: lookupOnly && requests.length === 1 ? null : token };
+      },
+    }});
+    try {
+      await ov.refresh();
+      assert.equal((await ov.activateConnector(name)).status, "activated");
+      assert.deepEqual(requests, ["lookup", "issue"]);
+      assert.equal((await ov.activateConnector(name)).status, "already_active");
+      assert.equal(selected, 1, "重试不能重复选择工具");
+      assert.equal(line.firstChild, chip, "写入凭证时必须保留原生工具标签");
+      assert.equal(editor.textContent.split("会话编号：" + token).length, 2, "凭证应写入且只写入一次");
+    } finally {
+      ov.destroy();
+    }
+  }
+
+  // #34：新版 Gemini 的历史消息是带轮次标签的 section，Lexical 在下一次更新才提交输入。
+  for (const [action, label] of [["activate-connector", "你"], ["fill-chat-ticket", "你（第 2 轮）"]]) {
+    const token = "GB-1234-5678-9ABC";
+    const wrong = "会话编号：GB-FFFF-FFFF-FFFF";
+    const user = new MockElement("section", { "aria-label": label }, "你好");
+    const article = new MockElement("article").append(
+      new MockElement("section", { "aria-label": "Gemini（第 1 轮）" }, wrong),
+      new MockElement("section", { "aria-label": "你的回复" }, wrong),
+      user
+    );
+    const editor = new MockElement("div", { contenteditable: "true", role: "textbox", "data-lexical-editor": "true" });
+    const line = new MockElement("p");
+    editor.append(line);
+    const pill = new MockElement("div", { "data-gemini-bridge-composer": "1" }).append(editor);
+    const doc = makeDoc(article, pill, new MockElement("section", { "aria-label": "你" }, wrong));
+    globalThis.location = { pathname: "/app/issue-34-" + action };
+    const inserts = [];
+    const chip = "\ufeffGemini Bridge\ufeff ";
+    function commitLater(text) {
+      inserts.push(text);
+      setTimeout(() => {
+        line.textContent += text;
+        if (text !== "@") return;
+        const item = makeMenuItem("Gemini Bridge");
+        item.addEventListener("click", () => {
+          item.remove();
+          setTimeout(() => { line.textContent = chip; }, 65);
+        });
+        doc.body.append(item);
+      }, 10);
+    }
+    doc.execCommand = (cmd, _ui, text) => {
+      if (cmd !== "insertText") return false;
+      commitLater(text);
+      return true;
+    };
+    // Firefox 忽略 ClipboardEventInit.clipboardData，只把 dataType/data 放进粘贴事件。
+    if (action === "activate-connector") {
+      doc.defaultView = {
+        DataTransfer: class extends Map {
+          setData(type, value) { this.set(type, value); }
+          getData(type) { return this.get(type); }
+        },
+        ClipboardEvent: class extends Event {
+          constructor(type, init) {
+            super(type, init);
+            this.clipboardData = new doc.defaultView.DataTransfer();
+            if (init.dataType) this.clipboardData.setData(init.dataType, init.data);
+          }
+        },
+      };
+      editor.addEventListener("paste", (event) => {
+        event.preventDefault();
+        const text = event.clipboardData.getData("text/plain");
+        assert.ok(text, "不能向编辑器发送空的粘贴事件");
+        commitLater(text);
+      });
+    }
+    const dashboard = await new MockWorkbenchBackend("single_workspace").getDashboard();
+    dashboard.capabilities.sessionTickets = true;
+    const requests = [];
+    let afterIssue;
+    const ov = mountGeminiBridgeOverlay({ shadowMode: "open", transport: {
+      mode: "extension",
+      getDashboard: async () => dashboard,
+      listApprovals: async () => ({ items: [] }),
+      listActivity: async () => ({ items: [] }),
+      chatTicket: async (_cid, _path, proof, lookupOnly) => {
+        requests.push({ proof, lookupOnly });
+        if (!lookupOnly && afterIssue) setTimeout(afterIssue, 0);
+        return { sessionToken: lookupOnly ? null : token };
+      },
+    }});
+    try {
+      if (action === "activate-connector") {
+        // 刷新时总览已返回、审批和活动还在加载，工具栏提前重绘后立刻点击。
+        await Promise.resolve();
+        ov.openDrawer("settings");
+      } else {
+        await ov.refresh();
+      }
+      const bar = doc.querySelector('[data-gemini-bridge-host="bottom"]')._shadow;
+      const activate = () => bar.querySelector('[data-action="activate-connector"]');
+      assert.equal(activate().getAttribute("data-activated"), "false", "模型回复里的编号不是用户凭证");
+      bar.querySelector('[data-action="' + action + '"]').dispatchEvent({ type: "click", isTrusted: true });
+      const deadline = Date.now() + 2000;
+      while (activate().disabled && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual(requests, [{ proof: null, lookupOnly: true }, { proof: undefined, lookupOnly: undefined }]);
+      assert.equal(editor.textContent.trimEnd(), chip + "\n会话编号：" + token);
+      assert.equal(activate().getAttribute("data-activated"), "true");
+      user.textContent = "会话编号：" + token;
+      await ov.activateConnector();
+      assert.equal(requests.at(-1).proof, token, "只从真实用户消息恢复已有编号");
+      assert.equal(inserts.length, 2, "重复激活不得再次插入 @ 或编号");
+      user.remove();
+      const empty = await ov.activateConnector();
+      assert.match(empty.message, /请等聊天记录加载/);
+      assert.equal(requests.at(-1).lookupOnly, true, "没有用户历史时禁止签发");
+
+      article.append(new MockElement("section", { "aria-label": "You (Turn 3)" }, "Hello"));
+      line.textContent = chip;
+      if (action === "fill-chat-ticket") {
+        const originalExecCommand = doc.execCommand;
+        doc.execCommand = () => true;
+        const ignored = await ov.activateConnector();
+        assert.match(ignored.message, /无法填入/, "浏览器返回成功但没有写入，不能提示成功");
+        doc.execCommand = originalExecCommand;
+      }
+      afterIssue = () => {
+        if (action === "activate-connector") location.pathname = "/app/switched";
+        else editor.remove();
+      };
+      const switched = await ov.activateConnector();
+      assert.match(switched.message, /切换/, "等待选区稳定期间切换会话或编辑器必须中止");
+      assert.equal(inserts.length, 2, "不向切换后的聊天写入凭证");
+    } finally {
+      ov.destroy();
+    }
+  }
+
+  // 私人助理的固定路径没有普通聊天的 article。必须使用原路径，不生成草稿键或借用其他聊天的凭证。
+  for (const pathname of ["/agent", "/u/2/agent"]) {
+    const scene = makeGeminiMentionScene(["Gemini Bridge"]);
+    globalThis.location.pathname = pathname;
+    scene.editor.setRangeText = function (text, start, end) {
+      this.value = this.value.slice(0, start) + text + this.value.slice(end);
+    };
+    const dashboard = await new MockWorkbenchBackend("single_workspace").getDashboard();
+    dashboard.capabilities.sessionTickets = true;
+    dashboard.chatSessions = [{ cid: "other", path: pathname, mode: "disabled" }];
+    const requests = [];
+    const ov = mountGeminiBridgeOverlay({ shadowMode: "open", transport: {
+      mode: "extension", getDashboard: async () => dashboard,
+      listApprovals: async () => ({ items: [] }),
+      listActivity: async () => ({ items: [] }),
+      chatTicket: async (_cid, path, proof, lookupOnly) => {
+        requests.push({ path, proof, lookupOnly });
+        return { sessionToken: "GB-ABCD-1234-ABCD" };
+      },
+    }});
+    try {
+      await ov.refresh();
+      const bar = scene.doc.querySelector('[data-gemini-bridge-host="bottom"]')._shadow;
+      assert.equal(bar.querySelector('[data-action="activate-connector"]').getAttribute("data-activated"), "false");
+      assert.equal((await ov.activateConnector("Gemini Bridge")).status, "activated");
+      assert.deepEqual(requests, [{ path: pathname, proof: undefined, lookupOnly: undefined }]);
+      assert.match(scene.editor.value, /会话编号：GB-ABCD-1234-ABCD/);
+    } finally {
+      ov.destroy();
+    }
   }
 }
 
@@ -3731,6 +4026,47 @@ function makeDoc(...cards) {
     assert.equal(skillClicked, false, "绝不能点击顶部 skill 导航项");
     assert.equal(bridgeClicked, true, "应点击过滤后的 Gemini Bridge 连接器");
     assert.equal(p.textContent, "\ufeffGemini Bridge\ufeff ");
+  }
+
+  // Lexical 按真实选区写入；把光标放到 p 的偏移 0 会得到「Linux Files Lisa@」。
+  {
+    const name = "Linux Files Lisa";
+    const text = new MockElement("span", {}, "@");
+    Object.defineProperty(text, "nodeType", { value: 3 });
+    text.nodeValue = "@";
+    const leaf = new MockElement("span", { "data-lexical-text": "true" }).append(text);
+    const line = new MockElement("p").append(new MockElement("strong").append(leaf));
+    const editor = new MockElement("div", {
+      contenteditable: "true", role: "textbox", "data-lexical-editor": "true",
+    }).append(line);
+    const menu = new MockElement("div", { role: "menu" }).append(makeMenuEntry("button", {}, "Google Keep"));
+    const doc = makeDoc(new MockElement("form").append(editor), menu);
+    let caret = 0;
+    doc.defaultView = { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) };
+    doc.createRange = () => ({
+      setStart(node, offset) { caret = node === text ? offset : 0; },
+      collapse() {},
+      selectNodeContents() {},
+    });
+    let query;
+    doc.execCommand = (cmd, _ui, value) => {
+      if (cmd !== "insertText") return false;
+      query = text.nodeValue.slice(0, caret) + value + text.nodeValue.slice(caret);
+      text.textContent = text.nodeValue = query;
+      if (query === "@" + name) {
+        const item = makeMenuEntry("button", {}, name);
+        item.addEventListener("click", () => {
+          line.textContent = "\ufeff" + name + "\ufeff ";
+          menu.remove();
+        });
+        menu.replaceChildren(item);
+      }
+      return true;
+    };
+    const result = await activateGeminiConnector({ doc, targetName: name, timeoutMs: 450, pollMs: 10 });
+    assert.equal(query, "@Linux Files Lisa");
+    assert.equal(result.status, "activated");
+    assert.ok(hasConnectorMentionInEditor(editor, name));
   }
 
   // 20C. 复用用户手打的 '@' 过滤但未找到目标连接器时，仅回滚新键入的过滤后缀，保留用户原本的 '@'

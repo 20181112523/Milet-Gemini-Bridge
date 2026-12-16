@@ -15,6 +15,8 @@ from .note_routing import NoteRouting, Problem, stamp
 
 MODES = {"allow", "ask", "deny"}
 SESSION_MODES = {"inherit", "readonly", "ask", "disabled"}
+# The personal Agent is a permanent conversation, not an /app/<id> or a new-chat draft.
+CHAT_PATH = re.compile(r"/(?:u/\d+/)?(?:app/(?P<chat_id>[\w-]{1,160})|agent)")
 KEYS = {"read", "write", "delete", "push", "power"}
 TTL = 600
 
@@ -215,7 +217,7 @@ class Store(NoteRouting):
 
     def chat_ticket(self, instance, cid, path, draft_token=None, *, lookup_only=False):
         """Local control plane only. The first registration opts this connection into ticket checks."""
-        permanent = isinstance(path, str) and re.fullmatch(r"/(?:u/\d+/)?app/[\w-]{1,160}", path)
+        permanent = CHAT_PATH.fullmatch(path) if isinstance(path, str) else None
         if not permanent and not (isinstance(path, str) and re.fullmatch(r"draft:[0-9a-f-]{36}", path)):
             raise Problem("invalid_request", self._text("session.invalid_path"))
         if not isinstance(cid, str) or (draft_token is not None and not isinstance(draft_token, str)):
@@ -324,7 +326,8 @@ class Store(NoteRouting):
                         }
                 key = "session.ticket_mismatch" if permanent else "session.draft_wrong_connection"
                 raise Problem("conflict", self._text(key))
-            if permanent and is_gemini_target:
+            # /agent alone is not proof that a different connection owns the same assistant.
+            if permanent and permanent["chat_id"] and is_gemini_target:
                 stale = db.execute(
                     "SELECT cs.cid, cs.token, cs.mode, cs.project, cs.revision "
                     "FROM chat_sessions cs "

@@ -568,6 +568,7 @@ export default Object.freeze({
   "overlay.toastMultipleConns": "Multiple custom connectors found; pick one to remember",
   "overlay.toastNoEditor": "Gemini input box not found; switch to a chat input area first",
   "overlay.toastNoMentionMenu": "Could not open Gemini @ menu; click the input box and retry",
+  "overlay.errMentionNotAttached": "Clicked “{name}”, but could not confirm it was attached. Select it in the @ menu, then click the key to fill the session ID.",
   "overlay.errConnNotInMenu": "\"{name}\" not found in @ menu. Make sure your local MCP is linked in Gemini, or verify the connector name below.",
   "overlay.toastActivateFailed": "Failed to activate tool",
   "overlay.wsAddUnsupported": "Adding workspaces is not supported in this extension environment.",
