@@ -3657,7 +3657,7 @@ function isHomeUrlPath(pathname = location.pathname || "/") {
 }
 
 function hasVisibleChatTurn(doc) {
-  const turns = doc.querySelectorAll("user-query, model-response");
+  const turns = doc.querySelectorAll('user-query, model-response, [data-test-id="user-query"], [data-test-id="model-response"]');
   if (!turns || turns.length === 0) return false;
   for (const node of turns) {
     if (!node.isConnected) continue;
@@ -3971,7 +3971,7 @@ export function hasConnectorMentionInEditor(editor, name) {
   const lower = raw.toLowerCase();
   if (lower.includes(`\ufeff${norm}\ufeff`)) return true;
   const chipNodes = editor.querySelectorAll?.(
-    '[contenteditable="false"], [class*="mention"], [class*="chip"], [data-mention], [data-extension-name]'
+    '[contenteditable="false"], [data-at-mention-chip="true"], [data-mention-tool-name], [class*="mention"], [class*="chip"], [data-mention], [data-extension-name]'
   );
   if (chipNodes) {
     for (const chip of chipNodes) {
@@ -4043,6 +4043,32 @@ function findLastEditableBlock(editor) {
   return target;
 }
 
+function findTextNodeAtOffset(root, offset) {
+  if (!root) return null;
+  let remaining = Math.max(0, offset);
+  let lastText = null;
+  const walk = (node) => {
+    for (const ch of node.childNodes || []) {
+      if (ch.nodeType === 3) {
+        const len = String(ch.nodeValue || "").length;
+        lastText = ch;
+        if (remaining <= len) {
+          return { node: ch, offset: remaining };
+        }
+        remaining -= len;
+      } else if (ch.nodeType === 1 || ch.childNodes?.length) {
+        const hit = walk(ch);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  const found = walk(root);
+  if (found) return found;
+  if (lastText) return { node: lastText, offset: String(lastText.nodeValue || "").length };
+  return null;
+}
+
 function moveCaretToStart(editor, doc, offset = 0) {
   if (!editor) return;
   editor.focus?.();
@@ -4063,7 +4089,12 @@ function moveCaretToStart(editor, doc, offset = 0) {
     const len = String(firstChild.nodeValue || "").length;
     range.setStart(firstChild, Math.max(0, Math.min(offset, len)));
   } else {
-    range.setStart(block, 0);
+    const hit = findTextNodeAtOffset(block, offset);
+    if (hit) {
+      range.setStart(hit.node, hit.offset);
+    } else {
+      range.setStart(block, 0);
+    }
   }
   range.collapse(true);
   sel.removeAllRanges();
@@ -4186,15 +4217,15 @@ export function fillChatTicketDraft(editor, token, doc = document, { headerMode 
   // - headerMode（紧随 @工具芯片 后）：芯片换行 -> 「会话编号：...」 -> 空一行 -> 正文起始行
   // - 普通模式（单独点「填入凭证」）：若有草稿则另起一行写入「会话编号：...」
   if (headerMode) {
-    let anyDomFallback = false;
-    if (before.trim().length > 0) {
-      anyDomFallback = appendParagraphBreak(editor, doc) || anyDomFallback;
-    }
-    anyDomFallback = appendPlainLine(editor, doc, marker) || anyDomFallback;
-    anyDomFallback = appendParagraphBreak(editor, doc, { blank: true }) || anyDomFallback;
-    anyDomFallback = appendParagraphBreak(editor, doc) || anyDomFallback;
-    if (anyDomFallback) {
-      const inp = makeInputEvent("input", "insertText", `\n${marker}\n\n`);
+    const break1Fallback = before.trim().length > 0 ? appendParagraphBreak(editor, doc) : false;
+    const lineFallback = appendPlainLine(editor, doc, marker);
+    const break2Fallback = appendParagraphBreak(editor, doc, { blank: true });
+    const break3Fallback = appendParagraphBreak(editor, doc);
+    if (lineFallback) {
+      const inp = makeInputEvent("input", "insertText", marker);
+      if (inp) editor.dispatchEvent(inp);
+    } else if (break1Fallback || break2Fallback || break3Fallback) {
+      const inp = makeInputEvent("input", "insertParagraph", null);
       if (inp) editor.dispatchEvent(inp);
     }
     moveCaretToEnd(editor, doc);
@@ -4541,7 +4572,7 @@ function findMentionChipNode(editor, name) {
   const norm = normalizeConnectorName(name).toLowerCase();
   if (!editor || !norm) return null;
   const candidates = editor.querySelectorAll?.(
-    '[contenteditable="false"], [data-mention], [data-extension-name], [class*="mention"], [class*="chip"], span'
+    '[contenteditable="false"], [data-at-mention-chip="true"], [data-mention-tool-name], [data-mention], [data-extension-name], [class*="mention"], [class*="chip"], span'
   );
   if (!candidates) return null;
   let best = null;
@@ -5107,9 +5138,9 @@ export function isBridgeConsentCard(card, allowedNames = [], options = {}) {
 }
 
 const USER_MESSAGE_SELECTOR =
-  'user-query, user-query-content, .user-query-container, .query-text, .msg-user, [data-message-author-role="user"]';
+  'user-query, user-query-content, .user-query-container, .query-text, .msg-user, [data-message-author-role="user"], [data-test-id="user-query"]';
 const MODEL_REPLY_SELECTOR =
-  'model-response, message-content, .model-response-text, .msg-model, [data-message-author-role="model"], [data-message-author-role="assistant"]';
+  'model-response, message-content, .model-response-text, .msg-model, [data-message-author-role="model"], [data-message-author-role="assistant"], [data-test-id="model-response"]';
 
 const FILE_CARD_REF_RE = /^gbf_[0-9a-f]{32}$/;
 const FILE_CARD_MAX_ITEMS = 8;
@@ -5922,7 +5953,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   const DEACTIVATED_PATHS_KEY = "gemini_bridge_deactivated_paths_v1";
   let homeDraftKey = null;
   let pendingHomeTicket = null;
-  const allUserTurns = () => [...document.querySelectorAll("user-query, [data-message-author-role='user']")];
+  const allUserTurns = () => [...document.querySelectorAll('user-query, [data-message-author-role="user"], [data-test-id="user-query"]')];
   function findExistingTicketInUserTurns(turns = allUserTurns()) {
     for (const turn of turns) {
       const token = extractTicketTokens(turn?.textContent || "")[0];
@@ -6072,7 +6103,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   function hasSentConnectorInChat(doc, targetName) {
     if (!doc?.querySelectorAll) return false;
-    const turns = doc.querySelectorAll("user-query, [data-message-author-role='user']");
+    const turns = doc.querySelectorAll('user-query, [data-message-author-role="user"], [data-test-id="user-query"]');
     if (!turns || turns.length === 0) return false;
     const wanted = normalizeConnectorName(targetName).toLowerCase();
     for (const turn of turns) {
@@ -6087,7 +6118,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
       if (wanted && turn?.querySelectorAll) {
         const chipNodes = turn.querySelectorAll(
-          '[contenteditable="false"], [class*="mention"], [class*="chip"], [data-mention], [data-extension-name]'
+          '[contenteditable="false"], [data-at-mention-chip="true"], [data-mention-tool-name], [class*="mention"], [class*="chip"], [data-mention], [data-extension-name]'
         );
         for (const chip of chipNodes) {
           const chipText = normalizeConnectorName(
@@ -10250,6 +10281,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       '[data-test-id*="stop"]',
       'mat-icon[fonticon="stop"]',
       'model-response[aria-busy="true"]',
+      '[data-test-id="model-response"][aria-busy="true"]',
+      '[data-test-id="model-response"][data-turn-status="streaming"]',
     ]) {
       const node = doc.querySelector(sel);
       if (node && isVisibleRect(node.getBoundingClientRect(), 8, 8)) return true;
@@ -10262,7 +10295,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const generating = isGeminiGenerating(document);
     let calling = false;
     if (generating) {
-      const responses = document.querySelectorAll("model-response");
+      const responses = document.querySelectorAll('model-response, [data-test-id="model-response"]');
       const lastResp = responses[responses.length - 1];
       if (lastResp) {
         const keywords = ["gemini bridge"];
@@ -10375,7 +10408,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       path: location.pathname || "/",
       draftPath: isHomeUrlPath() ? homeDraftKey : null,
       submittedAt: Date.now(),
-      responseCount: document.querySelectorAll("model-response").length,
+      responseCount: document.querySelectorAll('model-response, [data-test-id="model-response"]').length,
       sawActivity: false,
     };
     ensureBgWatchTimer();
@@ -10410,10 +10443,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (!bgTurn.sawActivity) {
       // A short reply can finish between polls, but the response element itself
       // is mounted before streaming starts. Wait for a finished reply UI.
-      const replies = document.querySelectorAll("model-response");
+      const replies = document.querySelectorAll('model-response, [data-test-id="model-response"]');
       const reply = replies.length > bgTurn.responseCount ? replies[replies.length - 1] : null;
       const busy = reply?.getAttribute("aria-busy");
-      const finished = busy === "false" ||
+      const turnStatus = reply?.getAttribute("data-turn-status");
+      const finished = busy === "false" || turnStatus === "settled" ||
         (busy !== "true" && reply?.querySelector("message-actions")?.querySelector("button"));
       const text = finished && (reply.querySelector("message-content") ?? reply).textContent.trim();
       if (!text) {
@@ -11314,11 +11348,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function isReplyStillGenerating(node) {
-    const resp = node?.closest?.("model-response");
-    if (resp?.getAttribute?.("aria-busy") === "true") return true;
+    const resp = node?.closest?.('model-response, [data-test-id="model-response"]');
+    if (resp?.getAttribute?.("aria-busy") === "true" || resp?.getAttribute?.("data-turn-status") === "streaming") return true;
     if (!isGeminiGenerating(document)) return false;
     if (!resp) return true;
-    const allResp = document.querySelectorAll("model-response");
+    const allResp = document.querySelectorAll('model-response, [data-test-id="model-response"]');
     return allResp.length > 0 && allResp[allResp.length - 1] === resp;
   }
 
