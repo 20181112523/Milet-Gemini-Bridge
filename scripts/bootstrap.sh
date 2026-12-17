@@ -34,7 +34,7 @@ usage() {
 Usage: bootstrap.sh [options]
 
 Options:
-  --version <tag>       Install a specific tag (e.g. v0.2.6) or "main" (default: latest release)
+  --version <tag>       Install a specific tag (e.g. v0.2.7) or "main" (default: latest release)
   --source-dir <path>   Install from an existing local repository directory
   --chrome-id <id>      Register an additional Chromium extension ID (repeatable)
   --web                 Install optional headless web preview & screenshot plugin

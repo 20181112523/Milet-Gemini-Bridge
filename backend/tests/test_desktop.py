@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import http.client
 import json
+import socket
 import sys
 import tempfile
 import unittest
@@ -536,6 +537,10 @@ class DesktopUiTests(unittest.TestCase):
             g3.release()
 
     def test_stop_cancels_quick_tunnel_before_it_reports_an_address(self):
+        # The local listener starts before cloudflared. Leave a running Bridge alone.
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
         reading_output = threading.Event()
         tunnel_exited = threading.Event()
 
@@ -557,7 +562,7 @@ class DesktopUiTests(unittest.TestCase):
         ):
             controller = ServiceController(Path(tmp))
             try:
-                self.assertTrue(controller.start({"mode": "tunnel", "port": 47645})["ok"])
+                self.assertTrue(controller.start({"mode": "tunnel", "port": port})["ok"])
                 self.assertTrue(reading_output.wait(2))
                 stopped = controller.stop()
                 self.assertEqual(stopped["lifecycle"], "stopped")
