@@ -536,8 +536,8 @@ class RuntimeAndPluginCleanupTests(unittest.IsolatedAsyncioTestCase):
             def terminate(self):
                 self.terminated = True
 
-            def active_processes(self):
-                return 1  # Never drops to 0.
+            def has_pending_processes(self):
+                return True
 
             def close(self):
                 self.closed = True
@@ -559,6 +559,8 @@ class RuntimeAndPluginCleanupTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(win_job.terminated)
         self.assertTrue(win_job.closed)
         self.assertTrue(job.done.is_set())
+        self.assertEqual(job.result().state, "failed")
+        self.assertIn("Timed out", job.result().stderr_tail)
         self.assertEqual(len(jobs._watch_tasks), 0)
 
     async def test_power_tools_registers_ctx_shutdown_hook(self):

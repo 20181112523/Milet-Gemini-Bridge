@@ -787,7 +787,7 @@ function makeDoc(...cards) {
     {
       id: "apr_cmd_1",
       connectionId: "c1",
-      source: "Gemini",
+      source: "工作电脑",
       action: "run_command",
       projectId: "demo",
       command: "npm run dev -- --port 5173",
@@ -805,6 +805,7 @@ function makeDoc(...cards) {
   ];
   await overlay.refresh(false);
   const topHost = globalThis.document.querySelector('[data-gemini-bridge-host="top"]');
+  assert.ok(topHost?._shadow?.querySelector(".gb-source")?.textContent.includes("工作电脑"), "审批详情应显示连接名称");
   const getSplitMain = () => topHost?._shadow?.querySelector(".gb-split-main");
   const getSplitCaret = () => topHost?._shadow?.querySelector(".gb-split-caret");
   assert.ok(topHost?._shadow?.querySelector(".gb-cmd-code")?.textContent.includes("npm run dev"), "应高亮渲染命令行");
@@ -1199,6 +1200,20 @@ function makeDoc(...cards) {
     const bottomHost = doc.querySelector('[data-gemini-bridge-host="bottom"]');
     assert.equal(parseTranslateY(bottomHost), 14, "首页应停泊在顶部 14px");
 
+    for (const shift of [144, -144]) {
+      pill._rect.left += shift;
+      pill._rect.right += shift;
+      emitWin("resize");
+      stepFrames(8);
+      const drift = parseFloat(bottomHost.style.translate);
+      assert.ok(drift * shift < 0 && Math.abs(drift) < 144, "sidebar shifts should animate in either direction");
+      const shell = bottomHost._shadow.querySelector(".gb-bar-shell");
+      assert.equal(shell.getAttribute("data-liquid"), "true");
+      stepFrames(65);
+      assert.equal(bottomHost.style.translate, "");
+      assert.equal(shell.getAttribute("data-liquid"), null);
+    }
+
     // 6A. 首页 -> 开始新会话：应向下展开穿梭至底部
     modeBar.remove();
     const userTurn = new MockElement("user-query", {}, "你好");
@@ -1303,6 +1318,110 @@ function makeDoc(...cards) {
     const bottomHost3 = doc3.querySelector('[data-gemini-bridge-host="bottom"]');
     assert.equal(parseTranslateY(bottomHost3), 14, "首页同态刷新应直接落位顶部，不误触发穿梭");
     ov3.destroy();
+
+    const nativeDoc = makeDoc();
+    let closed = 0;
+    const authChanges = [];
+    const native = mountGeminiBridgeOverlay({
+      transport: {
+        ...shuttleTransport, mode: "desktop", closeDrawer: () => closed++,
+        getDashboard: async () => ({
+          ...await shuttleTransport.getDashboard(),
+          capabilities: { desktopSecretUrl: authChanges.at(-1) ?? false },
+        }),
+        setDesktopSecretUrl: async (enabled) => { authChanges.push(enabled); return { enabled }; },
+      },
+      shadowMode: "open",
+    });
+    native.openDrawer("settings");
+    await new Promise((r) => setTimeout(r, 20));
+    const nativeTop = nativeDoc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
+    assert.equal(nativeDoc.querySelector('[data-gemini-bridge-host="bottom"]'), null, "桌面设置不重复挂载原生底栏");
+    assert.ok(nativeTop.querySelector(".gb-drawer-body"));
+    assert.equal(nativeTop.querySelector("slot"), null);
+    nativeTop.querySelector(".gb-more-toggle").click();
+    const authClick = (isTrusted) => nativeTop.querySelector('[data-action="desktop-auth"]')
+      .dispatchEvent({ type: "click", isTrusted });
+    authClick(false);
+    authClick(true);
+    assert.deepEqual(authChanges, []);
+    authClick(true);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(authChanges, [true]);
+    native.openDrawer("records");
+    assert.equal(nativeDoc.querySelector('[data-gemini-bridge-host="bottom"]'), null);
+    const controls = nativeTop.querySelector(".gb-drawer-head").querySelectorAll("button");
+    controls.at(-1).click();
+    assert.equal(closed, 1);
+    native.destroy();
+
+    const reviewDoc = makeDoc();
+    const queue = ["one"].map(id => ({
+      id, status: "pending", source: id, projectId: "pwqa", action: "write_file", targets: ["a"],
+    }));
+    let dismissals = 0;
+    let fail = true;
+    const review = mountGeminiBridgeOverlay({
+      transport: {
+        ...shuttleTransport, mode: "desktop", reviewOnly: true, closeDrawer: () => dismissals++,
+        getDashboard: async () => ({
+          ...await shuttleTransport.getDashboard(), pendingCount: 2, // Deliberately stale after both decisions.
+        }),
+        listApprovals: async () => ({ items: queue.map(a => ({ ...a })) }),
+        decideApproval: async id => {
+          if (fail) throw new Error("try again");
+          const item = queue.find(a => a.id === id);
+          item.status = "running";
+          return { ...item };
+        },
+      }, shadowMode: "open",
+    });
+    review.openDrawer("settings", "one");
+    await review.refresh();
+    const reviewRoot = reviewDoc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
+    queue.unshift({ ...queue[0], id: "two", source: "two" });
+    await review.refresh();
+    assert.ok(reviewRoot.querySelector(".gb-source").textContent.includes("one"), "新请求不能替换正在看的审批");
+    assert.equal(reviewRoot.querySelector(".gb-pager-num").textContent, "1/2");
+    const allow = async () => {
+      reviewRoot.querySelector(".gb-btn-primary").click();
+      await new Promise(r => setTimeout(r, 20));
+    };
+    await allow();
+    assert.equal(dismissals, 0, "审批失败时卡片保留");
+    fail = false;
+    await allow();
+    assert.equal(dismissals, 0, "还有待审批请求时保留弹窗");
+    assert.ok(reviewRoot.querySelector(".gb-source").textContent.includes("two"));
+    await allow();
+    await review.refresh();
+    assert.equal(dismissals, 1, "审批完成自动关闭一次，运行中任务不阻止关闭");
+    review.destroy();
+
+    const staleDoc = makeDoc();
+    const staleReview = mountGeminiBridgeOverlay({
+      transport: { ...shuttleTransport, mode: "desktop", reviewOnly: true, closeDrawer: () => dismissals++ },
+      shadowMode: "open",
+    });
+    staleReview.openDrawer("settings", "already-handled");
+    await staleReview.refresh();
+    assert.equal(dismissals, 2, "通知已过期时关闭，不留下空审批卡");
+    assert.ok(!staleDoc.body.textContent.includes("当前没有待审批请求"));
+    staleReview.destroy();
+
+    const webDoc = makeDoc();
+    const web = mountGeminiBridgeOverlay({ transport: shuttleTransport, shadowMode: "open" });
+    await web.refresh();
+    web.openDrawer("settings");
+    const host = webDoc.querySelector('[data-gemini-bridge-host="top"]');
+    const clickPage = target => {
+      for (const listener of webDoc._listeners.get("click")) listener({ target, isTrusted: true });
+    };
+    clickPage(host);
+    assert.ok(host._shadow.querySelector(".gb-drawer-body"));
+    clickPage(webDoc.body);
+    assert.equal(host._shadow.querySelector(".gb-drawer-body"), null);
+    web.destroy();
 
     // 6D. Agent 的「跳过」卡先于主表单。可挪动时只给工具栏补足缺口，不能挤到独立固定的卡片。
     for (const fixedCard of [false, true]) {

@@ -36,6 +36,7 @@
     {
       "resources": [
         "bridge_overlay.js",
+        "island_motion.js",
         "consent_detector.js",
         "i18n.js",
         "locales/en.js",

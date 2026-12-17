@@ -1,4 +1,4 @@
-"""独立桌面审批伴侣（Windows WebView2 + 系统托盘），用于配合官方 Gemini 桌面客户端。
+"""Windows 任务栏状态控件、桌面灵动岛及按需打开的管理界面。
 
 安全模型：
 - 仅使用 127.0.0.1 随机端口提供只读前端静态资源（HTML/JS/CSS/SVG/PNG）；
@@ -24,8 +24,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from . import native_host
-from .control_store import Store
-from .i18n import load_ui_lang_pref, resolve_lang, t
+from .i18n import load_ui_lang_pref, resolve_lang, t, ui_language_payload
 from .owner_auth import OwnerAuth, TICKET, ensure_secret_url_token
 from .settings import read_json, state_dir, state_lock, write_json
 
@@ -84,29 +83,39 @@ def resolve_skill_dir() -> Path | None:
     return None
 
 
-def count_pending_links(directory: Path) -> int:
-    """统计当前尚未过期的待确认 OAuth 配对请求数量（只读，不读取明文码）。"""
+def pending_links(directory: Path, origin=None) -> set[str]:
+    """Read only unconfirmed ticket hashes for this server. No raw pairing codes."""
     db_path = directory / "owner.sqlite3"
     if not db_path.is_file():
-        return 0
+        return set()
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.08)
         try:
             rows = conn.execute(
-                "SELECT data FROM records WHERE kind='pending' AND expiry>?",
+                "SELECT k,data FROM records WHERE kind='pending' AND expiry>?",
                 (int(time.time()),),
             ).fetchall()
         finally:
             conn.close()
-        count = 0
-        for (raw,) in rows:
+        pending = set()
+        for key, raw in rows:
             try:
                 parsed = json.loads(raw)
-                if isinstance(parsed, list) and len(parsed) >= 3 and parsed[2] is False:
-                    count += 1
+                if isinstance(parsed, list) and len(parsed) >= 3 and parsed[2] is False and isinstance(parsed[1], dict):
+                    if not origin or parsed[1].get("resource") in (None, origin + "/mcp"):
+                        pending.add(key)
             except (ValueError, TypeError):
                 continue
-        return count
+        return pending
+    except sqlite3.OperationalError:
+        raise
+    except sqlite3.Error:
+        return set()
+
+
+def count_pending_links(directory: Path) -> int:
+    try:
+        return len(pending_links(directory))
     except sqlite3.Error:
         return 0
 
@@ -251,7 +260,8 @@ def load_desktop_prefs(directory: Path) -> dict:
 def save_desktop_prefs(directory: Path, prefs: dict) -> dict:
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     cleaned = sanitize_desktop_prefs(prefs)
-    write_json(directory / "desktop_prefs.json", cleaned)
+    with state_lock(directory, name="desktop_prefs.lock", blocking=True):
+        write_json(directory / "desktop_prefs.json", cleaned)
     return cleaned
 
 
@@ -332,7 +342,10 @@ class ServiceController:
                 raw_warning = getattr(self._tunnel_proc, "_gb_tunnel_warning", None)
                 if isinstance(raw_warning, str):
                     tunnel_warning = raw_warning
+            app = getattr(getattr(self._service, "config", None), "app", None)
+            trace = getattr(getattr(app, "state", None), "connection_trace", None)
             return {
+                "diagnostics": trace.snapshot() if trace else [],
                 "lifecycle": lifecycle,
                 "mode": self._active_mode,
                 "authMode": self._active_auth,
@@ -674,10 +687,30 @@ class DesktopBridgeApi:
         self._controller = controller
         self._skill_dir = skill_dir if skill_dir is not None else resolve_skill_dir()
         self._window = None
+        self._drawer = None
+        self._island = None
         self._user_pinned = False
 
     def attach_window(self, window) -> None:
         self._window = window
+
+    def dismiss_drawer(self):
+        if self._drawer:
+            self._drawer.dismiss()
+        elif self._window:
+            self._window.destroy()
+
+    def fit_drawer(self, height):
+        if self._drawer and isinstance(height, (float, int)):
+            self._drawer.fit(height)
+
+    def set_island_enabled(self, enabled):
+        if self._island and isinstance(enabled, bool) and self._island.enabled != enabled:
+            self._island.toggle()
+        return bool(self._island and self._island.enabled)
+
+    def service_card(self):
+        return {**self.get_desktop_info(), "uiLanguage": ui_language_payload(self.directory)}
 
     @property
     def directory(self) -> Path:
@@ -706,8 +739,10 @@ class DesktopBridgeApi:
                 "authMode": auth_mode,
                 "mode": st["mode"],
                 "lifecycle": st["lifecycle"],
+                "diagnostics": st.get("diagnostics", []),
                 "prefs": st["prefs"],
                 "canControlService": True,
+                "islandEnabled": self._island.enabled if self._island else None,
                 "pendingLinks": count_pending_links(directory) if auth_mode == "oauth" else 0,
                 "alwaysOnTop": self._user_pinned,
                 "skillDir": str(self._skill_dir) if self._skill_dir else "",
@@ -728,6 +763,7 @@ class DesktopBridgeApi:
             "lifecycle": "running" if origin else "stopped",
             "prefs": prefs,
             "canControlService": False,
+            "islandEnabled": self._island.enabled if self._island else None,
             "pendingLinks": count_pending_links(directory) if auth_mode == "oauth" else 0,
             "alwaysOnTop": self._user_pinned,
             "skillDir": str(self._skill_dir) if self._skill_dir else "",
@@ -1049,16 +1085,14 @@ class ApprovalWatcher:
             except (OSError, sqlite3.Error, KeyError, TypeError):
                 return set(self._seen_pending)
         new_ids = current - self._seen_pending
+        self._seen_pending = current
         if new_ids:
-            self._seen_pending |= new_ids
             self._had_pending = True
             self.on_new_pending(sorted(new_ids))
         elif self._had_pending and not current:
             self._had_pending = False
             self._seen_pending.clear()
             self.on_all_cleared()
-        else:
-            self._seen_pending &= current
         return current
 
     def _check_wakeup(self) -> None:
@@ -1094,7 +1128,6 @@ def set_window_on_top(window, enabled: bool) -> bool:
             # Windows 下对真实 pywebview 窗口仅走 WinForms UI 线程派发 + Win32 SetWindowPos；
             # 异常或未找到窗体时记录日志并直接返回 False，绝不回退写 window.on_top 避免跨线程死锁。
             try:
-                import ctypes
                 from webview.platforms import winforms  # type: ignore
 
                 form = winforms.BrowserView.instances.get(uid)
@@ -1214,7 +1247,7 @@ def run_desktop_companion(
     start_hidden: bool = False,
     on_shutdown=None,
 ) -> None:
-    """启动独立桌面审批伴侣窗口（以及可选的系统托盘图标）。"""
+    """Windows 默认从任务栏操作，需要完整管理界面时再启动 WebView2。"""
     try:
         import webview  # type: ignore
     except ImportError as exc:
@@ -1223,9 +1256,11 @@ def run_desktop_companion(
     _set_windows_app_user_model_id()
 
     ui_dir = resolve_ui_dir(directory=directory)
-    window_icon = _resolve_window_icon(ui_dir, directory)
-    assets = LocalStaticAssetServer(ui_dir)
-    assets.start()
+    assets = None
+    window = None
+    taskbar = None
+    open_requested = threading.Event()
+    drawer = None
 
     api = DesktopBridgeApi(directory, managed_state=managed_state, controller=controller)
     exiting = threading.Event()
@@ -1233,19 +1268,15 @@ def run_desktop_companion(
     lang = resolve_lang(load_ui_lang_pref(directory))
     tray_lang = lang
 
-    window = webview.create_window(
-        title=t("desktop.window_title", lang=lang),
-        url=assets.index_url,
-        js_api=api,
-        width=440,
-        height=760,
-        min_size=(360, 520),
-        resizable=True,
-        hidden=start_hidden and use_tray,
-    )
-    api.attach_window(window)
-
-    def show_window(*, focus_approvals: bool = False, force_top: bool = False):
+    def show_window(*, focus_approvals: bool = False, force_top: bool = False, tab=None, anchor=None):
+        if exiting.is_set():
+            return
+        if drawer:
+            drawer.request(
+                tab or "service", anchor, "island" if anchor else "taskbar", bool(anchor),
+                origin=(lambda: island.dot_center) if anchor else None,
+            )
+            return
         try:
             window.show()
             window.restore()
@@ -1259,7 +1290,7 @@ def run_desktop_companion(
             pass
 
     def clear_temp_top():
-        if not api.user_pinned:
+        if not drawer and window is not None and not api.user_pinned:
             try:
                 set_window_on_top(window, False)
             except Exception:
@@ -1269,24 +1300,25 @@ def run_desktop_companion(
         if exiting.is_set():
             return
         exiting.set()
+        open_requested.set()
         watcher.stop()
         if tray_holder["icon"] is not None:
             try:
                 tray_holder["icon"].stop()
             except Exception:
                 pass
-        if on_shutdown is not None:
-            try:
-                on_shutdown()
-            except Exception:
-                pass
+        if window is None:
+            return
         try:
             window.destroy()
         except Exception:
             pass
 
     def on_closing():
-        if use_tray and not exiting.is_set() and tray_holder["icon"] is not None:
+        if not exiting.is_set() and (taskbar or tray_holder["icon"] is not None):
+            if drawer:
+                threading.Thread(target=drawer.dismiss,daemon=True).start()
+                return False
             try:
                 window.hide()
             except Exception:
@@ -1295,7 +1327,6 @@ def run_desktop_companion(
         exiting.set()
         return True
 
-    window.events.closing += on_closing
 
     def refresh_language():
         nonlocal lang, tray_lang
@@ -1309,16 +1340,112 @@ def run_desktop_companion(
             icon.update_menu()
             tray_lang = lang
         title = t("desktop.window_title", lang=lang)
-        if window.events.loaded.is_set() and window.title != title:
+        if window is not None and window.events.loaded.is_set() and window.title != title:
             window.title = title
+
+    island = None
+    if sys.platform == "win32" and use_tray:
+        from .desktop_drawer import DrawerHost
+        from .desktop_island import DesktopIsland
+        from .island_activity import IslandActivity
+        from .control_store import pending_connection_names, pending_session_names
+        from .desktop_notifications import NotificationStack, requests
+        drawer = api._drawer = DrawerHost(open_requested)
+        activity = IslandActivity(directory)
+        island = api._island = DesktopIsland(directory, show_window)
+        island.taskbar_dot = lambda: taskbar.dot_center if taskbar else None
+        # Keep the island visible while the closing drawer returns to its dot.
+        island.drawer_handle = lambda: drawer.hwnd if drawer.origin is not None else None
+
+    def pending_arrived(_ids):
+        if not taskbar:
+            show_window(focus_approvals=True, force_top=True)
+
+    approval_refresh = 0.0
+
+    def tick():
+        nonlocal approval_refresh
+        refresh_language()
+        if not island:
+            return
+        runtime = read_json(directory / "runtime.json", {})
+        service = controller.status() if controller else {}
+        online = service["lifecycle"] == "running" if controller else bool(runtime.get("origin"))
+        pending = watcher._seen_pending
+        if taskbar:
+            taskbar.state = online, len(pending)
+            taskbar.zh = lang == "zh-CN"
+        item = island.state[2]
+        if not pending:
+            item = None
+        elif not item or item["id"] not in pending or time.monotonic() >= approval_refresh:
+            # Pick up renames without invoking the health probe on every UI tick.
+            approval_refresh = time.monotonic() + 2
+            reply = api.dispatch({"v": 1, "op": "approvals.list"})
+            items = reply.get("data", {}).get("items", [])
+            item = next((i for i in items if i["id"] in pending and i["status"] == "pending"), None)
+        taskbar.issue = service_issue(service, lang == "zh-CN")
+        taskbar.activity = activity.sample(lang == "zh-CN", item) if online else None
+        taskbar.connected = online and activity.connected
+        project = read_json(directory / "projects.json", {}).get("default") or ""
+        island.chat_info = (project, (taskbar.activity or {}).get("label", ""))
+        island.update(online, lang, item, len(pending))
+        links = set()
+        if online and runtime.get("authMode", "oauth") == "oauth":
+            try:
+                links = pending_links(directory, runtime.get("origin"))
+            except sqlite3.OperationalError:
+                return  # Keep the current cards during transient database locks.
+        if taskbar.notifications:
+            taskbar.notifications.snapshot = requests(
+                links, pending if online else set(), item, taskbar.activity, lang == "zh-CN",
+                pending_connection_names(directory, runtime.get("origin")) if online else {},
+                pending_session_names(directory, runtime.get("origin")) if online else {},
+            )
 
     watcher = ApprovalWatcher(
         directory,
-        on_new_pending=lambda _ids: show_window(focus_approvals=True, force_top=True),
+        on_new_pending=pending_arrived,
         on_all_cleared=clear_temp_top,
         on_wakeup=lambda: show_window(focus_approvals=False, force_top=False),
-        on_tick=refresh_language,
+        on_tick=tick,
+        interval=0.35 if island else 0.8,
     )
+
+    def copy_endpoint_action(_icon, _item):
+        info = api.get_desktop_info()
+        if info.get("mcpEndpoint"):
+            copy_to_clipboard(info["mcpEndpoint"])
+
+    def toggle_pin_action(_icon, _item):
+        res = api.set_always_on_top(not api.user_pinned)
+        try:
+            pinned_js = "true" if res.get("alwaysOnTop") else "false"
+            window.evaluate_js(
+                f"window.__geminiBridgeDesktopSyncPin && window.__geminiBridgeDesktopSyncPin({pinned_js})"
+            )
+        except Exception:
+            pass
+
+    def toggle_service_action(_icon, _item):
+        if controller is None:
+            return
+        st = controller.status()
+        if st["lifecycle"] in ("running", "starting"):
+            controller.stop()
+        else:
+            controller.start()
+
+
+    def taskbar_menu():
+        menu = []
+        if controller:
+            running = controller.status()["lifecycle"] in ("running", "starting")
+            key = "desktop.tray_stop_service" if running else "desktop.tray_start_service"
+            menu.append((t(key, lang=lang), lambda: threading.Thread(
+                target=toggle_service_action, args=(None, None), daemon=True).start(), False))
+        menu.append((t("desktop.tray_quit", lang=lang), shutdown_all, False))
+        return menu
 
     def start_tray():
         if not use_tray:
@@ -1327,30 +1454,6 @@ def run_desktop_companion(
             import pystray  # type: ignore
         except ImportError:
             return
-
-        def copy_endpoint_action(_icon, _item):
-            info = api.get_desktop_info()
-            if info.get("mcpEndpoint"):
-                copy_to_clipboard(info["mcpEndpoint"])
-
-        def toggle_pin_action(_icon, _item):
-            res = api.set_always_on_top(not api.user_pinned)
-            try:
-                pinned_js = "true" if res.get("alwaysOnTop") else "false"
-                window.evaluate_js(
-                    f"window.__geminiBridgeDesktopSyncPin && window.__geminiBridgeDesktopSyncPin({pinned_js})"
-                )
-            except Exception:
-                pass
-
-        def toggle_service_action(_icon, _item):
-            if controller is None:
-                return
-            st = controller.status()
-            if st["lifecycle"] in ("running", "starting"):
-                controller.stop()
-            else:
-                controller.start()
 
         def label(key):
             return lambda _item: t(key, lang=lang)
@@ -1381,24 +1484,79 @@ def run_desktop_companion(
         threading.Thread(target=icon.run, daemon=True).start()
 
     def on_loaded():
+        if taskbar:
+            return
+        try:
+            start_tray()
+        except Exception:
+            logger.exception("Failed to initialize tray")
+            tray_holder["icon"] = None
+        if start_hidden and use_tray and not tray_holder["icon"]:
+            window.show()
         watcher.start()
-        start_tray()
+
+    def on_page_ready():
+        if drawer:
+            window.events.loaded.wait(3)
+            drawer.window = window
+            drawer.present()
 
     try:
+        if island:
+            from .taskbar import TaskbarButton, service_issue
+            taskbar = drawer.taskbar = TaskbarButton(taskbar_menu, show_window,
+                lambda rect: drawer.request("service", rect, "taskbar", True))
+            taskbar.on_outside_press = drawer.outside_press
+            taskbar.notifications = NotificationStack(
+                lambda tab, source: drawer.request(tab, source.rect, "notification", source=source),
+                reviewing=lambda: taskbar.pinned and drawer.tab.startswith("approval:"),
+            )
+            watcher.start()
+            island.thread.start()
+            taskbar.thread.start()
+            # Keep WebView2 and its local asset server out of background startup.
+            while not open_requested.wait(0.5):
+                if exiting.is_set():
+                    return
+            if exiting.is_set():
+                return
+        assets = LocalStaticAssetServer(ui_dir)
+        assets.start()
+        window = webview.create_window(
+            title=t("desktop.window_title", lang=lang),
+            url=assets.index_url + ("&drawer=1" if sys.platform == "win32" else ""),
+            js_api=api,
+            width=504 if drawer else 440,
+            height=480 if drawer else 760,
+            min_size=(320, 80) if drawer else (360, 520),
+            resizable=not drawer,
+            frameless=bool(drawer),
+            easy_drag=False,
+            hidden=bool(drawer) or (start_hidden and use_tray),
+        )
+        api.attach_window(window)
+
+        window.events.closing += on_closing
+        window.events.loaded += on_page_ready
         webview.start(
             on_loaded,
             gui="edgechromium" if sys.platform == "win32" else None,
-            icon=window_icon,
+            icon=_resolve_window_icon(ui_dir, directory),
         )
     finally:
         exiting.set()
         watcher.stop()
+        if taskbar:
+            taskbar.stop()
+        if island:
+            island.stop()
         if tray_holder["icon"] is not None:
             try:
                 tray_holder["icon"].stop()
             except Exception:
                 pass
-        assets.stop()
+        if assets:
+            assets.stop()
         if on_shutdown is not None:
             try:
                 on_shutdown()

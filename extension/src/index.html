@@ -60,11 +60,13 @@
         </button>
         <div class="desktop-collapse-actions">
           <button id="desktop-quick-copy" class="desktop-chip-btn desktop-quick-copy" type="button" hidden title="复制 MCP 网址" data-i18n="desktop.quickCopy" data-i18n-title="desktop.quickCopyTitle">复制网址</button>
+          <button type="button" class="desktop-chip-btn" id="desktop-close">×</button>
           <span id="desktop-bar-toggle-label" class="desktop-collapse-hint" aria-hidden="true" data-i18n="desktop.collapse">收起</span>
         </div>
       </div>
 
       <div id="desktop-bar-body" class="desktop-bar-body">
+        <label class="desktop-follow"><input type="checkbox" id="desktop-follow"><span data-i18n="desktop.followApp">跟随 Gemini 显示灵动岛</span></label>
         <div id="desktop-service-controls" class="desktop-service-controls" hidden>
         <div class="desktop-row">
           <div class="desktop-seg" role="radiogroup" aria-label="服务启动模式" data-i18n-aria-label="desktop.modeAria">
@@ -79,10 +81,11 @@
         <div class="desktop-auth-row">
           <label class="desktop-check" title="生成 256 位随机私密 MCP 网址，无需外部浏览器 OAuth 跳转，支持官方 Gemini 桌面客户端直接绑定" data-i18n-title="desktop.compatAuthTitle">
             <input id="desktop-compat-auth" type="checkbox">
-            <span data-i18n="desktop.compatAuth">兼容客户端授权（私密网址，免浏览器跳转）</span>
+            <span data-i18n="desktop.compatAuth">Gemini 客户端私密网址</span>
           </label>
           <button id="desktop-rotate-secret" class="desktop-link-btn" type="button" hidden data-i18n="desktop.rotateSecret">重置密钥</button>
         </div>
+        <div class="desktop-note" data-i18n="desktop.clientOnly">仅在 Gemini 客户端无法跳转授权时需要。只用网页版可忽略。</div>
         <div id="desktop-compat-note" class="desktop-note" hidden data-i18n="desktop.compatNote">
           已启用 256 位随机私密网址，桌面客户端与网页端均可直接粘贴绑定；请勿外泄该网址，写/删/命令仍需本机审批。
         </div>
@@ -102,6 +105,14 @@
         <code id="desktop-endpoint" class="desktop-endpoint" data-i18n="desktop.serviceNotRunning">服务未启动</code>
         <button id="desktop-copy-endpoint" class="desktop-btn primary" type="button" disabled data-i18n="desktop.copy">复制</button>
       </div>
+      <details id="desktop-diagnostics" class="desktop-advanced" hidden>
+        <summary data-i18n="desktop.diagnostics">连接诊断</summary>
+        <div class="desktop-row">
+          <span data-i18n="desktop.traceHint">最近 50 条，最新在前。仅保存在内存，服务重启后清空。</span>
+          <button id="desktop-copy-trace" class="desktop-chip-btn" type="button" disabled data-i18n="desktop.copyTrace">复制脱敏日志</button>
+        </div>
+        <pre id="desktop-trace" tabindex="0"></pre>
+      </details>
       <form id="desktop-pair-form" class="desktop-row" autocomplete="off">
         <input id="desktop-pair-input" class="desktop-input" type="text" placeholder="粘贴配对码或确认页链接以批准 OAuth 连接" aria-label="配对码" data-i18n-placeholder="desktop.pairPlaceholder" data-i18n-aria-label="desktop.pairAria">
         <button id="desktop-pair-submit" class="desktop-btn" type="submit" data-i18n="desktop.pairSubmit">批准配对</button>

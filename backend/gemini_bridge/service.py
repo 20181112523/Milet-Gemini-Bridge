@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 import uvicorn
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
-from mcp.server.transport_security import TransportSecuritySettings
+from mcp.server.transport_security import TransportSecurityMiddleware, TransportSecuritySettings
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import PlainTextResponse
 
@@ -18,6 +18,7 @@ from .file_cards import FILE_CARD_INSTRUCTIONS, FileCards
 from .workspace_admin import WorkspaceAdmin
 from .settings import write_json
 from .command_runtime import register_commands
+from .connection_diagnostics import ConnectionTrace, TraceMiddleware
 from .files import add_file_tools, make_download_handler, make_upload_handler
 from .git_tools import add_git_tools
 from .local_runtime import reap_dead_dirs
@@ -86,8 +87,9 @@ SERVER_INSTRUCTIONS = server_instructions()
 class _SecretUrlAuthMiddleware(BaseHTTPMiddleware):
     """在 secret-url 模式下以常量时间校验路径中的 256 位密钥并绑定连接上下文。"""
 
-    def __init__(self, app, *, secret: str, connection_id: str):
+    def __init__(self, app, *, secret: str, connection_id: str, security: TransportSecuritySettings):
         super().__init__(app)
+        self._security = TransportSecurityMiddleware(security)
         self._secret = secret
         self._connection_id = connection_id
         self._prefix = "/mcp/"
@@ -102,6 +104,15 @@ class _SecretUrlAuthMiddleware(BaseHTTPMiddleware):
                 rest = rest[:-1]
             if "/" in rest or not hmac.compare_digest(rest, self._secret):
                 return PlainTextResponse("Not found.", status_code=404, headers={"Cache-Control": "no-store"})
+            # Gemini probes the URL again after tool discovery. Keep SSE on the
+            # MCP transport and enforce its Host/Origin checks for probes too.
+            if request.method in ("GET", "HEAD"):
+                accept = ",".join(request.headers.getlist("accept")).lower()
+                if request.method == "HEAD" or "text/event-stream" not in accept:
+                    error = await self._security.validate_request(request)
+                    if error is not None:
+                        return error
+                    return PlainTextResponse("ready", headers={"Cache-Control": "no-store", "Vary": "Accept"})
             ctx_token = secret_url_subject.set(self._connection_id)
             try:
                 return await call_next(request)
@@ -212,8 +223,13 @@ def build_app(
 
     app = mcp.streamable_http_app()
     if auth_mode == "secret-url" and active_secret and secret_cid:
-        app.add_middleware(_SecretUrlAuthMiddleware, secret=active_secret, connection_id=secret_cid)
+        app.add_middleware(
+            _SecretUrlAuthMiddleware, secret=active_secret, connection_id=secret_cid,
+            security=mcp.settings.transport_security,
+        )
     permissions.attach(app)
+    app.state.connection_trace = ConnectionTrace()
+    app.add_middleware(TraceMiddleware, trace=app.state.connection_trace)
     original_lifespan = app.router.lifespan_context
 
     admin = WorkspaceAdmin(projects, permissions.store, origin, state / "projects.json", write_json,

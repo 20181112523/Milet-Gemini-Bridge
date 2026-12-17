@@ -56,6 +56,7 @@ class ChatTicketTests(unittest.TestCase):
             self.assertEqual(scoped[:-1], recent)
             self.assertEqual(scoped[-1], {
                 "cid": "link", "path": old_path, "mode": "inherit", "project": "beta", "revision": 2,
+                "number": 1, "name": "",
             })
             self.assertNotIn(token, json.dumps(scoped))
 

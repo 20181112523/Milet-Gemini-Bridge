@@ -1046,8 +1046,8 @@ def main(argv=None):
     install = commands.add_parser("install-host", help="Register the user-level browser native host")
     install.add_argument("--chrome-id", action="append", default=[], help="Chromium extension ID; repeat for multiple IDs")
     desktop = commands.add_parser("desktop", help="Launch the standalone desktop approval companion")
-    desktop.add_argument("--no-tray", action="store_true", help="Close directly instead of minimizing to system tray")
-    desktop.add_argument("--start-hidden", action="store_true", help="Start minimized in system tray")
+    desktop.add_argument("--no-tray", action="store_true", help="Open the console directly without background controls")
+    desktop.add_argument("--start-hidden", action="store_true", help="Start in the background (default on Windows)")
     for name in ("serve", "tunnel", "app"):
         help_text = {
             "serve": "Serve MCP locally",
@@ -1086,8 +1086,8 @@ def main(argv=None):
                                help="Run with Cloudflare tunnel or local/reverse-proxy serve mode (defaults to saved preference)")
             serve.add_argument("--no-autostart", action="store_true",
                                help="Open the desktop companion without auto-starting the MCP service")
-            serve.add_argument("--no-tray", action="store_true", help="Close directly instead of minimizing to system tray")
-            serve.add_argument("--start-hidden", action="store_true", help="Start minimized in system tray")
+            serve.add_argument("--no-tray", action="store_true", help="Open the console directly without background controls")
+            serve.add_argument("--start-hidden", action="store_true", help="Start in the background (default on Windows)")
     argv = list(sys.argv[1:] if argv is None else argv)
     # Older installations issued 32-character base64url codes, including leading hyphens.
     if len(argv) == 2 and argv[0] == "approve" and re.fullmatch(r"-[A-Za-z0-9_-]{31}", argv[1]):

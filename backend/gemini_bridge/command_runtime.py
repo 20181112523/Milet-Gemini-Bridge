@@ -169,7 +169,9 @@ class CommandJobs:
             if job.windows_job is not None:
                 job.windows_job.terminate()
                 deadline = time.monotonic() + WINDOWS_TERMINATE_TIMEOUT
-                while job.windows_job.active_processes() and time.monotonic() < deadline:
+                while job.windows_job.has_pending_processes():
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Timed out waiting for Windows command processes to exit.")
                     await asyncio.sleep(.03)
                 try:
                     await asyncio.wait_for(drains, WINDOWS_DRAIN_TIMEOUT)

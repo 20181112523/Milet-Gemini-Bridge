@@ -10,6 +10,7 @@ import win32api
 import win32con
 import win32event
 import win32job
+import winerror
 
 
 def environment():
@@ -80,17 +81,53 @@ class PowerShellJob:
     def __init__(self, job, stopping):
         self.job = job
         self.stopping = stopping
+        self._processes = {}
+        self._tracking_error = None
+
+    def _track_members(self):
+        # ActiveProcesses can reach zero before the process handles signal.
+        # Pin the original members before termination removes them from the job.
+        for pid in win32job.QueryInformationJobObject(self.job, win32job.JobObjectBasicProcessIdList):
+            if pid in self._processes:
+                continue
+            try:
+                process = win32api.OpenProcess(
+                    win32con.SYNCHRONIZE | win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid
+                )
+            except win32api.error as exc:
+                if exc.winerror == winerror.ERROR_INVALID_PARAMETER:
+                    continue  # Exited between enumeration and OpenProcess.
+                raise
+            try:
+                if win32job.IsProcessInJob(process, self.job):
+                    self._processes[pid] = process
+            finally:
+                if pid not in self._processes:
+                    process.Close()
 
     def terminate(self):
         # Close admission before termination, including during broker startup.
         win32event.SetEvent(self.stopping)
+        try:
+            self._track_members()
+        except Exception as exc:
+            # Never let a failed inspection prevent the actual stop.
+            self._tracking_error = str(exc)
         win32job.TerminateJobObject(self.job, 1)
 
-    def active_processes(self):
+    def has_pending_processes(self):
         info = win32job.QueryInformationJobObject(self.job, win32job.JobObjectBasicAccountingInformation)
-        return info["ActiveProcesses"]
+        if info["ActiveProcesses"]:
+            return True
+        if self._tracking_error is not None:
+            raise RuntimeError(f"Cannot verify Windows process termination: {self._tracking_error}")
+        return any(win32event.WaitForSingleObject(process, 0) != win32event.WAIT_OBJECT_0
+                   for process in self._processes.values())
 
     def close(self):
+        for process in self._processes.values():
+            process.Close()
+        self._processes.clear()
         self.job.Close()
         self.stopping.Close()
 

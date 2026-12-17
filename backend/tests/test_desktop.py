@@ -50,6 +50,51 @@ from gemini_bridge.workspace_admin import WorkspaceAdmin
 
 
 class DesktopUiTests(unittest.TestCase):
+    def test_desktop_auth_preference_only_returns_a_boolean(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("gemini_bridge.native_host.sys.platform", "win32"):
+            directory = Path(tmp)
+            save_desktop_prefs(directory, {"tunnelToken": "private-value", "port": 48765})
+            request = {"v": 1, "op": "prefs.setDesktopSecretUrl", "enabled": True}
+            reply = native_host.dispatch(request, directory=directory)
+            self.assertEqual(reply, {"v": 1, "ok": True, "data": {"enabled": True}})
+            self.assertEqual(load_desktop_prefs(directory)["authMode"], "secret-url")
+            self.assertEqual(load_desktop_prefs(directory)["tunnelToken"], "private-value")
+            dash = native_host.dispatch({"v": 1, "op": "dashboard.get"}, directory=directory)
+            self.assertTrue(dash["data"]["capabilities"]["desktopSecretUrl"])
+            self.assertNotIn("private-value", json.dumps(dash))
+            for invalid in ({"enabled": 1}, {"enabled": "true"}, {"tunnelToken": "override"}):
+                self.assertFalse(native_host.dispatch({**request, **invalid}, directory=directory)["ok"])
+            native_host.dispatch({**request, "enabled": False}, directory=directory)
+            self.assertEqual(load_desktop_prefs(directory)["authMode"], "oauth")
+            self.assertFalse((directory / "runtime.json").exists())
+
+    def test_windows_taskbar_starts_without_webview_or_tray(self):
+        webview = MagicMock()
+        tray = MagicMock()
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(sys.modules, {"webview": webview, "pystray": tray}),
+            patch("gemini_bridge.desktop_ui.sys.platform", "win32"),
+            patch("gemini_bridge.desktop_ui.LocalStaticAssetServer") as assets,
+            patch("gemini_bridge.desktop_island.DesktopIsland") as island,
+            patch("gemini_bridge.taskbar.TaskbarButton") as button,
+            patch("gemini_bridge.desktop_ui.ApprovalWatcher") as watcher,
+        ):
+            directory = Path(tmp)
+            save_ui_lang_pref(directory, "zh-CN")
+            watcher.return_value._seen_pending = {"a"}
+            def click_quit():
+                watcher.call_args.kwargs["on_new_pending"](["a"])
+                menu = button.call_args.args[0]()
+                self.assertEqual([item[0] for item in menu], ["启动本机服务", "退出 Gemini Bridge"])
+                menu[-1][1]()
+            button.return_value.thread.start.side_effect = click_quit
+            run_desktop_companion(directory, controller=ServiceController(directory))
+            webview.create_window.assert_not_called()
+            assets.assert_not_called()
+            tray.Icon.assert_not_called()
+            island.return_value.stop.assert_called_once()
+
     def test_running_tray_refreshes_after_native_language_change(self):
         webview = MagicMock()
         tray = MagicMock()
@@ -58,8 +103,10 @@ class DesktopUiTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.dict(sys.modules, {"webview": webview, "pystray": tray}),
+            patch("gemini_bridge.desktop_ui.sys.platform", "linux"),
             patch("gemini_bridge.desktop_ui.LocalStaticAssetServer"),
             patch("gemini_bridge.desktop_ui._load_tray_image"),
+            patch("gemini_bridge.desktop_island.DesktopIsland"),
             patch("gemini_bridge.desktop_ui.ApprovalWatcher") as watcher,
         ):
             directory = Path(tmp)
@@ -71,7 +118,9 @@ class DesktopUiTests(unittest.TestCase):
                 refresh = watcher.call_args.kwargs["on_tick"]
                 labels = [call.args[0] for call in tray.MenuItem.call_args_list]
                 self.assertEqual([label(None) for label in labels], [
-                    "打开控制台", "复制 MCP 网址", "启动本机服务", "窗口始终置顶", "退出 Gemini Bridge",
+                    "打开控制台", "复制 MCP 网址", "启动本机服务",
+                    *(["跟随 Gemini 显示灵动岛"] if sys.platform == "win32" else []),
+                    "窗口始终置顶", "退出 Gemini Bridge",
                 ])
                 self.assertEqual(webview.create_window.call_args.kwargs["title"], "Gemini Bridge · 本机审批伴侣")
                 refresh()
@@ -81,7 +130,9 @@ class DesktopUiTests(unittest.TestCase):
                 self.assertTrue(reply["ok"], reply)
                 refresh()
                 self.assertEqual([label(None) for label in labels], [
-                    "Open Console", "Copy MCP URL", "Start Local Service", "Always on Top", "Quit Gemini Bridge",
+                    "Open Console", "Copy MCP URL", "Start Local Service",
+                    *(["Follow Gemini with floating controls"] if sys.platform == "win32" else []),
+                    "Always on Top", "Quit Gemini Bridge",
                 ])
                 self.assertEqual(webview.create_window.return_value.title, "Gemini Bridge · Local Approval Companion")
                 refresh()

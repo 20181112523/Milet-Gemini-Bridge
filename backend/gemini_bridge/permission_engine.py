@@ -600,7 +600,7 @@ class Permissions:
             call_summary = self._call_summary(name, args, scope)
             call_id = self.store.start_tool_call(
                 db, self.instance, scope.project, name, summary=call_summary,
-                chat_path=session["path"] if session else None,
+                chat_path=session["path"] if session else None, cid=self._session_cid(cid, session),
             )
 
         token = executing_job.set((call_id, approval_id, cid))

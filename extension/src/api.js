@@ -211,6 +211,10 @@ export const setSessionMode = (cid, path, mode) =>
 export const setSessionProject = (cid, path, project) =>
   request("session.project", { cid, path, project });
 
+export const setSessionName = (number, name) => request("session.name", { number, name });
+export const setConnectionName = (cid, name) => request("connections.name", { cid, name });
+export const getServiceCard = async () => (await waitForDesktopApi()).service_card();
+export const setDesktopSecretUrl = (enabled) => request("prefs.setDesktopSecretUrl", { enabled });
 export const setLanguage = (lang) =>
   request("prefs.setLanguage", { lang: String(lang ?? "auto") });
 

@@ -84,6 +84,47 @@ class WindowsPolicies(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "requires Windows")
 class WindowsRuntime(unittest.TestCase):
+    def test_empty_job_waits_for_member_handle_to_signal(self):
+        from gemini_bridge import windows_jobs as windows
+
+        process = MagicMock()
+        job = windows.PowerShellJob(MagicMock(), MagicMock())
+        with (
+            patch.object(windows.win32job, "QueryInformationJobObject", side_effect=[
+                (123,), (), {"ActiveProcesses": 0}, {"ActiveProcesses": 0},
+            ]),
+            patch.object(windows.win32api, "OpenProcess", return_value=process),
+            patch.object(windows.win32job, "IsProcessInJob", return_value=True),
+            patch.object(windows.win32event, "SetEvent"),
+            patch.object(windows.win32job, "TerminateJobObject"),
+            patch.object(windows.win32event, "WaitForSingleObject", side_effect=[
+                windows.win32event.WAIT_TIMEOUT, windows.win32event.WAIT_OBJECT_0,
+            ]) as wait,
+        ):
+            job.terminate()  # Owner stop.
+            job.terminate()  # Watcher cleanup after the launcher exits.
+            self.assertTrue(job.has_pending_processes())
+            self.assertFalse(job.has_pending_processes())
+            wait.assert_called_with(process, 0)
+            job.close()
+        process.Close.assert_called_once()
+
+    def test_member_query_failure_still_terminates_job(self):
+        from gemini_bridge import windows_jobs as windows
+
+        job = windows.PowerShellJob(MagicMock(), MagicMock())
+        with (
+            patch.object(windows.win32job, "QueryInformationJobObject",
+                         side_effect=[OSError("query failed"), {"ActiveProcesses": 0}]),
+            patch.object(windows.win32event, "SetEvent"),
+            patch.object(windows.win32job, "TerminateJobObject") as terminate,
+        ):
+            job.terminate()
+            terminate.assert_called_once_with(job.job, 1)
+            with self.assertRaisesRegex(RuntimeError, "query failed"):
+                job.has_pending_processes()
+            job.close()
+
     def test_frame_through_windows_pipes(self):
         payload = json.dumps({"v": 1, "op": "unknown"}).encode().ljust(266)
         with tempfile.TemporaryDirectory() as state:
