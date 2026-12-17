@@ -527,6 +527,16 @@ class ChatTicketTests(unittest.TestCase):
                     self.assertIsNone(sessions_by_path["/app/tab-a"]["project"])
                     self.assertEqual(sessions_by_path["/app/tab-b"]["project"], "beta")
 
+                    (alpha / "AGENTS.md").write_text("alpha rules", encoding="utf-8")
+                    (beta / "CLAUDE.md").write_text("beta rules", encoding="utf-8")
+                    for token, rules in ((token_a, "alpha rules"), (token_b, "beta rules")):
+                        first = await call_tool("read_file", path="readme.txt", session_id=token)
+                        data = json.loads(first["content"][0]["text"])
+                        self.assertEqual(data["project_instructions"][0]["content"], rules)
+                        again = await call_tool("list_directory", path=".", session_id=token)
+                        self.assertNotIn("project_instructions", again["content"][0]["text"])
+                    (beta / "AGENTS.md").write_text("updated rules", encoding="utf-8")
+
                     # Concurrent calls across both tabs resolve independently
                     scope_a, scope_b, scope_b_explicit, lines_a, lines_b, file_a, file_b, dir_b = await asyncio.gather(
                         call_tool("file_access_scope", session_id=token_a),
@@ -544,6 +554,8 @@ class ChatTicketTests(unittest.TestCase):
                     sa = json.loads(scope_a["content"][0]["text"])
                     sb = json.loads(scope_b["content"][0]["text"])
                     sbe = json.loads(scope_b_explicit["content"][0]["text"])
+                    self.assertEqual(sb["inline_instructions"][0]["content"], "updated rules")
+                    self.assertEqual(sbe["inline_instructions"][0]["content"], "alpha rules")
                     self.assertEqual(sa["project"], "alpha")
                     self.assertEqual(Path(sa["file_tools_relative_to"]), alpha.resolve())
                     self.assertEqual(sb["project"], "beta")

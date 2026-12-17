@@ -17,7 +17,7 @@ from .agent_cli_adapters import approval_notice, prepare_dispatch, reply_session
 from .control_store import Problem, Store
 from .files import before_publish, excluded_roots, path_bindings
 from .i18n import t
-from .permission_scope import Resolver, Scope, current_session, file_stamp, preview
+from .permission_scope import FILES, PROJECT_TOOLS, Resolver, Scope, current_session, file_stamp, preview
 from .settings import drive_roots_allowed, is_drive_root
 
 active_call = contextvars.ContextVar("bridge_authorized_call")
@@ -99,6 +99,7 @@ class Permissions:
         self.store = Store(path, note_instance=self.instance)
         self.plugins = plugins
         self.resolver = Resolver(projects, self.store, plugins.tools)
+        self.instruction_deliveries = {}
         auth.ticket_binding = self.ticket_binding
         mcp.permissions = self
         self.local_jobs = {}
@@ -605,7 +606,8 @@ class Permissions:
         token = executing_job.set((call_id, approval_id, cid))
         status = "failed"
         try:
-            result = await self._invoke_tool(tool, cid, name, args, scope, revision, signature, session=session)
+            result = await self._invoke_tool(tool, cid, name, args, current, revision, signature, session=session,
+                                             allow_read=policy.get("read") == "allow")
             status, _ = self.describe(result)
             if call_id in self.local_jobs:
                 status = self.local_jobs[call_id][1]()
@@ -622,7 +624,26 @@ class Permissions:
                 self.local_jobs.pop(call_id, None)
                 self.store.finish_tool_call(self.instance, call_id, status)
 
-    async def _invoke_tool(self, tool, cid, name, args, scope, revision, signature, session=None):
+    def _attach_instructions(self, raw, name, scope, session):
+        if not session or not scope.checkout or not isinstance(raw, dict):
+            return
+        if name not in PROJECT_TOOLS and name not in FILES and name != "git_read":
+            return
+        key = (session["token"], scope.project, scope.checkout)
+        deliveries = self.instruction_deliveries
+        if name != "file_access_scope":
+            if key in deliveries and deliveries[key] < 20:
+                deliveries[key] += 1
+                return
+            spec = self.projects.config["projects"][scope.project]
+            rules = self.projects.instruction_data(Path(scope.checkout), spec, scope.instruction_exclusions)["inline_instructions"]
+            if rules:
+                raw["project_instructions"] = rules
+        if len(deliveries) >= 1024 and key not in deliveries:
+            deliveries.pop(next(iter(deliveries)))
+        deliveries[key] = 0
+
+    async def _invoke_tool(self, tool, cid, name, args, scope, revision, signature, session=None, *, allow_read=False):
         stamps = {path: stamp for path, stamp, *_ in signature} if scope.window_identity is None else {}
 
         def validate_publish(path):
@@ -675,6 +696,8 @@ class Permissions:
                 current_session.reset(sess_ctx2)
         if file_cards := getattr(self, "file_cards", None):
             file_cards.publish(name, raw, session)
+        if allow_read and executing_job.get()[1] is None:
+            self._attach_instructions(raw, name, scope, session)
         converted = tool.fn_metadata.convert_result(raw)
         if isinstance(converted, types.CallToolResult):
             result = converted

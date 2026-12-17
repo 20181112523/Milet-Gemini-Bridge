@@ -66,6 +66,8 @@ class Scope:
     impact_args: dict = field(default_factory=dict, compare=False)
     excluded_roots: tuple = ()
     additional_grants: tuple = ()
+    checkout: str | None = field(default=None, compare=False)
+    instruction_exclusions: tuple = field(default=(), compare=False)
 
     def localized_impact(self, *, lang=None, directory=None):
         if self.impact_key is None:
@@ -485,8 +487,14 @@ class Resolver:
         owners = list(dict.fromkeys(self.owner(p, project_roots) for p in paths))
         if not owners or (project and project != owners[0]):
             raise PermissionError(t("approval.scope.same_project", directory=self.store.directory))
+        owner = owners[0]
+        roots = [root for root in project_roots[owner] if all(p.is_relative_to(root) for p in paths)]
+        checkout = max(roots, key=lambda root: len(root.parts), default=None)
         scope = Scope(
-            owners[0], rights, [str(p) for p in paths], (action + " " + detail).strip()[:1800],
+            owner, rights, [str(p) for p in paths], (action + " " + detail).strip()[:1800],
+            checkout=str(checkout) if checkout else None,
+            instruction_exclusions=tuple(p for name, trees in project_roots.items() if name != owner
+                                         for p in trees if checkout and p.is_relative_to(checkout)),
             impact_key=impact_key, impact_args=impact_args or {},
         )
         if len(owners) > 1:

@@ -66,6 +66,55 @@ class BatchProjectFileTests(unittest.IsolatedAsyncioTestCase):
         self.edits = [edit("a.txt", "old a", "new a", expected=sha("old a\n")),
                       edit("b.txt", "old b", "new b", expected=sha("old b\n"))]
 
+    def test_instruction_limits_and_priority(self):
+        spec = self.projects.config["projects"]["demo"]
+        (self.checkout / "AGENTS.md").write_bytes(b"a" * 32767 + "好".encode())
+        rule, = self.projects.describe()["inline_instructions"]
+        self.assertTrue(rule["truncated"])
+        self.assertEqual(rule["content"], "a" * 32767)
+        spec.update(instructions=["a.txt"], instruction_max_bytes=3)
+        rule, = self.projects.describe()["inline_instructions"]
+        self.assertEqual(rule["content"], "old")
+        spec["auto_instructions"] = False
+        self.assertEqual(self.projects.describe()["inline_instructions"], [])
+        self.assertEqual(self.projects.describe()["instructions"], [str(self.a)])
+
+    def test_instruction_link_skipped(self):
+        try:
+            (self.checkout / "AGENTS.md").symlink_to(self.a)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        self.assertEqual(self.projects.describe()["inline_instructions"], [])
+
+    def test_parent_instructions_cannot_read_nested_project(self):
+        nested = self.checkout / "child"
+        nested.mkdir()
+        (nested / "rules.md").write_text("private", encoding="utf-8")
+        projects = self.projects.config["projects"]
+        projects["child"] = {"root": str(nested), "tasks": {}, "instructions": []}
+        projects["demo"]["instructions"] = ["child/rules.md"]
+        scope = self.engine.resolver.resolve(self.cid, "read_file", {"path": str(self.a)})
+        response = {}
+        self.engine._attach_instructions(response, "read_file", scope, {"token": "test"})
+        self.assertEqual(response, {})
+
+    def test_instruction_worktree_refresh(self):
+        session = {"token": "one"}
+        other = self.checkout.parent / "other"
+        other.mkdir()
+        (self.checkout / ".git").mkdir()
+        with patch.object(self.projects, "checkouts", return_value={other: "feature"}):
+            for checkout in (self.checkout, other):
+                (checkout / "AGENTS.md").write_text(checkout.name, encoding="utf-8")
+                scope = self.engine.resolver.resolve(self.cid, "read_file", {"path": str(checkout / "file")})
+                for i in range(22):
+                    response = {}
+                    self.engine._attach_instructions(response, "read_file", scope, session)
+                    if i in (0, 21):
+                        self.assertEqual(response["project_instructions"][0]["content"], checkout.name)
+                    else:
+                        self.assertEqual(response, {})
+
     def policy(self, *, read="allow", write="allow"):
         policy = dict.fromkeys(KEYS, "deny")
         policy.update(connectionId=self.cid, read=read, write=write, tasks={}, plugins={})

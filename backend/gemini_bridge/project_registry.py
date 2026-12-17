@@ -1,13 +1,27 @@
+import codecs
 import contextvars
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import os
 import subprocess
 import shutil
+import stat
 from pathlib import Path
 
 from .files import build_path_guard, excluded, git_exclusions
-from .platform_files import validate_windows_path
+from .platform_files import open_read, validate_windows_path
+
+
+def open_instruction(path):
+    if os.name == "nt":
+        return open_read(path)
+    # Pin each directory so a concurrent rename cannot redirect a configured path.
+    with ExitStack() as stack:
+        parent = None
+        for part in path.parts[:-1]:
+            parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            stack.callback(os.close, parent)
+        return os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
 
 
 def find_git() -> str | None:
@@ -128,6 +142,42 @@ class Projects:
             raise PermissionError("Path must stay in the selected checkout, outside .git.")
         return p
 
+    def instruction_data(self, checkout, spec, exclusions=()):
+        configured = spec.get("instructions", [])
+        limit = spec.get("instruction_max_bytes", 32 * 1024)
+        enabled = spec.get("auto_instructions", True) and type(limit) is int and limit > 0
+        remaining = min(limit, 65536) if enabled else 0
+        paths, inline = [], []
+        for value in configured or ("AGENTS.md", "CLAUDE.md"):
+            candidate = checkout / value
+            if not candidate.is_relative_to(checkout) or ".." in candidate.parts:
+                continue
+            try:
+                if excluded(candidate) or any(candidate.is_relative_to(root) for root in exclusions):
+                    continue
+                if self.path(checkout, candidate) != candidate:
+                    continue
+                if configured:
+                    paths.append(str(candidate))
+                if not remaining or not stat.S_ISREG(candidate.lstat().st_mode):
+                    continue
+                with os.fdopen(open_instruction(candidate), "rb") as stream:
+                    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                        continue
+                    data = stream.read(remaining + 1)
+                truncated = len(data) > remaining
+                content = codecs.getincrementaldecoder("utf-8-sig")().decode(data[:remaining], final=not truncated)
+                if "\x00" in content:
+                    continue
+            except (OSError, ValueError, RuntimeError):
+                continue
+            inline.append({"path": str(candidate), "content": content, "truncated": truncated})
+            remaining -= len(data[:remaining])
+            if not configured:
+                paths.append(str(candidate))
+                break
+        return {"instructions": paths, "inline_instructions": inline}
+
     def describe(self, project=None, worktree=None):
         name, spec, path = self.select(project, worktree)
         if (path / ".git").exists() and find_git():
@@ -144,7 +194,7 @@ class Projects:
                 "changes": changes[:80], "change_count": len(changes),
                 "worktrees": [{"path": str(p), "branch": b} for p, b in list(trees.items())[:64]],
                 "worktree_count": len(trees),
-                "instructions": [str(p) for p in (self.path(path, v) for v in spec["instructions"]) if not excluded(p)],
+                **self.instruction_data(path, spec),
                 "tasks": {k: {"timeout_seconds": v["timeout"]} for k, v in spec["tasks"].items()},
                 "path_rule": "read_lines/apply_patch use this checkout for relative paths. "
                              "Pass the same explicit worktree to each project tool; selection is not shared."}
