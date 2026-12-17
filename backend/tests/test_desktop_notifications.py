@@ -11,6 +11,17 @@ from gemini_bridge.owner_auth import OwnerAuth, digest
 
 
 class NoticesTest(unittest.TestCase):
+    def test_url_change_opens_setup_once_per_address(self):
+        stack = NotificationStack(Mock())
+        stack.snapshot = requests(set(), set(), None, None, True, url_change="first")
+        notice, = stack.visible()
+        self.assertEqual(notice.tab, "setup")
+        self.assertIn("网址", notice.title)
+        stack.dismiss(notice)
+        self.assertFalse(stack.visible())
+        stack.snapshot = requests(set(), set(), None, None, True, url_change="second")
+        self.assertEqual(len(stack.visible()), 1)
+
     def test_only_first_connection_needs_naming(self):
         names = {"private-id": "浏览器\n一", "another-id": "浏览器二"}
         stack = NotificationStack(Mock())

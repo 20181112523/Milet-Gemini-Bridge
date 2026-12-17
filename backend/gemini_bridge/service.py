@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import hmac
+import json
 import logging
 import sqlite3
 import sys
@@ -87,12 +88,39 @@ SERVER_INSTRUCTIONS = server_instructions()
 class _SecretUrlAuthMiddleware(BaseHTTPMiddleware):
     """在 secret-url 模式下以常量时间校验路径中的 256 位密钥并绑定连接上下文。"""
 
-    def __init__(self, app, *, secret: str, connection_id: str, security: TransportSecuritySettings):
+    def __init__(self, app, *, secret: str, connection_id: str, security: TransportSecuritySettings, confirm):
         super().__init__(app)
         self._security = TransportSecurityMiddleware(security)
         self._secret = secret
         self._connection_id = connection_id
         self._prefix = "/mcp/"
+        self._confirm = confirm
+
+    async def _observe_result(self, chunks):
+        # HTTP 200 also carries JSON-RPC errors. Inspect only the first successful
+        # JSON exchange and never retain/log tool payloads or consume SSE.
+        body = bytearray()
+        async for chunk in chunks:
+            if body is not None:
+                if len(body) + len(chunk) <= 1024 * 1024:
+                    body.extend(chunk)
+                else:
+                    body = None
+            yield chunk
+        if not body or not self._confirm:
+            return
+        try:
+            reply = json.loads(body)
+        except (ValueError, RecursionError):
+            return
+        if (not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0" or "id" not in reply
+                or "error" in reply or not isinstance(reply.get("result"), dict) or reply["result"].get("isError")):
+            return
+        try:
+            await asyncio.to_thread(self._confirm)
+            self._confirm = None
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning("Could not record private connection, retrying on next request")
 
     async def dispatch(self, request, call_next):
         path = request.url.path
@@ -115,7 +143,11 @@ class _SecretUrlAuthMiddleware(BaseHTTPMiddleware):
                     return PlainTextResponse("ready", headers={"Cache-Control": "no-store", "Vary": "Accept"})
             ctx_token = secret_url_subject.set(self._connection_id)
             try:
-                return await call_next(request)
+                response = await call_next(request)
+                if (self._confirm and request.method == "POST" and response.status_code == 200
+                        and response.headers.get("content-type", "").startswith("application/json")):
+                    response.body_iterator = self._observe_result(response.body_iterator)
+                return response
             finally:
                 secret_url_subject.reset(ctx_token)
         return await call_next(request)
@@ -194,7 +226,7 @@ def build_app(
     extensions.capabilities["sessionProjects"] = True
     extensions.load(plugins)
     permissions = Permissions(
-        mcp, projects, auth, state / "control.sqlite3", extensions, approval_wait=approval_wait
+        mcp, projects, auth, state / "control.sqlite3", extensions, approval_wait=approval_wait, private_cid=secret_cid
     )
     permissions.file_cards = FileCards(permissions.store, origin)
     if power:
@@ -226,6 +258,7 @@ def build_app(
         app.add_middleware(
             _SecretUrlAuthMiddleware, secret=active_secret, connection_id=secret_cid,
             security=mcp.settings.transport_security,
+            confirm=lambda: permissions.store.confirm_private_link(origin, secret_cid),
         )
     permissions.attach(app)
     app.state.connection_trace = ConnectionTrace()

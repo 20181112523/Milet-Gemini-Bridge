@@ -12,7 +12,7 @@
 - **Chromium 固定扩展 ID**：`emacdnjklablpggjeffmmnmjpfdjieal`（由 `extension/manifest.chromium.json` 内固定公钥推导，安装脚本自动预注册）
 - **网页作用域**：仅限 `https://gemini.google.com/*`（`all_frames: false`），绝不申请 `<all_urls>`。
 - **本机控制面**：所有权限修改与审批决议均**仅通过本机 Native Messaging** 到达 `native_host.py`，绝不暴露公网 HTTP 控制接口。
-- **默认监听**：本机 MCP 服务仅监听 `127.0.0.1`（默认端口 `47645`，可通过 `GEMINI_BRIDGE_PORT` 覆盖）；公网 HTTPS 访问通过用户显式启动的临时隧道（Cloudflare Quick Tunnel，遇 429 或不可用时自动降级到 `localhost.run` SSH 隧道，亦可通过 `--tunnel-provider` 指定）、Cloudflare Named Tunnel 固定域名隧道或自带反向代理接入。
+- **默认监听**：本机 MCP 服务仅监听 `127.0.0.1`（默认端口 `47645`，可通过 `GEMINI_BRIDGE_PORT` 覆盖）；公网 HTTPS 访问通过用户显式启动的临时隧道（Cloudflare Quick Tunnel）、Cloudflare Named Tunnel 固定域名隧道或自带反向代理接入。
 - **零私有残留**：仓库内严禁包含个人 IP、域名、路径、密钥、凭证，以及任何私有部署的历史旧名。
 
 ---

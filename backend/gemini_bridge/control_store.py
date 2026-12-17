@@ -22,6 +22,17 @@ KEYS = {"read", "write", "delete", "push", "power"}
 TTL = 600
 
 
+def client_connected(directory, instance):
+    if not instance:
+        return False
+    try:
+        uri = (Path(directory) / "control.sqlite3").resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as db:
+            return db.execute("SELECT 1 FROM connected_links WHERE instance=? LIMIT 1", (instance,)).fetchone() is not None
+    except (OSError, sqlite3.Error):
+        return False
+
+
 def pending_connection_names(directory, instance) -> dict[str, str]:
     """Poll without initializing a database or taking the control-plane write lock."""
     if not instance:
@@ -30,9 +41,9 @@ def pending_connection_names(directory, instance) -> dict[str, str]:
         uri = (Path(directory) / "control.sqlite3").resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as db:
             return dict(db.execute(
-                "SELECT c.id,c.label FROM current_links l JOIN connections c ON c.id=l.cid "
+                "SELECT c.id,c.label FROM connected_links l JOIN connections c ON c.id=l.cid "
                 "LEFT JOIN connection_names n ON n.cid=c.id "
-                "WHERE l.instance=? AND n.cid IS NULL ORDER BY l.rowid", (instance,),
+                "WHERE l.instance=? AND n.cid IS NULL ORDER BY l.link_order", (instance,),
             ))
     except (OSError, sqlite3.OperationalError):
         # Startup, schema migration, or a busy database. Retry on the next poll.
@@ -41,7 +52,7 @@ def pending_connection_names(directory, instance) -> dict[str, str]:
 
 SESSION_LINKS = (
     " FROM session_names n JOIN chat_sessions s ON s.token=n.token "
-    "JOIN current_links l ON l.cid=s.cid JOIN connection_display c ON c.id=s.cid "
+    "JOIN connected_links l ON l.cid=s.cid JOIN connection_display c ON c.id=s.cid "
     "WHERE l.instance=? AND s.chat_path NOT LIKE 'draft:%' "
 )
 
@@ -105,6 +116,12 @@ class Store(NoteRouting):
             "CREATE TABLE IF NOT EXISTS connections(id TEXT PRIMARY KEY,label TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS catalogs(instance TEXT PRIMARY KEY,data TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS current_links(instance TEXT,cid TEXT,PRIMARY KEY(instance,cid))",
+            # A private URL provisions a policy identity before any client has
+            # contacted this process. Only the UI needs proof of a live request.
+            "CREATE TABLE IF NOT EXISTS private_link_state(instance TEXT PRIMARY KEY,cid TEXT,confirmed INTEGER)",
+            "CREATE VIEW IF NOT EXISTS connected_links AS "
+            "SELECT l.rowid AS link_order,l.instance,l.cid FROM current_links l LEFT JOIN private_link_state p ON l.instance=p.instance "
+            "WHERE p.instance IS NULL OR (p.cid=l.cid AND p.confirmed=1)",
             "CREATE TABLE IF NOT EXISTS chat_sessions("
             "cid TEXT NOT NULL, chat_path TEXT NOT NULL, token TEXT NOT NULL UNIQUE,"
             "mode TEXT NOT NULL DEFAULT 'inherit', project TEXT, revision INTEGER NOT NULL DEFAULT 1,"
@@ -573,8 +590,12 @@ class Store(NoteRouting):
                 for r in rows
             ]
 
-    def register_catalog(self, instance, config, links):
+    def register_catalog(self, instance, config, links, *, private_cid=None):
         with self.tx() as db:
+            # Reset even for a fixed origin. Names and permissions persist by cid.
+            db.execute("DELETE FROM private_link_state")
+            if private_cid:
+                db.execute("INSERT INTO private_link_state VALUES (?,?,0)", (instance, private_cid))
             # A previous server could have exited during an invocation.
             db.execute("DELETE FROM active_tool_calls WHERE instance=?", (instance,))
             db.execute("DELETE FROM local_job_controls WHERE instance=?", (instance,))
@@ -630,6 +651,11 @@ class Store(NoteRouting):
         if not row:
             raise Problem("unavailable", self._text("approval.catalog_unavailable"))
         return json.loads(row[0])
+
+    def confirm_private_link(self, instance, cid):
+        with self.tx() as db:
+            db.execute("UPDATE private_link_state SET confirmed=1 WHERE instance=? AND cid=? AND confirmed=0",
+                       (instance, cid))
 
     def sync_links(self, instance, links):
         with self.tx() as db:
@@ -1099,7 +1125,8 @@ class Store(NoteRouting):
                 "connections": [
                     dict(r)
                     for r in db.execute(
-                        "SELECT * FROM connection_display WHERE id IN (SELECT cid FROM current_links) ORDER BY label,id"
+                        "SELECT * FROM connection_display WHERE id IN (SELECT cid FROM connected_links WHERE instance=?) "
+                        "ORDER BY label,id", (instance,)
                     )
                 ],
                 "policies": [

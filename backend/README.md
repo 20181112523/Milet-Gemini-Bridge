@@ -44,8 +44,7 @@ Example `tasks.json` for owner-chosen preset commands:
 Choose one service start mode:
 
 - **`gemini-bridge tunnel`** — starts the loopback MCP service together with a public HTTPS tunnel:
-  - By default uses `--tunnel-provider auto`: tries Cloudflare Quick Tunnel (`cloudflared`) first and **automatically falls back to a `localhost.run` SSH tunnel** if `cloudflared` is missing or hits HTTP 429 rate limits.
-  - Select a temporary provider explicitly with `--tunnel-provider auto|cloudflare|localhost.run` (or `GEMINI_BRIDGE_TUNNEL_PROVIDER`).
+  - Temporary URLs use Cloudflare Quick Tunnel. Install `cloudflared` before starting. Both `--tunnel-provider auto` and `--tunnel-provider cloudflare` use Cloudflare only. If you previously selected another provider, remove that option and unset `GEMINI_BRIDGE_TUNNEL_PROVIDER`.
   - Use a permanent custom domain via Cloudflare Named Tunnel with `--tunnel-token <TOKEN> --origin https://your-domain.example` (or env vars `GEMINI_BRIDGE_TUNNEL_TOKEN` and `GEMINI_BRIDGE_ORIGIN`; see [docs/CLOUDFLARE_NAMED_TUNNEL.md](../docs/CLOUDFLARE_NAMED_TUNNEL.md)).
   - Use the printed endpoint ending in `/mcp` (or `/mcp/<secret>` with `--auth secret-url`) when linking Gemini.
 - **`gemini-bridge serve`** — runs the loopback MCP server (default `127.0.0.1:47645`). For your own HTTPS reverse proxy or Tailscale Funnel, pass `--origin https://your-domain.example`; TLS and the configured OAuth origin must match the URL clients see.

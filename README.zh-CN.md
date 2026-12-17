@@ -6,7 +6,7 @@
 
 ## 复制给本机 Agent 安装
 
-> 请帮我安装 https://github.com/Sword-New-New/Gemini-Bridge 的最新正式版，优先使用仓库里的「一键安装」脚本（Windows 用 `scripts/bootstrap.ps1`，Linux/macOS 用 `scripts/bootstrap.sh`），不要手动复制扩展 ID（v0.2.0 起已固定并自动预注册）。安装完成后让我选择一个测试目录，带我完成 Gemini 配对（如果 Cloudflare 临时隧道 429，直接用内置自动降级或 `--tunnel-provider localhost.run`）。把测试项目的读取设为允许、写入设为每次询问。最后用一个新文件验证：批准前文件不存在，点「允许一次」后才能读回预期内容。登录和授权确认由我自己完成。
+> 请帮我安装 https://github.com/Sword-New-New/Gemini-Bridge 的最新正式版，优先使用仓库里的「一键安装」脚本（Windows 用 `scripts/bootstrap.ps1`，Linux/macOS 用 `scripts/bootstrap.sh`），不要手动复制扩展 ID（v0.2.0 起已固定并自动预注册）。安装完成后让我选择一个测试目录，带我完成 Gemini 配对。把测试项目的读取设为允许、写入设为每次询问。最后用一个新文件验证：批准前文件不存在，点「允许一次」后才能读回预期内容。登录和授权确认由我自己完成。
 
 支持 **Linux、macOS 和 Windows**。网页预览可选安装，独立桌面伴侣主要面向 Windows，Godot 试玩与录制在 Linux 上验证。网页截图可保存并返回诊断信息；实测中 Gemini 网页有时无法识别 MCP 返回的图片内容，此时可以把保存的图片直接附到对话。
 
@@ -35,7 +35,8 @@
   - 新连接配对成功后可命名或跳过，之后可在灵动岛的「更多设置」修改。网页会话首次绑定后，右下角会提示为这个会话起名。审批通知和详情显示「会话名 · 连接名」，跳过命名则显示会话编号。没有会话标识的请求仅显示连接名。
   - 新配对和待审批操作会从屏幕右下角滑入提醒。同类请求合并显示，点击卡片可核对配对码或查看审批详情。点 × 只关闭提醒。从通知打开的详情卡点击外部会保留，最后一条待审批请求处理完后自动关闭。
   - Gemini 客户端无法跳转授权时，可在「连接与配对」启用私密网址。也可通过网页灵动岛的「更多设置」更改下次启动 Bridge 应用时使用的授权方式。仅用网页版可忽略此项。请勿分享私密网址。
-  - **Windows 桌面灵动岛**跟随前台 Gemini 窗口，在能识别侧栏和输入框时自动居中、飞到输入框附近。拖动可固定位置，右击恢复自动跟随。进入对话后横向展开，可打开记录、留言和设置。最小化时飞向任务栏状态点。审批队列可能包含其他本机连接的请求，请核对来源和项目。网页内的连接激活和会话绑定仍需在浏览器里操作。
+  - **Windows 桌面灵动岛**与网页共用首页胶囊和对话底栏。鼠标悬停展开，未连接时点「配对 Gemini」，已连接时点「激活」。如在 Gemini 自定义过连接名称，请先在「设置 → 更多设置」填入相同名称。桌面端通过 Windows 辅助功能识别前台 Gemini 输入框，请在输入文字前激活，检查填入的会话凭证后自行发送。已有草稿会保留，无法识别时可手动输入 `@` 选择连接。
+  - 灵动岛跟随 Gemini 侧栏和输入框，拖动可固定位置，右击恢复自动跟随。最小化时飞向任务栏状态点。审批队列可能包含其他本机连接的请求，请核对来源和项目。
 
 ---
 
@@ -153,18 +154,14 @@ bash scripts/install.sh --godot
 gemini-bridge add /path/to/your-project
 
 # 一键同时启动本机服务与免费临时 HTTPS 隧道
-# （默认先试 Cloudflare Quick Tunnel，若未装 cloudflared 或遇 429 自动降级到 localhost.run SSH 隧道）
 gemini-bridge tunnel
-
-# 也可显式指定临时隧道提供方：auto | cloudflare | localhost.run
-gemini-bridge tunnel --tunnel-provider localhost.run
 ```
 
 Windows 登记项目时可用 `gemini-bridge add "D:\我的项目"`（服务运行中也可直接在扩展或桌面伴侣界面动态增删工作区）。临时隧道重启后 `/mcp` 地址会变化，需要在 Gemini 中更新连接；**已有旧聊天无需重开，支持自动/一键会话凭证重绑**：重新连接后，在原聊天打开或点击「填入凭证」/「激活工具」即可自动把该聊天的原凭证、会话收紧模式和已绑定的工作区平滑重绑到新连接。
 
 打开 Gemini 网页端 **左侧边栏 → 更多/设置 → 关联应用 → 自定义**（直达链接：`https://gemini.google.com/apps`），将终端打印的 `/mcp` HTTPS 地址填入 MCP 连接配置；首次配对时按提示在终端执行一次 `gemini-bridge approve <配对码>` 完成本机确认，刷新 Gemini 页面后浮岛控制条自动亮绿灯即可使用。
 
-> 如你有自己的 HTTPS 反向代理或仅需纯回环监听，可改用 `gemini-bridge serve --origin https://your-domain.example`；若免费临时隧道遇到 **429 限流**且希望长期使用**固定公网域名**（免每次重启更换地址，而非仅用 `localhost.run` 临时降级），可在 `tunnel` / `app` 传入 `--tunnel-token <TOKEN> --origin https://your-domain.example`（完整图文步骤与避坑指南见 [Cloudflare Named Tunnel 固定域名接入指南](docs/CLOUDFLARE_NAMED_TUNNEL.md)）。
+> 如你有自己的 HTTPS 反向代理或仅需纯回环监听，可改用 `gemini-bridge serve --origin https://your-domain.example`；若免费临时隧道遇到 **429 限流**且希望长期使用**固定公网域名**（免每次重启更换地址），可在 `tunnel` / `app` 传入 `--tunnel-token <TOKEN> --origin https://your-domain.example`（完整图文步骤与避坑指南见 [Cloudflare Named Tunnel 固定域名接入指南](docs/CLOUDFLARE_NAMED_TUNNEL.md)）。
 > 使用官方桌面客户端时，可直接运行 `gemini-bridge app`（或双击桌面快捷方式）打开独立审批伴侣（目前主要面向 Windows，Linux 仍推荐浏览器扩展），在界面内静默启停 `tunnel` / `serve`、按需勾选「兼容客户端授权（私密网址，免浏览器跳转）」并一键复制 MCP 网址完成绑定。请注意不要将本机状态目录同步到网盘，Named Tunnel 令牌建议优先通过 `GEMINI_BRIDGE_TUNNEL_TOKEN` 环境变量传入；更多命令行与回归测试说明详见 [backend/README.md](backend/README.md)。
 
 ### 4. 在新对话中一键激活与验证

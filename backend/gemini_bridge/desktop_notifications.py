@@ -30,8 +30,16 @@ def _label(value):
     return " ".join(clean.split())
 
 
-def requests(links, approvals, item, activity, zh, names=None, sessions=None):
+def requests(links, approvals, item, activity, zh, names=None, sessions=None, url_change=None):
     result = []
+    if url_change:
+        result.append(Notice(
+            "url", frozenset((url_change,)),
+            "MCP 网址已更换" if zh else "MCP URL changed",
+            "新网址已可用，请在 Gemini 中更新。" if zh else "Update the server URL in Gemini.",
+            "查看并复制新网址" if zh else "View and copy new URL",
+            "setup",
+        ))
     if links:
         result.append(
             Notice(
@@ -88,7 +96,7 @@ def requests(links, approvals, item, activity, zh, names=None, sessions=None):
             Notice(
                 "name",
                 frozenset((cid,)),
-                "配对成功，要起个名字吗？" if zh else "Paired! Give it a name?",
+                "连接成功，要起个名字吗？" if zh else "Connected! Give it a name?",
                 _label(original) or ("新连接" if zh else "New connection"),
                 "起名或跳过" if zh else "Choose a name or skip",
                 "name:" + cid,
@@ -120,7 +128,7 @@ def render(notice, scale, light, hover):
     im = shell(WIDTH, HEIGHT, light).copy()
     d = ImageDraw.Draw(im)
     ink, secondary, subtle, over, *_ = LIGHT if light else DARK
-    pairing = notice.kind in {"pair", "name"}
+    pairing = notice.kind in {"pair", "name", "url"}
     if pairing:
         accent, tint = ("#275bd6", "#eaf1ff") if light else ("#98baff", "#213457")
     else:

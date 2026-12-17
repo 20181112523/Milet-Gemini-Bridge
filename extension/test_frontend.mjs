@@ -1355,6 +1355,71 @@ function makeDoc(...cards) {
     assert.equal(closed, 1);
     native.destroy();
 
+    const toolbarDoc = makeDoc();
+    const tabs = [], toggles = [];
+    let paired = false, attached = false, sent = false;
+    const chatPath = "/app/dcba12";
+    const toolbar = mountGeminiBridgeOverlay({
+      shadowMode: "open",
+      transport: {
+        ...shuttleTransport, mode: "desktop", toolbarOnly: true, supportsTickets: true,
+        openTab: tab => tabs.push(tab),
+        enqueueNote: async () => {},
+        getDashboard: async () => ({
+          ...await shuttleTransport.getDashboard(),
+          connections: paired ? [{ id: "conn_1", label: "Gemini" }] : [],
+          chatSessions: [{ cid: "conn_1", path: chatPath }],
+          capabilities: { sessionTickets: true },
+        }),
+        connectorState: async () => ({ available: true, active: attached, chatPath, sent }),
+        setConnector: async (name, active, cid) => {
+          toggles.push([name, active, cid]);
+          attached = active;
+          return { available: true, active, ticketFilled: active, chatPath };
+        },
+      },
+    });
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(toolbarDoc.querySelector('[data-gemini-bridge-host="top"]'), null);
+    const bar = toolbarDoc.querySelector('[data-gemini-bridge-host="bottom"]')._shadow;
+    const action = name => bar.querySelector(`[data-action="${name}"]`);
+    assert.ok(bar.querySelector('[data-s="waiting"]'));
+    action("open-setup").click();
+    assert.equal(action("activate-connector"), null);
+    paired = true;
+    await toolbar.refresh();
+    assert.equal(bar.querySelector('[data-s="waiting"]'), null);
+    assert.equal(action("activate-connector").getAttribute("data-activated"), "false");
+    sent = true;
+    await toolbar.refresh();
+    assert.equal(action("activate-connector").getAttribute("data-activated"), "true");
+    sent = false;
+    await toolbar.refresh();
+    action("open-settings").click();
+    action("open-notes").click();
+    bar.querySelector(".gb-bar-left").click();
+    assert.deepEqual(tabs, ["setup", "settings", "notes", "records"]);
+    const nativeLayout = {left:12, right:788, cx:400, top:50, width:660, motion:false};
+    toolbar.setToolbarLayout({ ...nativeLayout, home:true });
+    assert.equal(bar.querySelector(".gb-bar").getAttribute("data-island"), "true");
+    action("activate-connector").dispatchEvent({ type: "click", isTrusted: false });
+    assert.deepEqual(toggles, []);
+    for (const [key, active] of [["activate-connector", true], ["fill-chat-ticket", true], ["activate-connector", false]]) {
+      action(key).dispatchEvent({ type: "click", isTrusted: true });
+      await new Promise(r => setTimeout(r, 10));
+      assert.equal(action("activate-connector").getAttribute("data-activated"), String(active));
+      assert.deepEqual(toggles.at(-1), ["Gemini Bridge", active, "conn_1"]);
+    }
+    toolbar.setToolbarLayout({ ...nativeLayout, home:false, top:580 });
+    assert.equal(bar.querySelector(".gb-bar").getAttribute("data-island"), "false");
+    sent = true;
+    await toolbar.refresh();
+    assert.equal(action("activate-connector").getAttribute("data-activated"), "false");
+    attached = true;
+    await toolbar.refresh();
+    assert.equal(action("activate-connector").getAttribute("data-activated"), "true");
+    toolbar.destroy();
+
     const reviewDoc = makeDoc();
     const queue = ["one"].map(id => ({
       id, status: "pending", source: id, projectId: "pwqa", action: "write_file", targets: ["a"],

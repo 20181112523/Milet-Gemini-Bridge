@@ -223,7 +223,7 @@ def draw_chip(
     d.polygon(points, fill=bg, outline=edge, width=max(1, round(k * 0.75)))
     if phase is not None:
         draw_orbit(im, points, angles, k, phase, glow, high)
-    color = {"failed": "#eb5050", "running": "#5488ff", "success": "#15b77b", "pending": "#ef8c19"}.get(
+    color = {"failed": "#eb5050", "running": "#5488ff", "success": "#15b77b", "pending": "#ef8c19", "waiting": "#efad19"}.get(
         status, "#15b77b" if online else "#8993a6"
     )
     if count:
@@ -717,6 +717,9 @@ class TaskbarButton:
                     zh = self.zh
                     content = roll.update(now, activity, count, zh, self.connected, enabled.value)
                     label, status, phase, outgoing, progress, glow, _ = content
+                    if online and not self.connected and not status:
+                        label, status = ("等待连接" if zh else "Waiting"), "waiting"
+                        content = (label, status, *content[2:])
                     available = max(0, (pos[0] - apps) / scale - 6) if size[0] > size[1] else 0
                     hover = (
                         pos[0] - reveal * scale <= mx < pos[0] + size[0] and pos[1] <= my < pos[1] + size[1]

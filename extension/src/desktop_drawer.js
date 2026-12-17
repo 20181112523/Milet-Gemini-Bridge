@@ -3,6 +3,51 @@ import { connectionNameForm, mountGeminiBridgeOverlay } from "./bridge_overlay.j
 import * as api from "./api.js";
 import { applyDomI18n, syncLangFromDashboard, t } from "./i18n.js";
 
+function desktopTransport() {
+  return {
+    mode: "desktop",
+    managed: true,
+    getDashboard: () => api.getDashboard(),
+    listApprovals: api.listApprovals,
+    listActivity: api.listActivity,
+    stopCall: api.stopCall,
+    enqueueNote: api.enqueueNote,
+    preferredConnectionId: localStorage.getItem("gb.desktop.connection") || "",
+    setPreferredConnectionId: id => localStorage.setItem("gb.desktop.connection", id),
+  };
+}
+
+// This surface has its own non-activating HWND. Keep the full drawer in its
+// original window so it can take keyboard focus without moving the toolbar.
+export function mountToolbar() {
+  const media = matchMedia("(prefers-color-scheme: dark)");
+  const theme = () => media.matches ? "dark" : "light";
+  const start = () => {
+    const native = window.pywebview.api;
+    const transport = {
+      ...desktopTransport(),
+      toolbarOnly: true,
+      openTab: tab => native.open_tab(tab),
+      openService: () => native.open_tab("setup"),
+      connectorState: (name, cid) => native.connector_state(name, cid || ""),
+      moveAnchor: (dx, dy, final) => native.move_anchor(dx, dy, final),
+      reportBounds: (...args) => native.toolbar_bounds(...args),
+      setConnector: (name, active, cid) => native.set_connector(name, active, cid || ""),
+      supportsTickets: true,
+    };
+    const overlay = mountGeminiBridgeOverlay({ transport, theme: theme() });
+    media.addEventListener("change", () => overlay.setTheme(theme()));
+    window.__bridgeLayout = layout => overlay.setToolbarLayout(layout);
+    window.addEventListener("contextmenu", event => {
+      event.preventDefault();
+      native.reset_anchor();
+    });
+    native.toolbar_ready();
+  };
+  if (window.pywebview?.api?.toolbar_ready) start();
+  else window.addEventListener("pywebviewready", start, { once: true });
+}
+
 export function mountDrawer(service) {
   const root = document.documentElement;
   const media = matchMedia("(prefers-color-scheme: dark)");
@@ -11,23 +56,19 @@ export function mountDrawer(service) {
 
   const closeDrawer = () => window.pywebview.api.dismiss_drawer();
   const transport = {
-    mode: "desktop",
-    getDashboard: () => api.getDashboard(),
-    managed: true,
-    listApprovals: api.listApprovals,
     decideApproval: api.decideApproval,
-    listActivity: api.listActivity,
     saveProjectPolicy: api.saveProjectPolicy,
-    stopCall: api.stopCall,
     pickWorkspaceDirectory: api.pickWorkspaceDirectory,
     addWorkspace: api.addWorkspace,
     removeWorkspace: api.removeWorkspace,
     setDriveRoots: api.setDriveRoots,
     setLanguage: api.setLanguage,
     setConnectionName: api.setConnectionName,
+    setSessionName: api.setSessionName,
+    setSessionMode: api.setSessionMode,
+    setSessionProject: api.setSessionProject,
     setDesktopSecretUrl: api.setDesktopSecretUrl,
     revealPath: api.revealPath,
-    enqueueNote: api.enqueueNote,
     cancelNote: api.cancelNote,
     openService: () => open("setup"),
     closeDrawer,
@@ -119,7 +160,7 @@ export function mountDrawer(service) {
       });
     } else {
       if (!overlay) {
-        overlay = mountGeminiBridgeOverlay({ transport: { ...transport, reviewOnly: approval }, theme: theme() });
+        overlay = mountGeminiBridgeOverlay({ transport: { ...desktopTransport(), ...transport, reviewOnly: approval }, theme: theme() });
         document.querySelectorAll("[data-gemini-bridge-host]").forEach(node => size.observe(node));
       }
       overlay.openDrawer(tab === "activity" ? "records" : tab === "notes" ? "notes" : "settings",

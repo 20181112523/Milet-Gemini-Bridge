@@ -283,6 +283,8 @@ class DesktopIsland:
         self.path = directory / "island.json"
         self.demo = demo
         self.show_console = show_console
+        self.toolbar = None
+        self.minimize_candidate = None
         self.drawer_handle = lambda: None
         self.taskbar_dot = lambda: None
         self.visible_client = self.departure = None
@@ -531,6 +533,31 @@ class DesktopIsland:
         import win32con as c
 
         if not target:
+            if self.toolbar:
+                client = self.visible_client
+                if client and self.enabled and self.motion and self.toolbar.scene:
+                    self.minimize_candidate = client, time.monotonic()
+                minimized = False
+                if self.minimize_candidate:
+                    import win32process
+                    import pywintypes
+                    (hwnd, pid), since = self.minimize_candidate
+                    try:
+                        same = gui.IsWindowVisible(hwnd) and win32process.GetWindowThreadProcessId(hwnd)[1] == pid
+                        minimized = same and gui.IsIconic(hwnd)
+                        if same and not minimized and time.monotonic() - since < 0.15:
+                            # The shell can take focus just before it minimizes
+                            # Gemini. Leave the client association empty meanwhile.
+                            self.visible_client = None
+                            self.animating = True
+                            return
+                    except pywintypes.error:
+                        pass
+                    self.minimize_candidate = None
+                self.toolbar.hide(minimized)
+                self.visible_client = self.geometry = None
+                self.animating = bool(self.toolbar.departure_end)
+                return
             if self.geometry:
                 if self.visible_client and self.motion and self.enabled and self.taskbar_dot() is not None:
                     self.departure = MinimizeFlight(
@@ -565,6 +592,26 @@ class DesktopIsland:
             ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0)
             self.motion = bool(enabled.value)
             self.theme_check = now + 3
+        if self.toolbar:
+            # Send endpoints only. WebView2 owns all intermediate frames,
+            # including the compact/expanded state and the flight silhouette.
+            self.minimize_candidate = None
+            left, top, right, bottom = rect
+            key, inset = self.sidebar
+            if key == self.layout_target and inset < right - left - 160 * scale:
+                left += round(inset)
+            self.rect = left, top, right, bottom
+            field_key, field, sampled = self.composer
+            dock = None
+            if (field and field_key == self.layout_target and now - sampled < 2
+                    and self.anchor == DEFAULT_ANCHOR):
+                dock = composer_dock(bottom-top, field[0], field[1], scale)
+            self.geometry = (left, top), scale
+            self.visible_client = self.checked
+            self.animating = False
+            self.toolbar.follow(rect, scale, dock, field[2] if dock else 0, self.motion)
+            return
+        # Standalone preview without WebView2.
         if self.last_id != identity:
             self.last_id = identity
             self.down = None

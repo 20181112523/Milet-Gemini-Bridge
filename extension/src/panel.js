@@ -991,7 +991,8 @@ function renderDesktopBar() {
   const modeTag = info?.mode ? " · " + info.mode : "";
   const lifecycleKey = `desktop.lifecycle.${lifecycle}`;
   const lifecycleLabel = t(lifecycleKey) !== lifecycleKey ? t(lifecycleKey) : lifecycle;
-  const lifecycleText = lifecycleLabel + (isRunningOrStarting ? modeTag : "");
+  const lifecycleText = (lifecycle === "running" && typeof info?.connected === "boolean"
+    ? t(info.connected ? "desktop.connected" : "desktop.waiting") : lifecycleLabel) + (isRunningOrStarting ? modeTag : "");
   if (lifecycleEl) {
     lifecycleEl.dataset.state = lifecycle;
     lifecycleEl.textContent = lifecycleText;
@@ -1629,7 +1630,10 @@ function startPanel() {
   });
 }
 
-if (IS_DESKTOP && new URLSearchParams(location.search).get("drawer") === "1") {
+if (IS_DESKTOP && new URLSearchParams(location.search).get("toolbar") === "1") {
+  document.documentElement.dataset.drawer = "toolbar";
+  import("./desktop_drawer.js").then(({ mountToolbar }) => mountToolbar());
+} else if (IS_DESKTOP && new URLSearchParams(location.search).get("drawer") === "1") {
   import("./desktop_drawer.js").then(({ mountDrawer }) => mountDrawer(serviceSection()));
 } else {
   startPanel();

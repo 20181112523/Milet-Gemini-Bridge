@@ -6,6 +6,8 @@ from pathlib import Path
 
 import httpx
 
+from gemini_bridge.control_store import Store, client_connected, pending_connection_names
+from gemini_bridge.owner_auth import secret_connection_id
 from gemini_bridge.service import build_app
 
 
@@ -15,8 +17,8 @@ class SecretUrlProbeTests(unittest.IsolatedAsyncioTestCase):
     path = "/mcp/" + secret
 
     @asynccontextmanager
-    async def client_for(self, mode):
-        state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+    async def client_for(self, mode, state=None):
+        state = state or Path(self.enterContext(tempfile.TemporaryDirectory()))
         (state / "projects.json").write_text('{"projects":{}}', encoding="utf-8")
         app = build_app(state, 47646, self.origin, nonce="test", plugins=[],
                         auth_mode=mode, secret_token=self.secret if mode == "secret-url" else None)
@@ -24,6 +26,42 @@ class SecretUrlProbeTests(unittest.IsolatedAsyncioTestCase):
             transport=httpx.ASGITransport(app=app), base_url=self.origin,
         ) as client:
             yield app, client
+
+    async def test_only_successful_rpc_confirms_each_run_and_prompts_once(self):
+        state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cid = secret_connection_id(self.secret)
+        headers = {"Accept": "application/json, text/event-stream"}
+        rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+
+        for run in range(2):
+            async with self.client_for("secret-url", state) as (_, client):
+                store = Store(state / "control.sqlite3")
+                await client.get(self.path)
+                await client.head(self.path)
+                await client.post(self.path[:-1], headers=headers, json=rpc)
+                await client.post(self.path, headers={**headers, "Origin": "null"}, json=rpc)
+                await client.post(self.path, headers=headers, content=b"{")
+                await client.post(self.path, headers=headers, json={
+                    "jsonrpc": "2.0", "method": "notifications/initialized",
+                })
+                error = await client.post(self.path, headers=headers, json={**rpc, "method": "unknown"})
+                self.assertIn("error", error.json())
+                self.assertFalse(client_connected(state, self.origin))
+                self.assertEqual(store.dashboard(self.origin)["connections"], [])
+                self.assertEqual(pending_connection_names(state, self.origin), {})
+
+                for result in await asyncio.gather(*(
+                    client.post(self.path, headers=headers, json=rpc) for _ in range(2)
+                )):
+                    self.assertIn("result", result.json())
+                self.assertTrue(client_connected(state, self.origin))
+                connections = store.dashboard(self.origin)["connections"]
+                self.assertEqual([link["id"] for link in connections], [cid])
+                self.assertEqual(list(pending_connection_names(state, self.origin)), [] if run else [cid])
+                if not run:
+                    store.set_connection_name(self.origin, cid, "Office")
+                else:
+                    self.assertEqual(connections[0]["label"], "Office")
 
     async def test_link_probes_before_and_after_handshake(self):
         async with self.client_for("secret-url") as (_, client):

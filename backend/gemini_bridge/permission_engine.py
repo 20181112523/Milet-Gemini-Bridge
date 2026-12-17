@@ -92,7 +92,7 @@ class ProtectedMCP(FastMCP):
 
 
 class Permissions:
-    def __init__(self, mcp, projects, auth, path, plugins, *, approval_wait: float | None = None):
+    def __init__(self, mcp, projects, auth, path, plugins, *, approval_wait: float | None = None, private_cid=None):
         self.mcp, self.projects, self.auth = mcp, projects, auth
         self.approval_wait = approval_wait
         self.instance = auth.issuer
@@ -106,7 +106,8 @@ class Permissions:
         self.background_jobs = set()
         self.links = None
         self.sync_links()
-        self.store.register_catalog(self.instance, dict(projects.config, plugins=plugins.metadata, capabilities=plugins.capabilities), self.links)
+        self.store.register_catalog(self.instance, dict(projects.config, plugins=plugins.metadata, capabilities=plugins.capabilities),
+                                    self.links, private_cid=private_cid)
 
         @mcp.tool(annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False))
         def approval_status(id: str) -> dict:

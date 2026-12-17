@@ -123,7 +123,7 @@ class IslandActivity:
             # timestamp also prevents replaying stale calls after a UI restart.
             with closing(sqlite3.connect(self.uri, uri=True, timeout=0.03)) as db:
                 self.connected = db.execute(
-                    "SELECT 1 FROM current_links WHERE instance=? LIMIT 1", (instance,)
+                    "SELECT 1 FROM connected_links WHERE instance=? LIMIT 1", (instance,)
                 ).fetchone() is not None
                 row = db.execute(
                     """WITH latest AS (

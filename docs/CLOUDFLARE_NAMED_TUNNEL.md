@@ -2,9 +2,9 @@
 
 > **English summary below** | **简体中文**
 
-当你使用默认的免费临时隧道（`gemini-bridge tunnel` / `trycloudflare.com`）遇到 **HTTP 429 限流**（常见于共享代理/机场出口 IP）时，`gemini-bridge tunnel` 已内置**自动降级到 `localhost.run` SSH 临时隧道**（也可通过 `--tunnel-provider localhost.run` 直接指定），可满足快速恢复连接的需求。
+Cloudflare 临时隧道遇到 **HTTP 429 限流** 时，请稍后重试。桌面端会在隧道断开后自动重连，验证新网址可用后提醒你更新 Gemini。
 
-但如果你希望**公网 HTTPS 域名永久固定**、不再受临时隧道重启换址影响（无需每次重启都在 Gemini 中更新 `/mcp` 地址与重新 `approve`），推荐使用 **Cloudflare Named Tunnel（固定域名隧道）**。Named Tunnel 走你自己的 Cloudflare 账号配额，**无 429 匿名限流，且域名永久不变**。
+如果你希望**公网 HTTPS 域名永久固定**、不再受临时隧道重启换址影响（无需每次重启都在 Gemini 中更新 `/mcp` 地址与重新 `approve`），推荐使用 **Cloudflare Named Tunnel（固定域名隧道）**。固定域名隧道使用你自己的 Cloudflare 账户和域名。
 
 ---
 
@@ -107,9 +107,9 @@ gemini-bridge tunnel --tunnel-token "eyJhIjoi..." --origin "https://bridge.examp
 
 # Cloudflare Named Tunnel (CFNT) Guide (English)
 
-When Quick Tunnel (`trycloudflare.com`) hits **HTTP 429 rate limits** (common behind shared VPN/proxy exit IPs), `gemini-bridge tunnel` automatically falls back to a temporary **`localhost.run` SSH tunnel** for quick recovery (or you can select it directly with `--tunnel-provider localhost.run`).
+If Cloudflare Quick Tunnel returns **HTTP 429**, wait before trying again. After a tunnel drops, the desktop app retries and notifies you when a changed URL is reachable.
 
-For a **permanent custom HTTPS domain** that never hits anonymous 429 limits and survives restarts without updating `/mcp` or re-pairing Gemini, use a **Cloudflare Named Tunnel** instead.
+Use a **Cloudflare Named Tunnel** with your own domain to keep the same URL across restarts.
 
 ## Prerequisites
 

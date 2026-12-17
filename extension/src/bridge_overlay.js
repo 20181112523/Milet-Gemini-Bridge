@@ -2409,6 +2409,7 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   background: var(--ok);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 20%, transparent);
 }
+.gb-dot[data-s="waiting"] { background: var(--warn); }
 .gb-dot[data-s="calling"] {
   background: var(--cobalt);
   animation: gb-live-pulse 1.5s ease-out infinite;
@@ -5506,6 +5507,13 @@ export function isExtensionContextInvalidated(err) {
 
 export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode = "closed" }) {
   const desktop = transport.mode === "desktop";
+  const toolbarOnly = desktop && transport.toolbarOnly;
+  let toolbarLayout = null;
+  let toolbarFlight = null;
+  let boundsFrame = 0;
+  let lastBounds = "";
+  let connectorVersion = 0;
+  let readingConnector = false;
   const state = {
     theme,
     dashboard: null,
@@ -5672,7 +5680,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         localStorage.setItem("gemini_bridge_connector_name", cleaned);
       } catch {}
     }
-    if (effectiveConnectorName() !== previousName) scanWebConsent();
+    if (!desktop && effectiveConnectorName() !== previousName) scanWebConsent();
   }
 
   let unsubConnectorStorage = null;
@@ -5712,6 +5720,27 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       renderTop();
       renderBottom();
     });
+  }
+
+  if (toolbarOnly && !unsubConnectorStorage) {
+    const onStorage = (e) => {
+      if (destroyed) return;
+      if (e.key === "gb.desktop.connection") {
+        state.preferredConnectionId = e.newValue || "";
+        state.selectedConnectionId = "";
+        syncPolicySelection(true);
+        renderBottom();
+        return;
+      }
+      if (e.key !== "gemini_bridge_connector_name") return;
+      state.connectorName = normalizeConnectorName(e.newValue || "");
+      state.connectorDraftActive = false;
+      connectorVersion++;
+      renderBottom();
+      readDesktopConnector();
+    };
+    window.addEventListener("storage", onStorage);
+    unsubConnectorStorage = () => window.removeEventListener("storage", onStorage);
   }
 
   // 注入轻量接管隐藏样式：被正上方流光卡片接管的原卡直接不占位置，点击瞬间离屏实体盒确保事件生效；
@@ -5772,6 +5801,24 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   topStyle.textContent = OVERLAY_CSS;
   const bottomStyle = document.createElement("style");
   bottomStyle.textContent = OVERLAY_CSS;
+  if (toolbarOnly) {
+    bottomHost.style.visibility = "hidden";
+    bottomStyle.textContent += `
+      .gb-root .gb-bar-left {overflow:hidden}
+      .gb-root .gb-brand-pill[role="button"] {cursor:pointer}
+      .gb-root .gb-island-extra .gb-bar-btn-text-cap {max-width:90px}
+      .gb-toolbar-message {overflow:hidden;text-overflow:ellipsis;color:var(--danger)}
+      .gb-toolbar-message[data-tone="ok"] {color:var(--ok)}
+      @media(max-width:440px) {
+        .gb-bar .gb-bar-btn-text-cap,.gb-bar-records-hint {display:none}
+        .gb-root .gb-bar-right {gap:0}
+      }
+      @media(max-width:320px) {
+        .gb-root .gb-bar-shell .gb-bar {padding-inline:6px;gap:2px}
+        .gb-root .gb-bar-btn {padding-inline:4px}
+      }
+    `;
+  }
 
   const topRoot = el("div", { class: "gb-root", "data-theme": state.theme });
   const bottomRoot = el("div", { class: "gb-root", "data-theme": state.theme });
@@ -5780,6 +5827,43 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   topShadow.append(topStyle, topRoot);
   bottomShadow.append(bottomStyle, bottomRoot);
+
+  if (toolbarOnly && transport.moveAnchor) {
+    // Screen coordinates remain stable as the host moves under the pointer.
+    // Capture only after crossing the threshold so a records click stays a click.
+    let drag = null;
+    let suppressClick = false;
+    bottomRoot.addEventListener("pointerdown", event => {
+      suppressClick = false;
+      if (event.button !== 0 || event.target?.closest?.("button") || !event.isPrimary) return;
+      drag = { id: event.pointerId, x: event.screenX, y: event.screenY, moving: false };
+    });
+    bottomRoot.addEventListener("pointermove", event => {
+      if (!drag || event.pointerId !== drag.id || !(event.buttons & 1)) return;
+      const dx = event.screenX - drag.x, dy = event.screenY - drag.y;
+      if (!drag.moving && Math.hypot(dx, dy) < 4) return;
+      if (!drag.moving) {
+        bottomRoot.setPointerCapture(event.pointerId);
+        drag.moving = true;
+        suppressClick = true;
+      }
+      drag.x = event.screenX;
+      drag.y = event.screenY;
+      if (dx || dy) transport.moveAnchor(dx, dy, false);
+    });
+    const finish = event => {
+      if (!drag || event.pointerId !== drag.id) return;
+      if (drag.moving) transport.moveAnchor(0, 0, true);
+      drag = null;
+    };
+    bottomRoot.addEventListener("pointerup", finish);
+    bottomRoot.addEventListener("pointercancel", finish);
+    bottomRoot.addEventListener("lostpointercapture", finish);
+    bottomRoot.addEventListener("click", event => {
+      if (suppressClick && event.detail) event.stopPropagation();
+      suppressClick = false;
+    }, true);
+  }
 
   // 阻止浮窗内输入框按键继续向宿主页冒泡（防止关闭态 Shadow DOM 触发宿主页快捷键抢焦点）
   const isolateEditableKeys = (rootNode) => {
@@ -6097,12 +6181,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   function showToast(text, tone = "info") {
     state.toast = { text, tone };
-    renderTop();
+    if (toolbarOnly) renderBottom();
+    else renderTop();
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       if (destroyed) return;
       state.toast = null;
-      renderTop();
+      if (toolbarOnly) renderBottom();
+      else renderTop();
     }, 3000);
   }
 
@@ -6151,6 +6237,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function openOrToggleDrawer(tab) {
+    if (toolbarOnly) return transport.openTab(tab);
     state.confirmDesktopAuth = null;
     if (desktop && tab === "setup") {
       transport.openService?.();
@@ -6397,6 +6484,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function isConnectorActiveNow() {
+    if (toolbarOnly) return state.connectorDraftActive;
     if (state.connectorDraftActive) return true;
     const curPath = location.pathname || "/";
     if (!isHomeUrlPath(curPath)) {
@@ -6566,7 +6654,70 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return state.noteCountDisplay;
   }
 
+  // The toolbar WebView cannot inspect Gemini's composer DOM. Only a confirmed
+  // native read can light the checkmark; ignore reads older than a user action.
+  async function readDesktopConnector() {
+    if (readingConnector || state.activatingConnector) return;
+    const version = connectorVersion;
+    readingConnector = true;
+    let active = false;
+    try {
+      const cid = state.selectedConnectionId;
+      const result = await transport.connectorState(effectiveConnectorName(), cid);
+      if (cid !== state.selectedConnectionId) return;
+      const path = result?.chatPath;
+      // Issuance alone is not activation. Also require confirmation in the current chat.
+      const registered = result?.sent && path && cid && !isHomeUrlPath(path) &&
+        !state.deactivatedChatPaths.has(`/${cid}${path}`);
+      active = Boolean(result?.available && (result.active || registered));
+    } catch {
+      // The foreground app may have changed between the poll and the UIA read.
+    } finally {
+      readingConnector = false;
+    }
+    if (destroyed || connectorVersion !== version || active === state.connectorDraftActive) return;
+    state.connectorDraftActive = active;
+    if (active) triggerActivateMorph();
+    renderBottom();
+  }
+
+  async function updateDesktopConnector(name, active) {
+    if (state.activatingConnector) return { status: "busy" };
+    const version = ++connectorVersion;
+    state.activatingConnector = true;
+    state.toast = null;
+    renderBottom();
+    try {
+      const cid = state.selectedConnectionId;
+      const result = await transport.setConnector(name, active, cid);
+      if (destroyed || version !== connectorVersion || cid !== state.selectedConnectionId) return;
+      if (!result?.available || result.active !== active) {
+        throw new Error(result?.message || tr(result?.available ? "overlay.toastActivateFailed" : "overlay.toastNoEditor"));
+      }
+      if (result.chatPath && !isHomeUrlPath(result.chatPath)) {
+        const key = `/${state.selectedConnectionId}${result.chatPath}`;
+        if (active) state.deactivatedChatPaths.delete(key);
+        else state.deactivatedChatPaths.add(key);
+        persistPathSet(DEACTIVATED_PATHS_KEY, state.deactivatedChatPaths);
+      }
+      state.connectorDraftActive = active;
+      if (active) triggerActivateMorph();
+      if (result.ticketError) showToast(result.ticketError, "error");
+      else if (result.ticketFilled) showToast(tr("overlay.toastTokenFilled"), "ok");
+      return { status: active ? "activated" : "deactivated" };
+    } catch (err) {
+      if (!destroyed && version === connectorVersion) {
+        showToast(err?.message || tr("overlay.toastActivateFailed"), "error");
+      }
+      return { status: "failed" };
+    } finally {
+      state.activatingConnector = false;
+      if (!destroyed) renderBottom();
+    }
+  }
+
   function syncConnectorActiveState(triggerRender = true) {
+    if (desktop) return state.connectorDraftActive;
     const prev = isConnectorActiveNow();
     const editor = findComposerEditor(document, cachedFound?.pill || null);
     const inDraft = Boolean(editor && hasConnectorMentionInEditor(editor, effectiveConnectorName()));
@@ -6585,6 +6736,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function triggerDeactivateConnector() {
+    if (toolbarOnly) return updateDesktopConnector(effectiveConnectorName(), false);
     const targetName = effectiveConnectorName();
     const curPath = location.pathname || "/";
     const res = deactivateGeminiConnector({
@@ -6609,6 +6761,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   async function triggerActivateConnector(overrideName = "") {
     if (state.activatingConnector) return { status: "busy" };
     const targetName = normalizeConnectorName(overrideName) || effectiveConnectorName();
+    if (toolbarOnly) return updateDesktopConnector(targetName, true);
     state.activatingConnector = true;
     const activationPath = location.pathname;
     const activationCid = state.selectedConnectionId;
@@ -7142,7 +7295,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function persistDockState(rect, isHome, force = false) {
-    if (!rect || cachedFound?.explicit) return;
+    if (desktop || !rect || cachedFound?.explicit) return;
     const sig = `${Math.round(rect.left)}:${Math.round(rect.top)}:${Math.round(rect.width)}:${isHome ? 1 : 0}`;
     if (!force && sig === lastSavedHandoffSig) return;
     lastSavedHandoffSig = sig;
@@ -7213,7 +7366,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const shrinking = Boolean(lastStableRect && width < lastStableRect.width - 4);
     const oldCenter = lastStableRect && lastStableRect.left + lastStableRect.width / 2;
     const center = left + width / 2;
-    if (lastStableRect && !shuttleState.active && !prefersReducedMotion() &&
+    if (lastStableRect && !shuttleState.active && !prefersReducedMotion() && toolbarLayout?.motion !== false &&
         Math.abs(lastStableRect.top - top) <= 1 && (horizontal || Math.abs(oldCenter - center) > 2)) {
       moveHorizontal(oldCenter, center);
     } else stopHorizontal();
@@ -7285,6 +7438,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function resolveLiveTarget(targetIsHome) {
+    if (toolbarOnly && toolbarLayout) {
+      const { cx, top, width, left, right, above } = toolbarLayout;
+      const w = targetIsHome
+        ? measureIslandWidth(width, !state.islandExpanded && !hasUrgentIslandActivityNow())
+        : width;
+      return { cx: Math.max(left + w/2, Math.min(cx, right - w/2)), top,
+        width: w, pillSettled: true, aboveComposer: above };
+    }
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     let found = cachedFound;
@@ -7511,9 +7672,89 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     shuttleState.rafId = requestAnimationFrame(step);
   }
 
+  // Only the current capsule accepts pointer input. The native host gets
+  // geometry, never animation frames or a copy of the rendered pixels.
+  function trackToolbarBounds() {
+    if (!transport.reportBounds || boundsFrame || !toolbarLayout) return;
+    let last = -Infinity;
+    const sample = ts => {
+      boundsFrame = 0;
+      if (destroyed || !toolbarLayout || toolbarFlight) return;
+      const moving = shuttleState.active || horizontal || bottomHost.getAnimations?.().length;
+      if (!moving || ts - last >= 32) {
+        last = ts;
+        const rect = bottomRoot.querySelector(".gb-bar")?.getBoundingClientRect();
+        const dot = bottomRoot.querySelector(".gb-dot")?.getBoundingClientRect();
+        if (rect && rect.width > 0) {
+          const values = [rect.left, rect.top, rect.width, rect.height,
+            dot?.width ? dot.left + dot.width / 2 : rect.left + rect.width / 2].map(Math.round);
+          const key = [toolbarLayout.id, ...values].join(",");
+          if (lastBounds !== key) {
+            lastBounds = key;
+            transport.reportBounds(toolbarLayout.id, ...values);
+          }
+        }
+      }
+      if (moving) boundsFrame = requestAnimationFrame(sample);
+    };
+    boundsFrame = requestAnimationFrame(sample);
+  }
+
+  function setToolbarLayout(layout) {
+    if (!toolbarOnly || destroyed) return;
+    toolbarFlight?.cancel();
+    toolbarFlight = null;
+    if (layout?.depart) {
+      cancelShuttle();
+      const r = bottomHost.getBoundingClientRect();
+      const left = r.left + layout.offsetX, top = r.top + layout.offsetY;
+      const dx = layout.x - left - r.width / 2;
+      const dy = layout.y - top - r.height / 2;
+      toolbarFlight = bottomHost.animate([0, .25, .5, .75, 1].map(t => {
+        const p = t*t*(3-2*t), bend = .34*p*(1-p);
+        return { transform: `translate3d(${left + dx*(p+bend)}px,${top + dy*(p-bend)}px,0) scale(${1-p-bend},${1-p+bend})` };
+      }), { duration: 400, fill: "forwards" });
+      return;
+    }
+    const previous = toolbarLayout;
+    toolbarLayout = layout;
+    if (!layout || layout.reset) {
+      cancelShuttle();
+      lastStableRect = null;
+      lastBounds = "";
+      state.islandExpanded = islandHovered = false;
+      clearTimeout(islandHoverTimer);
+      if (!layout) {
+        bottomHost.style.visibility = "hidden";
+        return;
+      }
+    }
+    lastIsHomeMode = layout.home;
+    if (lastStableRect && previous?.home !== layout.home && layout.motion && !prefersReducedMotion()) {
+      startIslandShuttle(layout.home);
+    } else if (!shuttleState.active) {
+      if (!lastStableRect || previous?.home !== layout.home) renderBottom(true);
+      syncAnchors(false);
+    }
+    trackToolbarBounds();
+  }
+
   function syncAnchors(forceRescan = false) {
     if (desktop) {
-      // The native Gemini island already owns the toolbar. Mount only its drawer here.
+      // Keep the two native WebViews mutually exclusive.
+      if (toolbarOnly) {
+        if (!bottomHost.parentElement) document.body.append(bottomHost);
+        if (!toolbarLayout || shuttleState.active || toolbarFlight) return;
+        const target = resolveLiveTarget(toolbarLayout.home);
+        const left = Math.round(target.cx - target.width / 2);
+        const { top, width } = target;
+        applyBottomRestStyle({ left, top, width, zIndex: SHUTTLE_Z,
+          withTransition: Boolean(lastStableRect && toolbarLayout.motion && toolbarLayout.home && lastStableRect.top === top) });
+        bottomHost.style.visibility = "visible";
+        lastStableRect = { left, top, width };
+        trackToolbarBounds();
+        return;
+      }
       if (!topHost.parentElement) document.body.append(topHost);
       // The native host sizes its viewport from this element. Avoid a resize feedback loop.
       topRoot.style.setProperty("--gb-top-max-h", "584px");
@@ -7875,7 +8116,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.policyDirty = false;
       return;
     }
-    const curPath = location.pathname || "/";
+    const curPath = currentChatPath();
     const curSess = currentChatSession(dash);
     const sessionKey = `${state.selectedConnectionId}\0${curPath}`;
     const serverSessionProject =
@@ -8002,7 +8243,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.noteSubmitting = true;
     renderTop();
     try {
-      const curPath = location.pathname || "/";
+      const curPath = currentChatPath();
       const curSess = currentChatSession(state.dashboard);
       const useSessionScope = Boolean(!isHomeUrlPath(curPath) && curSess && state.noteScope !== "global");
       const targetCid = useSessionScope
@@ -8044,22 +8285,25 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
   }
 
+  function currentChatPath(dash = state.dashboard) {
+    return desktop ? dash?.desktopChatPath || "/" : location.pathname || "/";
+  }
+
   function currentChatSession(dash = state.dashboard) {
-    if (desktop) return null;
     const cid = state.selectedConnectionId || dash?.connections?.[0]?.id || "";
-    const curPath = location.pathname || "/";
+    const curPath = currentChatPath();
     if (!cid || isHomeUrlPath(curPath)) return null;
     const list = Array.isArray(dash?.chatSessions) ? dash.chatSessions : [];
     const session = list.find((s) => s.cid === cid && s.path === curPath);
     // 不同连接的私人助理都使用同一个路由，不能只凭路径套用另一连接的项目或模式。
-    if (session || isAgentUrlPath(curPath)) return session || null;
+    if (desktop || session || isAgentUrlPath(curPath)) return session || null;
     return list.find((s) => s.path === curPath) || null;
   }
 
   async function submitSessionMode(mode) {
     const dash = state.dashboard;
     const cid = state.selectedConnectionId || dash?.connections?.[0]?.id || "";
-    const curPath = location.pathname || "/";
+    const curPath = currentChatPath();
     if (!cid || isHomeUrlPath(curPath) || state.sessionModeSaving || typeof transport.setSessionMode !== "function") {
       return;
     }
@@ -8082,7 +8326,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function canBindSessionProject() {
-    return Boolean(!desktop && state.selectedConnectionId && state.dashboard?.capabilities?.sessionProjects &&
+    return Boolean((!desktop || currentChatSession()) && state.selectedConnectionId && state.dashboard?.capabilities?.sessionProjects &&
       typeof transport.setSessionProject === "function");
   }
 
@@ -8099,7 +8343,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (state.sessionProjectSaving) return;
     const dash = state.dashboard;
     const cid = state.selectedConnectionId;
-    const curPath = location.pathname || "/";
+    const curPath = currentChatPath();
     const targetProject = projectId || null;
     const fallbackDefaultId = () =>
       (dash?.projects?.find((p) => p.isDefault) ?? dash?.projects?.[0])?.id || "";
@@ -8133,7 +8377,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     try {
       const updated = await transport.setSessionProject(sessCid, draftPath || curPath, targetProject);
       rememberSessionProject(updated);
-      if (!destroyed && (location.pathname || "/") === curPath && state.selectedConnectionId === cid) {
+      if (!destroyed && currentChatPath() === curPath && state.selectedConnectionId === cid) {
         if (draftPath) {
           state.pendingSessionProject = targetProject
             ? { cid, path: curPath, project: targetProject }
@@ -9414,7 +9658,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         const summary = describePolicySummary(effectivePolicy, project, installedPlugins);
         const simpleMode = summary.mode;
 
-        if (!desktop && dash?.capabilities?.sessionModes && typeof transport.setSessionMode === "function") {
+        if ((!desktop || currentChatSession(dash)) && dash?.capabilities?.sessionModes && typeof transport.setSessionMode === "function") {
           const curSess = currentChatSession(dash);
           const curMode = curSess?.mode || "inherit";
           const canSwitch = Boolean(curSess) && !state.sessionModeSaving;
@@ -9833,7 +10077,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               text: tr("overlay.connNameBoxHint", { name: defaultConnectorName }),
             }),
           ]);
-          if (!desktop) adv.append(connectorBox);
+          adv.append(connectorBox);
 
           // 界面语言切换（与侧边栏、桌面托盘和后端共享偏好）
           const langSel = el("select", {
@@ -9975,7 +10219,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         renderTop();
       });
 
-      const curPath = location.pathname || "/";
+      const curPath = currentChatPath();
       const curSess = currentChatSession(dash);
       const canScopeSession = Boolean(!isHomeUrlPath(curPath) && curSess);
       const effectiveScope = canScopeSession && state.noteScope !== "global" ? "session" : "global";
@@ -10604,6 +10848,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function renderTop() {
+    if (toolbarOnly) return;
     // Preserve the last painted request for the reverse animation.
     if (state.reviewClosing) return;
     const activeEl = topRoot.getRootNode?.()?.activeElement;
@@ -11060,7 +11305,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function renderBottom(skipSync = false) {
-    if (desktop || transport.reviewOnly) return;
+    if ((desktop && !toolbarOnly) || transport.reviewOnly) return;
     const dash = state.dashboard;
     const contextInvalidated = isExtensionContextInvalidated(state.transportError);
     const svcState = state.transportError
@@ -11079,8 +11324,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         (active.length > 0 && !state.cardMinimized) ||
         (state.detectedConsentCards.length > 0 && !state.webCardMinimized)
     );
+    const needsPair =
+      svcState === "ready" &&
+      dash?.enforcement === "active" &&
+      (dash?.connections?.length ?? 0) === 0;
     const dotState = contextInvalidated
       ? "reload"
+      : needsPair ? "waiting"
       : svcState === "ready" && mcpSignal.active
         ? mcpSignal.risk === "high"
           ? "calling-high"
@@ -11089,7 +11339,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             : "calling"
         : svcState;
 
-    const islandMode = !desktop && !cachedFound?.explicit && lastIsHomeMode;
+    const islandMode = toolbarOnly ? Boolean(toolbarLayout?.home) : !cachedFound?.explicit && lastIsHomeMode;
     const visualIsland = shuttleState.active && shuttleState.holdFrames > 0 ? !shuttleState.targetIsHome : islandMode;
     const hasUrgentIslandActivity = Boolean(
       (mcpSignal.active && !mcpSignal.passiveGlow) ||
@@ -11113,6 +11363,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const statusDotEl = el("span", {
       class: "gb-dot",
       "data-s": dotState,
+      title: svcState !== "ready" ? null : needsPair ? tr("desktop.waiting")
+        : tr("desktop.connected") + " · " + tr(isConnectorActiveNow() ? "desktop.active" : "desktop.inactive"),
       "data-absorb": dotAbsorbing ? "true" : null,
     });
     const statusTextEl = contextInvalidated
@@ -11124,7 +11376,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           : null;
 
     const midExtras = [];
-    if (mcpSignal.active && mcpSignal.label) {
+    if (toolbarOnly && state.toast) {
+      midExtras.push(el("span", { class: "gb-toolbar-message", "data-tone": state.toast.tone, role: "status", text: state.toast.text, title: state.toast.text }));
+    } else if (mcpSignal.active && mcpSignal.label) {
       const livePill = el(
         "span",
         {
@@ -11166,11 +11420,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
     }
 
-    const needsPair =
-      svcState === "ready" &&
-      dash?.enforcement === "active" &&
-      (dash?.connections?.length ?? 0) === 0;
-
     if (contextInvalidated) {
       const reloadBtn = el(
         "button",
@@ -11194,9 +11443,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           type: "button",
           class: "gb-bar-btn",
           "data-tone": "cobalt",
+          "data-action": "open-setup",
           "data-active": String(state.drawerTab === "setup"),
         },
-        [svgIcon("terminal", 12), el("span", { text: needsPair ? tr("overlay.barPairGemini") : tr("overlay.barConnectLocal") })]
+        [svgIcon("terminal", 12), el("span", { text: needsPair ? tr(toolbarOnly ? "desktop.waiting" : "overlay.barPairGemini") : tr("overlay.barConnectLocal") })]
       );
       guideBtn.addEventListener("click", () => openOrToggleDrawer("setup"));
       midExtras.push(el("span", { class: "gb-bar-sep", "aria-hidden": "true" }), guideBtn);
@@ -11210,6 +11460,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         text: tr("overlay.barPendingCount", { count: active.length }),
       });
       pendingBtn.addEventListener("click", () => {
+        if (toolbarOnly) {
+          const pending = active.find(item => item.status === "pending");
+          return transport.openTab(pending ? `approval:${pending.id}` : "records");
+        }
         state.cardMinimized = !state.cardMinimized;
         renderAll();
       });
@@ -11241,6 +11495,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (svcState === "ready" && !needsPair) {
       const isActivated = isConnectorActiveNow();
       const targetConnName = effectiveConnectorName();
+      const canFillTicket = dash?.capabilities?.sessionTickets && (toolbarOnly ? transport.supportsTickets : transport.chatTicket);
       const compactActivated = isActivated && !state.activatingConnector;
       const morphElapsed = state.activateMorph
         ? Math.max(0, performance.now() - state.activateMorph.startedAt)
@@ -11279,7 +11534,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           disabled: state.activatingConnector,
           title: isActivated
             ? tr("overlay.barActivatedTitle", { name: targetConnName })
-            : dash?.capabilities?.sessionTickets
+            : canFillTicket
               ? tr("overlay.barActivateWithTicketTitle")
               : tr("overlay.barAttachTitle", { name: targetConnName }),
           "aria-label": isActivated ? tr("overlay.barDeactivateAria", { name: targetConnName }) : tr("overlay.barActivateAria", { name: targetConnName }),
@@ -11290,12 +11545,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         activateBtn.style.animationDelay = `-${(morphElapsed / 1000).toFixed(3)}s`;
       }
       activateBtn.addEventListener("click", (event) => {
-        if (transport.mode === "extension" && dash?.capabilities?.sessionTickets && !event.isTrusted) return;
+        if ((toolbarOnly || (transport.mode === "extension" && dash?.capabilities?.sessionTickets)) && !event.isTrusted) return;
         if (isConnectorActiveNow()) triggerDeactivateConnector();
         else triggerActivateConnector();
       });
-      if (!desktop) right.append(activateBtn);
-      if (!desktop && dash?.capabilities?.sessionTickets && transport.chatTicket) {
+      right.append(activateBtn);
+      if (canFillTicket) {
         const fill = el(
           "button",
           {
@@ -11309,7 +11564,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           [svgIcon("key", 13)]
         );
         fill.addEventListener("click", (event) => {
-          if (transport.mode === "extension" && !event.isTrusted) return;
+          if ((toolbarOnly || transport.mode === "extension") && !event.isTrusted) return;
+          if (toolbarOnly) return triggerActivateConnector();
           const pathname = location.pathname;
           const cid = state.selectedConnectionId;
           triggerActivateConnector()
@@ -11325,7 +11581,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
 
       if (typeof transport.enqueueNote === "function") {
-        const curBarPath = location.pathname || "/";
+        const curBarPath = currentChatPath();
         const queuedNotes = (Array.isArray(dash?.ownerNotes) ? dash.ownerNotes : []).filter((n) => {
           if (n.status !== "queued") return false;
           if (n.scope === "session" && n.sessionPath && !isHomeUrlPath(curBarPath)) {
@@ -11445,6 +11701,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const brandPill = el("span", { class: "gb-brand-pill", title: brandTitle }, [
         el("span", { text: "Gemini Bridge" }),
       ]);
+      if (toolbarOnly && svcState === "ready" && !needsPair) {
+        brandPill.setAttribute("role", "button");
+        brandPill.setAttribute("tabindex", "0");
+        brandPill.setAttribute("title", tr("overlay.barRecordsClickTitle"));
+        brandPill.addEventListener("click", () => openOrToggleDrawer("records"));
+        brandPill.addEventListener("keydown", event => {
+          if (event.key === "Enter" || event.key === " ") openOrToggleDrawer("records");
+        });
+      }
       const extraChildren = [statusDotEl, statusTextEl, ...midExtras];
       if (right.children.length > 0) {
         extraChildren.push(el("span", { class: "gb-island-sep", "aria-hidden": "true" }), right);
@@ -12148,6 +12413,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         if (destroyed || seq !== refreshSeq) return;
       } while (chatPath !== (location.pathname || "/") || projectWriteVersion !== state.sessionProjectWriteVersion);
       state.dashboard = dash;
+      if (toolbarOnly && dash.service?.state === "ready" && dash.connections?.length) readDesktopConnector();
       // 等待审批、活动列表时工具栏可能已可点击；先同步连接，避免激活途中从空 ID 切到默认连接。
       syncPolicySelection(resetDraft);
       if (dash.driveRootsLocked || dash.driveRootsAllowed) {
@@ -12299,7 +12565,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         const curSessForSig = currentChatSession(state.dashboard);
         const caps = state.dashboard?.capabilities ?? {};
         const nextSig = JSON.stringify({
-          path: location.pathname || "/",
+          path: currentChatPath(),
           lang: getLang(),
           err: state.transportError,
           st: state.dashboard?.service?.state,
@@ -12420,7 +12686,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   };
   document.addEventListener("keydown", onKeyDown);
 
-  const onResize = () => scheduleTrack(200, true);
+  const onResize = () => {
+    if (!desktop) return scheduleTrack(200, true);
+    if (toolbarOnly) syncAnchors(false);
+  };
   const onPopState = () => scheduleTrack(640, true);
   const onPageShow = () => scheduleTrack(640, true);
   const onPageHide = () => {
@@ -12667,6 +12936,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function destroyOverlay() {
+    if (boundsFrame) cancelAnimationFrame(boundsFrame);
+    toolbarFlight?.cancel();
     if (destroyed) return;
     destroyed = true;
     document.removeEventListener?.("gemini-bridge:overlay-replace", onOverlayReplace);
@@ -12741,6 +13012,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   return {
     refresh: (reset = false) => refreshAll(reset, false),
     setTheme,
+    setToolbarLayout,
     openDrawer: (tab, approvalId = null) => {
       state.confirmDesktopAuth = null;
       if (desktop) {
