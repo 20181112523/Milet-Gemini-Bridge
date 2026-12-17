@@ -510,7 +510,33 @@ def taskbar_reader():
             child = walker.GetNextSibling(child)
 
     cached = None
+    classic_list = None
+    classic_hwnd = None
     previous = None
+
+    def classic_apps_right(rebar):
+        nonlocal classic_list, classic_hwnd
+        sw = gui.FindWindowEx(rebar, 0, "MSTaskSwWClass", None)
+        tl = gui.FindWindowEx(sw, 0, "MSTaskListWClass", None) if sw else 0
+        rebar_left = gui.GetWindowRect(rebar)[0]
+        if not tl:
+            return rebar_left
+        if classic_list is None or classic_hwnd != tl:
+            classic_list = A.FromHandle(IntPtr(tl))
+            classic_hwnd = tl
+        rightmost = rebar_left
+        try:
+            child = walker.GetFirstChild(classic_list)
+            while child is not None:
+                br = child.Current.BoundingRectangle
+                if math.isfinite(br.Right) and math.isfinite(br.Left) and br.Right > br.Left:
+                    if br.Right > rightmost:
+                        rightmost = br.Right
+                child = walker.GetNextSibling(child)
+        except Exception:
+            classic_list = None
+            return rebar_left
+        return rightmost
 
     def read():
         nonlocal cached, previous
@@ -534,13 +560,14 @@ def taskbar_reader():
                 cached = None
                 return None
         else:
-            # Classic taskbar has no XAML repeater.
+            # Classic taskbar has no XAML repeater; ReBarWindow32 stretches to TrayNotifyWnd,
+            # so measure the rightmost button inside MSTaskListWClass instead.
             rebar = gui.FindWindowEx(bar, 0, "ReBarWindow32", None)
             if not rebar or gui.FindWindowEx(
                 bar, 0, "Windows.UI.Composition.DesktopWindowContentBridge", None
             ):
                 return None
-            apps = gui.GetWindowRect(rebar)[2]
+            apps = classic_apps_right(rebar)
         placement = slot(rect, tray_left, apps, scale)
         if not placement:
             return None

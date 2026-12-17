@@ -96,6 +96,13 @@
             <option value="tailscale">Tailscale Funnel</option>
           </select>
         </div>
+        <div id="desktop-tray-style-row" class="desktop-row">
+          <label for="desktop-tray-style" data-i18n="desktop.trayStyle">后台图标</label>
+          <select id="desktop-tray-style" class="desktop-input">
+            <option value="taskbar" data-i18n="desktop.trayStyleTaskbar">任务栏胶囊</option>
+            <option value="tray" data-i18n="desktop.trayStyleTray">系统托盘图标（不占任务栏）</option>
+          </select>
+        </div>
         <div id="desktop-tailscale-note" class="desktop-note" hidden>
           <span data-i18n="desktop.funnelNote">请在 Tailscale 客户端登录。启动后，Funnel 会通过公网 HTTPS 提供本机 MCP 服务。</span>
           <button id="desktop-tailscale-open" class="desktop-link-btn" type="button" hidden></button>

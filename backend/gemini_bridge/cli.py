@@ -826,6 +826,7 @@ def run_app(directory, args):
         "enablePower": bool(args.enable_power),
         "approvalWait": args.approval_wait,
         "tunnelProvider": args.tunnel_provider or os.environ.get("GEMINI_BRIDGE_TUNNEL_PROVIDER") or saved["tunnelProvider"],
+        "trayStyle": saved["trayStyle"],
     }
     controller = ServiceController(directory, initial_config)
     if not args.no_autostart:
