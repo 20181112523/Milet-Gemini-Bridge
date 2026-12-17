@@ -59,12 +59,23 @@
           <span id="desktop-collapse-pending" class="desktop-collapse-pending" hidden>0</span>
         </button>
         <div class="desktop-collapse-actions">
+          <button type="button" class="desktop-link-btn" id="connection-settings" hidden aria-expanded="false" aria-controls="desktop-bar-body"></button>
           <button id="desktop-quick-copy" class="desktop-chip-btn desktop-quick-copy" type="button" hidden title="复制 MCP 网址" data-i18n="desktop.quickCopy" data-i18n-title="desktop.quickCopyTitle">复制网址</button>
           <button type="button" class="desktop-chip-btn" id="desktop-close">×</button>
           <span id="desktop-bar-toggle-label" class="desktop-collapse-hint" aria-hidden="true" data-i18n="desktop.collapse">收起</span>
         </div>
       </div>
 
+      <div id="connection-overview" hidden>
+        <div role="status">
+          <h2 id="connection-heading"></h2>
+          <p id="connection-description"></p>
+        </div>
+        <div class="connection-buttons">
+          <button type="button" id="connection-next" class="desktop-btn primary" hidden></button>
+          <button type="button" id="connection-pair" class="desktop-link-btn" aria-expanded="false" aria-controls="desktop-pair-form" hidden data-i18n="desktop.enterCode">输入配对码</button>
+        </div>
+      </div>
       <div id="desktop-bar-body" class="desktop-bar-body">
         <label class="desktop-follow"><input type="checkbox" id="desktop-follow"><span data-i18n="desktop.followApp">跟随 Gemini 显示灵动岛</span></label>
         <div id="desktop-service-controls" class="desktop-service-controls" hidden>
@@ -78,6 +89,17 @@
           <button id="desktop-service-stop" class="desktop-btn danger" type="button" hidden data-i18n="desktop.stop">停止</button>
         </div>
 
+        <div id="desktop-provider-row" class="desktop-row">
+          <label for="desktop-provider" data-i18n="desktop.provider">公网隧道</label>
+          <select id="desktop-provider" class="desktop-input">
+            <option value="cloudflare">Cloudflare</option>
+            <option value="tailscale">Tailscale Funnel</option>
+          </select>
+        </div>
+        <div id="desktop-tailscale-note" class="desktop-note" hidden>
+          <span data-i18n="desktop.funnelNote">请在 Tailscale 客户端登录。启动后，Funnel 会通过公网 HTTPS 提供本机 MCP 服务。</span>
+          <button id="desktop-tailscale-open" class="desktop-link-btn" type="button" hidden></button>
+        </div>
         <div class="desktop-auth-row">
           <label class="desktop-check" title="生成 256 位随机私密 MCP 网址，无需外部浏览器 OAuth 跳转，支持官方 Gemini 桌面客户端直接绑定" data-i18n-title="desktop.compatAuthTitle">
             <input id="desktop-compat-auth" type="checkbox">

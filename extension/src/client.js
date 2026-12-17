@@ -181,6 +181,10 @@ export async function setAlwaysOnTop(enabled) {
   return realApi.setAlwaysOnTop(enabled);
 }
 
+export async function openTailscale() {
+  return IS_DESKTOP && realApi.openTailscale();
+}
+
 export async function openSkillFolder() {
   if (!IS_DESKTOP) return { ok: false };
   return realApi.openSkillFolder();

@@ -943,7 +943,7 @@ class DesktopUiTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 admin.remove("missing-ws")
 
-    def test_failed_run_cleans_up_created_tunnel_process(self):
+    def test_failed_local_run_never_starts_tunnel(self):
         proc = MagicMock()
         proc.poll.return_value = None
         stop_calls = []
@@ -958,7 +958,7 @@ class DesktopUiTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.dict(os.environ, {"GEMINI_BRIDGE_TUNNEL_TOKEN": ""}),
-            patch("gemini_bridge.cli.start_quick_tunnel_process", return_value=("https://fail.trycloudflare.com", proc)),
+            patch("gemini_bridge.cli.start_quick_tunnel_process", return_value=("https://fail.trycloudflare.com", proc)) as create,
             patch("gemini_bridge.cli.stop_tunnel_process", side_effect=fake_stop),
             patch("gemini_bridge.cli.run", side_effect=failing_run),
         ):
@@ -970,7 +970,8 @@ class DesktopUiTests(unittest.TestCase):
                     break
                 threading.Event().wait(0.05)
             self.assertEqual(ctrl.status()["lifecycle"], "error")
-            self.assertEqual(stop_calls, [proc])
+            create.assert_not_called()
+            self.assertEqual(stop_calls, [])
             self.assertIsNone(ctrl._tunnel_proc)
 
 

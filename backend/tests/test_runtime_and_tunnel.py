@@ -252,17 +252,10 @@ class TunnelReliabilityTests(unittest.TestCase):
         run_started = threading.Event()
         second_started = threading.Event()
 
-        def fake_cli_run(directory, args, *, mode=None, on_ready=None, stop_event=None, external_tunnel=None):
-            run_ports.append((args.port, external_tunnel[0] if external_tunnel else None))
-            svc = SimpleNamespace(should_exit=False)
-            if on_ready:
-                on_ready(external_tunnel[0], svc, "/mcp", args.auth)
-            if len(run_ports) == 1:
-                run_started.set()
-            else:
-                second_started.set()
-            while not stop_event.is_set() and not svc.should_exit:
-                stop_event.wait(0.02)
+        def monitor(done, url, port, report):
+            run_ports.append((port, url))
+            report(0)
+            (run_started if len(run_ports) == 1 else second_started).set()
 
         # Hold an ephemeral "default" port occupied so ServiceController must pick a different ephemeral port.
         blocker = std_socket.socket(std_socket.AF_INET, std_socket.SOCK_STREAM)
@@ -275,28 +268,30 @@ class TunnelReliabilityTests(unittest.TestCase):
         try:
             with (
                 tempfile.TemporaryDirectory() as tmp,
-                patch.dict(os.environ, {"GEMINI_BRIDGE_PORT": "", "GEMINI_BRIDGE_TUNNEL_TOKEN": ""}, clear=False),
-                patch("gemini_bridge.settings.port_number", side_effect=lambda p=None: blocked_default if p is None else p),
+                patch.dict(os.environ, {"GEMINI_BRIDGE_TUNNEL_TOKEN": ""}),
+                patch("gemini_bridge.cli.port_number", side_effect=lambda p=None: blocked_default if p is None else p),
                 patch(
                     "gemini_bridge.cli.start_quick_tunnel_process",
                     return_value=("https://reuse-me.trycloudflare.com", proc),
                 ) as start_tunnel_mock,
                 patch("gemini_bridge.cli.stop_tunnel_process") as stop_tunnel_mock,
-                patch("gemini_bridge.cli.run", side_effect=fake_cli_run),
+                patch.object(desktop_ui, "_monitor_tunnel", side_effect=monitor),
             ):
-                ctrl = desktop_ui.ServiceController(Path(tmp), {"tunnelProvider": "cloudflare", "approvalWait": 7.0})
+                ctrl = desktop_ui.ServiceController(Path(tmp), {"tunnelProvider": "cloudflare", "approvalWait": 7.0, "noPlugins": True})
                 try:
                     self.assertTrue(ctrl.start({"mode": "tunnel", "port": None})["ok"])
-                    self.assertTrue(run_started.wait(3))
+                    self.assertTrue(run_started.wait(12))
                     first_port = run_ports[0][0]
                     self.assertIsNotNone(first_port)
                     self.assertNotEqual(first_port, blocked_default)
+                    self.assertTrue(desktop_ui._health_ready(f"http://127.0.0.1:{first_port}", local=True))
+                    self.assertEqual(read_json(Path(tmp) / "runtime.json", {})["origin"], run_ports[0][1])
                     self.assertEqual(start_tunnel_mock.call_count, 1)
                     self.assertEqual(start_tunnel_mock.call_args.kwargs.get("provider"), "cloudflare")
 
                     # Restart must probe first_port first and reuse the live tunnel (no second start_quick_tunnel_process).
                     self.assertTrue(ctrl.restart()["ok"])
-                    self.assertTrue(second_started.wait(3))
+                    self.assertTrue(second_started.wait(8))
                     self.assertEqual(len(run_ports), 2)
                     self.assertEqual(run_ports[1][0], first_port)
                     self.assertEqual(start_tunnel_mock.call_count, 1)
@@ -326,27 +321,88 @@ class TunnelReliabilityTests(unittest.TestCase):
             desktop_ui._monitor_tunnel(done, "https://test.example", 47645, reports.append)
         self.assertEqual(reports, [1, 0, 1, 2, 3])
 
+    def test_cooldown_steps_and_retry_after(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("time.time", return_value=1000):
+            for expected in (60, 300, 900, 1800, 3600, 3600):
+                cooldown = desktop_ui.QuickTunnelCooldown(Path(tmp))
+                cooldown.limited(0)
+                self.assertEqual(cooldown.until, 1000 + expected)
+            cooldown.reset()
+            exc = bridge_cli.QuickTunnelLimited("429", "Retry-After: 750")
+            cooldown.limited(exc.retry_after)
+            self.assertEqual(cooldown.until, 1750)
+            self.assertEqual(bridge_cli.QuickTunnelLimited(
+                "429", "Retry-After: Thu, 01 Jan 1970 00:30:00 GMT").retry_after, 800)
+
     def test_initial_rate_limit_backs_off_and_can_be_cancelled(self):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.dict(os.environ, {"GEMINI_BRIDGE_TUNNEL_TOKEN": ""}),
             patch.object(bridge_cli, "start_quick_tunnel_process",
-                         side_effect=bridge_cli.QuickTunnelUnavailable("429")) as create,
+                         side_effect=bridge_cli.QuickTunnelLimited("429", "")) as create,
         ):
-            ctrl = desktop_ui.ServiceController(Path(tmp))
+            for _ in range(2):
+                ctrl = desktop_ui.ServiceController(Path(tmp), {"noPlugins": True})
+                try:
+                    ctrl.start({"mode": "tunnel", "port": None})
+                    for _ in range(400):
+                        if ctrl.status()["retrySeconds"]:
+                            break
+                        time.sleep(.02)
+                    status = ctrl.status()
+                    self.assertEqual(status["lifecycle"], "running", status["error"])
+                    self.assertIn("429", status["tunnelWarning"])
+                    self.assertTrue(status["suggestTailscale"])
+                    self.assertEqual(status["prefs"]["tunnelProvider"], "cloudflare")
+                    self.assertGreater(status["retrySeconds"], 0)
+                    self.assertFalse(status["mcpEndpoint"])
+                    self.assertFalse(desktop_ui.DesktopBridgeApi(Path(tmp), controller=ctrl).get_desktop_info()["mcpEndpoint"])
+                    runtime = read_json(Path(tmp) / "runtime.json", {})
+                    self.assertTrue(desktop_ui._health_ready(runtime["origin"], local=True))
+                finally:
+                    ctrl.stop()
+                self.assertEqual(ctrl.status()["lifecycle"], "stopped")
+                create.assert_called_once()
+
+    def test_limited_then_verified_on_same_listener(self):
+        proc = MagicMock()
+        proc.poll.return_value = None
+        verified = threading.Event()
+        ports = []
+        url = "https://replacement.example"
+
+        def create(port, **kwargs):
+            ports.append(port)
+            if len(ports) == 1:
+                raise bridge_cli.QuickTunnelLimited("429", "")
+            return url, proc
+
+        def monitor(done, origin, port, report):
+            report(0)
+            verified.set()
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {"GEMINI_BRIDGE_TUNNEL_TOKEN": ""}),
+            patch.object(desktop_ui.QuickTunnelCooldown, "delays", (1,)),
+            patch.object(desktop_ui, "_monitor_tunnel", side_effect=monitor),
+            patch.object(bridge_cli, "start_quick_tunnel_process", side_effect=create),
+            patch.object(bridge_cli, "stop_tunnel_process"),
+        ):
+            state = Path(tmp)
+            ctrl = desktop_ui.ServiceController(state, {"noPlugins": True})
             try:
-                ctrl.start({"mode": "tunnel", "port": 47645})
-                for _ in range(100):
-                    if ctrl.status()["tunnelWarning"]:
-                        break
-                    time.sleep(.01)
-                self.assertIn("429", ctrl.status()["tunnelWarning"])
-                self.assertRegex(ctrl.status()["tunnelWarning"], r"\d\d:\d\d:\d\d")
-                self.assertFalse(ctrl.status()["mcpEndpoint"])
+                ctrl.start({"mode": "tunnel", "port": None, "authMode": "secret-url"})
+                self.assertTrue(verified.wait(12), ctrl.status()["error"])
+                self.assertEqual(ports, [ports[0], ports[0]])
+                self.assertTrue(ctrl.status()["recovered"])
+                self.assertFalse(ctrl.status()["suggestTailscale"])
+                self.assertFalse(ctrl.status()["urlChange"])
+                self.assertFalse((state / "quick_tunnel_retry.json").exists())
+                self.assertEqual(desktop_ui.native_host.health(state)[0], url)
+                self.assertTrue(ctrl.status()["mcpEndpoint"].startswith(url + "/mcp/"))
             finally:
                 ctrl.stop()
-            self.assertEqual(ctrl.status()["lifecycle"], "stopped")
-            create.assert_called_once()
 
     def test_tunnel_recovery(self):
         for trigger in ("process", "health", "same_url"):
@@ -365,11 +421,17 @@ class TunnelReliabilityTests(unittest.TestCase):
             reports.append(report)
             ready.set()
 
-        def run(directory, args, *, mode, on_ready, stop_event, external_tunnel):
-            service = SimpleNamespace(should_exit=False)
-            on_ready(external_tunnel[0], service, "/mcp/private", args.auth)
-            while not service.should_exit and external_tunnel[1].poll() is None and not stop_event.wait(.01):
-                pass
+        def run(directory, args, *, mode, on_ready, stop_event, origin_provider):
+            changed = threading.Event()
+            app = SimpleNamespace(switch=lambda url: changed.set())
+            service = SimpleNamespace(should_exit=False, started=True, config=SimpleNamespace(app=app))
+            url = origin_provider(args.port)
+            while not stop_event.is_set():
+                changed.clear()
+                on_ready(url, service, "/mcp/private", args.auth)
+                while not changed.wait(.01) and not stop_event.is_set():
+                    pass
+                url = origin_provider(args.port)
 
         with (
             tempfile.TemporaryDirectory() as tmp,

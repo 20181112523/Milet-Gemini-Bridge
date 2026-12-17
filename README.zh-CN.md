@@ -157,6 +157,12 @@ gemini-bridge add /path/to/your-project
 gemini-bridge tunnel
 ```
 
+Bridge 会先启动本地 MCP 服务。Cloudflare 临时隧道返回 HTTP 429 时，依次等待 1、5、15、30、60 分钟再试，之后每小时重试一次。如果 cloudflared 提供了更长的 Retry-After 等待时间，则按该时间重试。重启会保留冷却进度。公网 HTTPS 地址可用后，Gemini 才能远程连接。
+
+**可选的 Tailscale Funnel** 适合希望保留网址的用户。先[安装 Tailscale](https://tailscale.com/download) 并在客户端登录。点击任务栏 Bridge，选择 `tunnel` →「公网隧道」→「Tailscale Funnel」，然后启动或应用并重启。命令行也可以运行 `gemini-bridge tunnel --tunnel-provider tailscale`。
+
+首次使用时，按提示在 Tailscale 官方页面授权。Funnel 会把 MCP 服务开放到公网，访问仍需通过 Bridge 的 OAuth 或私密网址验证。请勿分享私密网址。设备名和网络域名不变时可继续使用原来的 `.ts.net` 地址。Bridge 停止时关闭自己启动的 Funnel，保留 Tailscale 登录状态。若已有 Serve 或 Funnel 使用 443 端口，Bridge 会保留原配置并提示冲突。详见 [Funnel 使用条件](https://tailscale.com/docs/features/tailscale-funnel)。
+
 Windows 登记项目时可用 `gemini-bridge add "D:\我的项目"`（服务运行中也可直接在扩展或桌面伴侣界面动态增删工作区）。临时隧道重启后 `/mcp` 地址会变化，需要在 Gemini 中更新连接；**已有旧聊天无需重开，支持自动/一键会话凭证重绑**：重新连接后，在原聊天打开或点击「填入凭证」/「激活工具」即可自动把该聊天的原凭证、会话收紧模式和已绑定的工作区平滑重绑到新连接。
 
 打开 Gemini 网页端 **左侧边栏 → 更多/设置 → 关联应用 → 自定义**（直达链接：`https://gemini.google.com/apps`），将终端打印的 `/mcp` HTTPS 地址填入 MCP 连接配置；首次配对时按提示在终端执行一次 `gemini-bridge approve <配对码>` 完成本机确认，刷新 Gemini 页面后浮岛控制条自动亮绿灯即可使用。

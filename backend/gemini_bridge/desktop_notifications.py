@@ -30,14 +30,31 @@ def _label(value):
     return " ".join(clean.split())
 
 
-def requests(links, approvals, item, activity, zh, names=None, sessions=None, url_change=None):
+def requests(links, approvals, item, activity, zh, names=None, sessions=None, url_change=None, recovered=None,
+             suggest_tailscale=False):
     result = []
-    if url_change:
+    if suggest_tailscale:
+        result.append(Notice(
+            "url", frozenset(("cloudflare-unavailable",)),
+            "Cloudflare 隧道暂不可用" if zh else "Cloudflare tunnel unavailable",
+            "本地服务正常，可改用 Tailscale Funnel。" if zh else "Local service is running. You can use Tailscale Funnel.",
+            "查看连接选项" if zh else "View connection options",
+            "service",
+        ))
+    elif url_change:
         result.append(Notice(
             "url", frozenset((url_change,)),
             "MCP 网址已更换" if zh else "MCP URL changed",
             "新网址已可用，请在 Gemini 中更新。" if zh else "Update the server URL in Gemini.",
             "查看并复制新网址" if zh else "View and copy new URL",
+            "setup",
+        ))
+    elif recovered:
+        result.append(Notice(
+            "url", frozenset((recovered,)),
+            "公网隧道已恢复" if zh else "Tunnel restored",
+            "现在可以连接 Gemini。" if zh else "You can now connect Gemini.",
+            "查看并复制网址" if zh else "View and copy URL",
             "setup",
         ))
     if links:

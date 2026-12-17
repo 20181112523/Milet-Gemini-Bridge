@@ -298,16 +298,99 @@ def build_app(
     return app
 
 
+class OriginApp:
+    """One listener, with origin-bound OAuth, host checks and tickets switched together."""
+
+    def __init__(self, build, origin, publish, failed):
+        self.failed = failed
+        self.build = build
+        self.origin = origin
+        self.publish = publish
+        self.app = build(origin)
+        self.pending = asyncio.Queue()
+        self.available = asyncio.Event()
+        self.idle = asyncio.Event()
+        self.idle.set()
+        self.active = 0
+
+    @property
+    def state(self):
+        return self.app.state if self.app else None
+
+    def switch(self, origin):
+        self.loop.call_soon_threadsafe(self.pending.put_nowait, origin)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            await self.lifespan(receive, send)
+            return
+        await self.available.wait()
+        if self.app is None:
+            await PlainTextResponse("Service unavailable", status_code=503)(scope, receive, send)
+            return
+        self.active += 1
+        self.idle.clear()
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            self.active -= 1
+            if not self.active:
+                self.idle.set()
+
+    async def lifespan(self, receive, send):
+        self.loop = asyncio.get_running_loop()
+        await receive()
+        started = False
+        shutdown = asyncio.create_task(receive())
+        try:
+            while True:
+                async with self.app.router.lifespan_context(self.app):
+                    self.publish(self.origin)
+                    self.available.set()
+                    if not started:
+                        await send({"type": "lifespan.startup.complete"})
+                        started = True
+                    change = asyncio.create_task(self.pending.get())
+                    await asyncio.wait((change, shutdown), return_when=asyncio.FIRST_COMPLETED)
+                    if shutdown.done():
+                        change.cancel()
+                        break
+                    # Keep serving local requests while an existing tool drains.
+                    while self.active:
+                        await self.idle.wait()
+                    self.available.clear()
+                self.origin = change.result()
+                self.app = self.build(self.origin)
+            await send({"type": "lifespan.shutdown.complete"})
+        except Exception:
+            self.app = None
+            self.available.set()
+            self.failed()
+            stage = "shutdown" if started else "startup"
+            await send({"type": f"lifespan.{stage}.failed", "message": "MCP origin setup failed"})
+            raise
+        finally:
+            shutdown.cancel()
+
+
 def server(
     state, port, origin, *, power=False, plugins=None, nonce, auth_mode="oauth", secret_token=None,
-    approval_wait=None,
+    approval_wait=None, on_origin=None,
 ):
     reap_dead_dirs(state / ".runs")
-    app = build_app(
-        state, port, origin, power=power, plugins=plugins, nonce=nonce,
-        auth_mode=auth_mode, secret_token=secret_token, approval_wait=approval_wait,
-    )
-    return uvicorn.Server(uvicorn.Config(
+
+    def build(url):
+        return build_app(
+            state, port, url, power=power, plugins=plugins, nonce=nonce,
+            auth_mode=auth_mode, secret_token=secret_token, approval_wait=approval_wait,
+        )
+
+    def failed():
+        http.should_exit = True
+
+    app = OriginApp(build, origin, on_origin, failed) if on_origin else build(origin)
+    http = uvicorn.Server(uvicorn.Config(
         app, host="127.0.0.1", port=port, access_log=False,
         proxy_headers=False, timeout_graceful_shutdown=3,
     ))
+    return http

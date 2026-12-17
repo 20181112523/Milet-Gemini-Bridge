@@ -143,7 +143,7 @@ def _check_tunnel_provider(explicit=None):
     # Keep existing Cloudflare launch scripts working, including --tunnel-provider auto.
     value = explicit or os.environ.get("GEMINI_BRIDGE_TUNNEL_PROVIDER") or "auto"
     if value.strip().casefold() not in ("auto", "cloudflare", "cf"):
-        raise ValueError("Only Cloudflare is supported. Remove --tunnel-provider or GEMINI_BRIDGE_TUNNEL_PROVIDER.")
+        raise ValueError("Only Cloudflare supports Quick Tunnel. Select cloudflare or tailscale as the provider.")
 
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -535,6 +535,22 @@ class QuickTunnelUnavailable(ValueError):
     """Transient Cloudflare provisioning error, safe to retry after a delay."""
 
 
+class QuickTunnelLimited(QuickTunnelUnavailable):
+    def __init__(self, message, output):
+        super().__init__(message)
+        self.retry_after = 0
+        # cloudflared does not always include response headers in its logs.
+        match = re.search(r'(?i)\bretry-after["\s:=]+(\d{1,10}\b|\w{3}, [^\r\n]{20} GMT)', output)
+        if match:
+            value = match[1]
+            if value.isdigit():
+                self.retry_after = int(value)
+            else:
+                from email.utils import parsedate_to_datetime
+                with contextlib.suppress(ValueError, OverflowError, OSError):
+                    self.retry_after = max(0, parsedate_to_datetime(value).timestamp() - time.time())
+
+
 def start_quick_tunnel_process(port, *, stop_event=None, directory=None, provider=None):
     """Start a Cloudflare Quick Tunnel without switching providers on failure."""
     _check_tunnel_provider(provider)
@@ -566,7 +582,7 @@ def start_quick_tunnel_process(port, *, stop_event=None, directory=None, provide
                         result.put((match.group().decode(), None))
                         reported = True
             if not reported:
-                result.put((None, tail[-500:].decode(errors="replace")))
+                result.put((None, tail.decode(errors="replace")))
 
         threading.Thread(target=drain, daemon=True).start()
         deadline = time.monotonic() + 45
@@ -583,8 +599,8 @@ def start_quick_tunnel_process(port, *, stop_event=None, directory=None, provide
                 continue
         if error is not None:
             if "429" in error or "Too Many Requests" in error:
-                raise QuickTunnelUnavailable(t("desktop.quick_tunnel_rate_limit", directory=directory))
-            raise QuickTunnelUnavailable(t("desktop.quick_tunnel_no_url", directory=directory, detail=error.strip()))
+                raise QuickTunnelLimited(t("desktop.quick_tunnel_rate_limit", directory=directory), error)
+            raise QuickTunnelUnavailable(t("desktop.quick_tunnel_no_url", directory=directory, detail=error[-500:].strip()))
         return url, proc
     except BaseException:
         stop_tunnel_process(proc)
@@ -684,7 +700,7 @@ def _resolve_tunnel_context(mode, args, port, *, directory=None):
     return contextlib.nullcontext((validate_origin(origin_arg, port), None))
 
 
-def run(directory, args, *, mode=None, on_ready=None, stop_event=None, external_tunnel=None):
+def run(directory, args, *, mode=None, on_ready=None, stop_event=None, external_tunnel=None, origin_provider=None):
     from .owner_auth import ensure_secret_url_token
     from .service import server
 
@@ -728,6 +744,8 @@ def run(directory, args, *, mode=None, on_ready=None, stop_event=None, external_
                     break
                 time.sleep(0.2)
         listener.listen(128)
+        if origin_provider:
+            external_tunnel = (origin_provider(port), None)
         tunnel = (
             contextlib.nullcontext(external_tunnel)
             if external_tunnel is not None
@@ -737,19 +755,25 @@ def run(directory, args, *, mode=None, on_ready=None, stop_event=None, external_
             nonce = secrets.token_urlsafe(24)
             secret_token = ensure_secret_url_token(directory) if auth_mode == "secret-url" else None
             mcp_path = f"/mcp/{secret_token}" if secret_token else "/mcp"
+            runtime = directory / "runtime.json"
+
+            def publish(url):
+                write_json(runtime, {
+                    "port": port, "origin": url, "nonce": nonce,
+                    "authMode": auth_mode, "mcpPath": mcp_path,
+                })
+                if on_ready is not None:
+                    on_ready(url, service, mcp_path, auth_mode)
+
+            managed = {"on_origin": publish} if origin_provider else {}
             service = server(
                 directory, port, origin, power=args.enable_power,
                 plugins=[] if args.no_plugins else args.plugin, nonce=nonce,
                 auth_mode=auth_mode, secret_token=secret_token,
-                approval_wait=getattr(args, "approval_wait", None),
+                approval_wait=getattr(args, "approval_wait", None), **managed,
             )
-            runtime = directory / "runtime.json"
-            write_json(runtime, {
-                "port": port, "origin": origin, "nonce": nonce,
-                "authMode": auth_mode, "mcpPath": mcp_path,
-            })
-            if on_ready is not None:
-                on_ready(origin, service, mcp_path, auth_mode)
+            if not origin_provider:
+                publish(origin)
             run_finished = threading.Event()
             if cloudflared:
                 def watch():
@@ -771,8 +795,11 @@ def run(directory, args, *, mode=None, on_ready=None, stop_event=None, external_
 
                 threading.Thread(target=watch_stop, daemon=True).start()
             try:
-                print(f"MCP endpoint: {origin}{mcp_path}", flush=True)
+                if not origin_provider:
+                    print(f"MCP endpoint: {origin}{mcp_path}", flush=True)
                 service.run(sockets=[listener])
+                if origin_provider and not stop_event.is_set():
+                    raise RuntimeError("Local MCP server stopped unexpectedly")
             finally:
                 run_finished.set()
                 runtime.unlink(missing_ok=True)
@@ -798,7 +825,7 @@ def run_app(directory, args):
         "plugins": list(args.plugin or []),
         "enablePower": bool(args.enable_power),
         "approvalWait": args.approval_wait,
-        "tunnelProvider": args.tunnel_provider,
+        "tunnelProvider": args.tunnel_provider or os.environ.get("GEMINI_BRIDGE_TUNNEL_PROVIDER") or saved["tunnelProvider"],
     }
     controller = ServiceController(directory, initial_config)
     if not args.no_autostart:
@@ -859,7 +886,7 @@ def main(argv=None):
     for name in ("serve", "tunnel", "app"):
         help_text = {
             "serve": "Serve MCP locally",
-            "tunnel": "Serve MCP with Cloudflare HTTPS tunnel (temporary or named)",
+            "tunnel": "Serve MCP with Cloudflare or Tailscale Funnel",
             "app": "Start MCP service, HTTPS tunnel, and standalone desktop companion together",
         }[name]
         serve = commands.add_parser(name, help=help_text)
@@ -885,13 +912,13 @@ def main(argv=None):
             serve.add_argument("--tunnel-token", help="Cloudflare Named Tunnel token for a fixed HTTPS domain")
             serve.add_argument(
                 "--tunnel-provider",
-                choices=("auto", "cloudflare"),
+                choices=("auto", "cloudflare", "tailscale"),
                 default=None,
-                help="Use Cloudflare Quick Tunnel (auto is a compatibility alias)",
+                help="Use Cloudflare (default) or Tailscale Funnel (requires user login)",
             )
         if name == "app":
             serve.add_argument("--mode", choices=("tunnel", "serve"), default=None,
-                               help="Run with Cloudflare tunnel or local/reverse-proxy serve mode (defaults to saved preference)")
+                               help="Run with a tunnel or local/reverse-proxy serve mode (defaults to saved preference)")
             serve.add_argument("--no-autostart", action="store_true",
                                help="Open the desktop companion without auto-starting the MCP service")
             serve.add_argument("--no-tray", action="store_true", help="Open the console directly without background controls")
@@ -940,7 +967,22 @@ def main(argv=None):
         elif args.command in ("serve", "tunnel"):
             prior = signal.signal(signal.SIGTERM, terminate)
             try:
-                run(directory, args)
+                if args.command == "tunnel":
+                    from .desktop_ui import ServiceController
+
+                    def announce(url, service, path, auth):
+                        if url:
+                            print(f"MCP endpoint: {url}{path}", flush=True)
+                        else:
+                            print("Local MCP running. Waiting for public tunnel.", flush=True)
+
+                    controller = ServiceController(directory)
+                    try:
+                        controller.run_managed(args, announce, threading.Event(), console=True)
+                    finally:
+                        controller.stop()
+                else:
+                    run(directory, args)
             finally:
                 signal.signal(signal.SIGTERM, prior)
         else:
@@ -949,7 +991,7 @@ def main(argv=None):
                     init(directory)
                 else:
                     print(edit_projects(directory, args))
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, RuntimeError) as exc:
         parser.exit(1, f"gemini-bridge: {exc}\n")
     except KeyboardInterrupt:
         parser.exit(130)

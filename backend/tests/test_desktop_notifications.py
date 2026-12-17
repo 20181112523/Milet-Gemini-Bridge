@@ -11,6 +11,19 @@ from gemini_bridge.owner_auth import OwnerAuth, digest
 
 
 class NoticesTest(unittest.TestCase):
+    def test_cloudflare_suggestion_once_per_outage(self):
+        stack = NotificationStack(Mock())
+        def refresh(failed):
+            stack.snapshot = requests(set(), set(), None, None, True, suggest_tailscale=failed)
+            return stack.visible()
+
+        notice, = refresh(True)
+        self.assertEqual(notice.tab, "service")
+        stack.dismiss(notice)
+        self.assertFalse(refresh(True))
+        self.assertFalse(refresh(False))
+        self.assertEqual(len(refresh(True)), 1)
+
     def test_url_change_opens_setup_once_per_address(self):
         stack = NotificationStack(Mock())
         stack.snapshot = requests(set(), set(), None, None, True, url_change="first")
@@ -21,6 +34,12 @@ class NoticesTest(unittest.TestCase):
         self.assertFalse(stack.visible())
         stack.snapshot = requests(set(), set(), None, None, True, url_change="second")
         self.assertEqual(len(stack.visible()), 1)
+
+    def test_recovery_is_replaced_by_url_change(self):
+        notice, = requests(set(), set(), None, None, True, recovered="event")
+        self.assertIn("恢复", notice.title)
+        notice, = requests(set(), set(), None, None, True, recovered="event", url_change="new")
+        self.assertIn("更换", notice.title)
 
     def test_only_first_connection_needs_naming(self):
         names = {"private-id": "浏览器\n一", "another-id": "浏览器二"}

@@ -249,6 +249,12 @@ def service_issue(state, zh):
     error = state.get("error") if state.get("lifecycle") == "error" else state.get("tunnelWarning")
     if not error and state.get("lifecycle") != "error":
         return None
+    if seconds := state.get("retrySeconds"):
+        minutes, seconds = divmod(seconds, 60)
+        clock = f"{minutes}:{seconds:02}"
+        return {"status": "cooldown", "clock": clock, "detail": (
+            f"本地运行中，公网限流，{clock} 后重试" if zh else f"Local active. Rate limited, retry in {clock}"
+        )}
     reason = str(error or "").lower()
     if any(key in reason for key in ("10048", "address already in use", "端口被占用")):
         hint = "本机端口被其他程序占用。" if zh else "Another application is using the local port."
@@ -276,10 +282,13 @@ def detail_card(scale, light, online, count, zh, activity):
         "running": ("执行中", "Running", blue),
         "success": ("已完成", "Completed", ok),
         "failed": ("未完成", "Failed", danger),
+        "cooldown": ("本地在线", "Local online", warn),
         "error": ("服务异常", "Service issue", danger),
     }
     cn, en, color = states.get(status, ("离线", "Offline", sec))
     label = activity.get("label") or (chip_label(None, count, zh) if count else "")
+    if status == "cooldown":
+        label = "等待公网隧道恢复" if zh else "Waiting for public tunnel"
     if status == "error":
         label = "检查服务与连接" if zh else "Check service and connection"
     duration = activity.get("duration")
@@ -717,7 +726,10 @@ class TaskbarButton:
                     zh = self.zh
                     content = roll.update(now, activity, count, zh, self.connected, enabled.value)
                     label, status, phase, outgoing, progress, glow, _ = content
-                    if online and not self.connected and not status:
+                    if not count and not activity and details and details.get("clock"):
+                        label = ("重试 " if zh else "Retry ") + details["clock"]
+                        content = (label, "waiting", *content[2:])
+                    elif online and not self.connected and not status:
                         label, status = ("等待连接" if zh else "Waiting"), "waiting"
                         content = (label, status, *content[2:])
                     available = max(0, (pos[0] - apps) / scale - 6) if size[0] > size[1] else 0

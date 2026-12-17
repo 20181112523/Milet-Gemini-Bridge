@@ -224,6 +224,7 @@ DEFAULT_DESKTOP_PREFS = {
     "authMode": "oauth",
     "origin": "",
     "tunnelToken": "",
+    "tunnelProvider": "cloudflare",
     "port": None,
 }
 
@@ -249,6 +250,7 @@ def sanitize_desktop_prefs(raw: dict | None) -> dict:
         "authMode": auth_mode,
         "origin": origin,
         "tunnelToken": tunnel_token,
+        "tunnelProvider": "tailscale" if src.get("tunnelProvider") == "tailscale" else "cloudflare",
         "port": port,
     }
 
@@ -335,6 +337,38 @@ def _monitor_tunnel(done, origin, port, report):
             return
 
 
+class QuickTunnelCooldown:
+    delays = (60, 300, 900, 1800, 3600)
+
+    def __init__(self, directory):
+        self.path = directory / "quick_tunnel_retry.json"
+        self.step = self.until = 0
+        try:
+            saved = read_json(self.path, {})
+            step, until = saved.get("step"), saved.get("until")
+            if type(step) is int and 0 < step <= len(self.delays) and type(until) is int and 0 < until < 2**35:
+                self.step, self.until = step, until
+        except (AttributeError, ValueError, OSError):
+            logger.warning("Could not read Quick Tunnel cooldown")
+
+    def limited(self, retry_after):
+        import math
+
+        self.step = min(self.step + 1, len(self.delays))
+        self.until = math.ceil(time.time() + max(self.delays[self.step - 1], retry_after))
+        try:
+            write_json(self.path, {"step": self.step, "until": self.until})
+        except OSError:
+            logger.warning("Could not persist Quick Tunnel cooldown")
+
+    def reset(self):
+        self.step = self.until = 0
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Could not clear Quick Tunnel cooldown")
+
+
 class ServiceController:
     """托管后台 MCP 服务（serve/tunnel）与授权模式（oauth/secret-url）的启停控制器。"""
 
@@ -349,13 +383,11 @@ class ServiceController:
             self._plugins = list(initial_config.get("plugins") or [])
             self._enable_power = bool(initial_config.get("enablePower", False))
             self._approval_wait = initial_config.get("approvalWait")
-            self._tunnel_provider = initial_config.get("tunnelProvider")
         else:
             self._no_plugins = False
             self._plugins = []
             self._enable_power = False
             self._approval_wait = None
-            self._tunnel_provider = None
         self._prefs = base
         self._lifecycle = "stopped"
         self._origin = ""
@@ -369,6 +401,10 @@ class ServiceController:
         self._run_seq = 0
         self._url_change = None
         self._health_warning = ""
+        self._recovered = None
+        self._tailscale_link = ""
+        self._suggest_tailscale = False
+        self._retry_until = 0
         self._last_endpoint = None
         self._endpoint_file = directory / "last_endpoint.json"
         try:
@@ -397,7 +433,7 @@ class ServiceController:
             origin = self._origin
             mcp_path = self._mcp_path
             lifecycle = self._lifecycle
-            if not origin and lifecycle == "running":
+            if not origin and lifecycle == "running" and self._active_mode != "tunnel":
                 rt = read_json(self.directory / "runtime.json", {})
                 origin = rt.get("origin") or ""
                 mcp_path = rt.get("mcpPath") or "/mcp"
@@ -418,7 +454,12 @@ class ServiceController:
                 "mcpEndpoint": f"{origin}{mcp_path}" if (origin and mcp_path) else "",
                 "error": self._error,
                 "tunnelWarning": self._health_warning or tunnel_warning,
+                "suggestTailscale": self._suggest_tailscale and lifecycle == "running",
+                "retrySeconds": max(0, self._retry_until - int(time.time())),
                 "urlChange": self._url_change,
+                "tailscaleAction": ("install" if self._tailscale_link == "https://tailscale.com/download"
+                                    else "authorize" if self._tailscale_link else ""),
+                "recovered": self._recovered,
                 "prefs": dict(self._prefs),
             }
 
@@ -428,8 +469,6 @@ class ServiceController:
                 self._prefs = save_desktop_prefs(self.directory, {**self._prefs, **config})
                 if "approvalWait" in config:
                     self._approval_wait = config.get("approvalWait")
-                if "tunnelProvider" in config:
-                    self._tunnel_provider = config.get("tunnelProvider")
             else:
                 self._prefs = save_desktop_prefs(self.directory, self._prefs)
             if self._worker is not None and self._worker.is_alive():
@@ -440,7 +479,7 @@ class ServiceController:
                 }
             prefs = dict(self._prefs)
             approval_wait = self._approval_wait
-            tunnel_provider = self._tunnel_provider
+            tunnel_provider = prefs["tunnelProvider"]
             self._run_seq += 1
             seq = self._run_seq
             stop_event = threading.Event()
@@ -478,237 +517,213 @@ class ServiceController:
                     self._lifecycle = "running"
                     self._error = ""
 
-            def attempt(done, failed, verified):
-                from .cli import QuickTunnelUnavailable
-
-                run_fn = self._runner
-                use_managed_tunnel = run_fn is None and prefs["mode"] == "tunnel"
-                if run_fn is None:
-                    from .cli import run as run_fn
-                created_tunnel_proc = None
-                provisioning = False
-                try:
-                    external_tunnel = None
-                    if use_managed_tunnel:
-                        from .cli import (
-                            start_named_tunnel_process,
-                            start_quick_tunnel_process,
-                            stop_tunnel_process,
-                        )
-                        from .settings import port_number
-
-                        resolved_port = port_number(prefs["port"])
-                        if prefs["port"] is None and not os.environ.get("GEMINI_BRIDGE_PORT"):
-                            import socket
-
-                            opt = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
-                            preferred_port = None
-                            with self._lock:
-                                if (
-                                    self._tunnel_proc is not None
-                                    and self._tunnel_proc.poll() is None
-                                    and self._tunnel_key is not None
-                                    and self._tunnel_origin
-                                ):
-                                    preferred_port = self._tunnel_key[0]
-
-                            def _can_bind(candidate_port: int) -> bool:
-                                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-                                    probe.setsockopt(socket.SOL_SOCKET, opt, 1)
-                                    try:
-                                        probe.bind(("127.0.0.1", candidate_port))
-                                        return True
-                                    except OSError as exc:
-                                        if getattr(exc, "winerror", None) in (10013, 10048) or getattr(exc, "errno", None) == 98:
-                                            return False
-                                        raise
-
-                            if preferred_port is not None and _can_bind(preferred_port):
-                                resolved_port = preferred_port
-                                args.port = resolved_port
-                            elif not _can_bind(resolved_port):
-                                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as eph:
-                                    eph.setsockopt(socket.SOL_SOCKET, opt, 1)
-                                    eph.bind(("127.0.0.1", 0))
-                                    resolved_port = eph.getsockname()[1]
-                                args.port = resolved_port
-                        token_val = prefs["tunnelToken"] or os.environ.get("GEMINI_BRIDGE_TUNNEL_TOKEN") or ""
-                        origin_val = prefs["origin"] or os.environ.get("GEMINI_BRIDGE_ORIGIN") or ""
-                        provider_key = "" if token_val else (tunnel_provider or "")
-                        tkey = (resolved_port, token_val, origin_val if token_val else "", provider_key)
-                        with self._lock:
-                            reusable = (
-                                self._tunnel_proc is not None
-                                and self._tunnel_proc.poll() is None
-                                and self._tunnel_key == tkey
-                                and self._tunnel_origin
-                            )
-                            if reusable:
-                                external_tunnel = (self._tunnel_origin, self._tunnel_proc)
-                            else:
-                                old_proc = self._tunnel_proc
-                                self._tunnel_proc = None
-                                self._tunnel_origin = ""
-                                self._tunnel_key = None
-                                stop_tunnel_process(old_proc)
-                        if external_tunnel is None:
-                            provisioning = True
-                            if token_val:
-                                t_origin, t_proc = start_named_tunnel_process(
-                                    token_val, origin_val, resolved_port, directory=self.directory
-                                )
-                            else:
-                                t_origin, t_proc = start_quick_tunnel_process(
-                                    resolved_port,
-                                    stop_event=stop_event,
-                                    directory=self.directory,
-                                    provider=tunnel_provider,
-                                )
-                            provisioning = False
-                            created_tunnel_proc = t_proc
-                            with self._lock:
-                                if not stop_event.is_set():
-                                    self._tunnel_proc = t_proc
-                                    self._tunnel_origin = t_origin
-                                    self._tunnel_key = tkey
-                                    external_tunnel = (t_origin, t_proc)
-                            if external_tunnel is None:
-                                stop_tunnel_process(t_proc)
-                                created_tunnel_proc = None
-                                raise InterruptedError(t("desktop.tunnel_cancelled", directory=self.directory))
-                    if external_tunnel is not None:
-                        tunnel_origin, tunnel_proc = external_tunnel
-
-                        def ready(origin, service, mcp_path="/mcp", auth_mode="oauth"):
-                            nonlocal first_endpoint
-                            on_ready(origin, service, mcp_path, auth_mode)
-                            digest = hashlib.sha256((origin + mcp_path).encode()).hexdigest()
-
-                            def report(failures):
-                                with self._lock:
-                                    if done.is_set() or stop_event.is_set() or self._service is not service:
-                                        return
-                                    if failures:
-                                        self._health_warning = t("desktop.tunnel_unreachable", directory=self.directory)
-                                        if failures >= 3:
-                                            failed.set()
-                                            service.should_exit = True
-                                        return
-                                    self._health_warning = ""
-                                    verified.set()
-                                    self._record_endpoint(digest, first_endpoint)
-
-                            first_endpoint = first_endpoint or digest
-                            threading.Thread(target=_monitor_tunnel, daemon=True,
-                                             args=(done, tunnel_origin, resolved_port, report)).start()
-
-                        try:
-                            run_fn(self.directory, args, mode=prefs["mode"], on_ready=ready,
-                                   stop_event=stop_event, external_tunnel=external_tunnel)
-                        finally:
-                            done.set()
-                        if not stop_event.is_set() and (failed.is_set() or tunnel_proc.poll() is not None):
-                            failed.set()
-                            with self._lock:
-                                if self._tunnel_proc is tunnel_proc:
-                                    self._tunnel_proc = None
-                                    self._tunnel_origin = ""
-                                    self._tunnel_key = None
-                            stop_tunnel_process(tunnel_proc)
-                            return
-                    else:
-                        run_fn(
-                            self.directory,
-                            args,
-                            mode=prefs["mode"],
-                            on_ready=on_ready,
-                            stop_event=stop_event,
-                        )
-                except BaseException as exc:
-                    if created_tunnel_proc is not None:
-                        from .cli import stop_tunnel_process
-
-                        with self._lock:
-                            if self._tunnel_proc is created_tunnel_proc:
-                                self._tunnel_proc = None
-                                self._tunnel_origin = ""
-                                self._tunnel_key = None
-                        stop_tunnel_process(created_tunnel_proc)
-                    elif external_tunnel is not None and external_tunnel[1] is not None and external_tunnel[1].poll() is not None:
-                        from .cli import stop_tunnel_process
-
-                        dead_proc = external_tunnel[1]
-                        with self._lock:
-                            if self._tunnel_proc is dead_proc:
-                                self._tunnel_proc = None
-                                self._tunnel_origin = ""
-                                self._tunnel_key = None
-                        stop_tunnel_process(dead_proc)
-                    if provisioning and (isinstance(exc, QuickTunnelUnavailable) or (
-                        recovering and isinstance(exc, (OSError, RuntimeError))
-                    )):
-                        failed.set()
-                        return "limited" if "429" in str(exc) else "unavailable"
-                    if not isinstance(exc, KeyboardInterrupt):
-                        log_startup_failure(self.directory, exc)
-                    with self._lock:
-                        if self._run_seq == seq and not stop_event.is_set() and not isinstance(exc, KeyboardInterrupt):
-                            self._error = str(exc)
-                            self._lifecycle = "error"
-                            self._origin = ""
-                            self._mcp_path = ""
-                            self._service = None
-                            return
-                with self._lock:
-                    if self._run_seq == seq:
-                        if self._lifecycle != "error":
-                            self._lifecycle = "stopped"
-                        self._origin = ""
-                        self._mcp_path = ""
-                        self._service = None
-
-            first_endpoint = None
-            recovering = False
             self._health_warning = ""
+            self._retry_until = 0
+            self._suggest_tailscale = False
+            self._recovered = None
             self._url_change = None
 
             def worker():
-                nonlocal recovering
-                delay = RETRY_DELAY
-                while not stop_event.is_set():
-                    if recovering:
+                from .cli import run, stop_tunnel_process
+
+                try:
+                    if self._runner is None and prefs["mode"] == "tunnel":
+                        self.run_managed(args, on_ready, stop_event)
+                    else:
+                        (self._runner or run)(self.directory, args, mode=prefs["mode"],
+                                              on_ready=on_ready, stop_event=stop_event)
+                except BaseException as exc:
+                    if self._lifecycle != "stopping" and not isinstance(exc, KeyboardInterrupt):
+                        log_startup_failure(self.directory, exc)
                         with self._lock:
-                            self._health_warning = t("desktop.tunnel_reconnecting", directory=self.directory)
-                    done, failed, verified = threading.Event(), threading.Event(), threading.Event()
-                    try:
-                        reason = attempt(done, failed, verified)
-                    finally:
-                        done.set()
-                    if not failed.is_set() or stop_event.is_set():
-                        return
-                    recovering = True
-                    if verified.is_set():
-                        delay = RETRY_DELAY
-                    if reason == "limited":
-                        delay = max(60, delay)
-                    warning = t("desktop.tunnel_" + (reason or "unreachable"), directory=self.directory)
-                    retry_at = time.strftime("%H:%M:%S", time.localtime(time.time() + delay))
+                            self._error = str(exc)
+                            self._lifecycle = "error"
+                finally:
+                    if self._lifecycle != "stopping":
+                        stop_tunnel_process(self._detach_tunnel())
                     with self._lock:
-                        if stop_event.is_set() or self._run_seq != seq:
-                            return
-                        self._lifecycle = "starting"
+                        if self._lifecycle != "error":
+                            self._lifecycle = "stopped"
+                        self._origin = self._mcp_path = self._health_warning = ""
+                        self._retry_until = 0
+                        self._tailscale_link = ""
                         self._service = None
-                        self._origin = self._mcp_path = ""
-                        self._url_change = None
-                        self._health_warning = t("desktop.tunnel_retry", directory=self.directory,
-                                                 warning=warning, retry_at=retry_at)
-                    if stop_event.wait(delay):
-                        return
-                    delay = min(120, delay * 2)
 
             self._worker = threading.Thread(target=worker, daemon=True)
             self._worker.start()
             return {"ok": True, **self.status()}
+
+    def _detach_tunnel(self):
+        with self._lock:
+            proc = self._tunnel_proc
+            self._tunnel_proc = self._tunnel_key = None
+            self._tunnel_origin = ""
+            return proc
+
+    def run_managed(self, args, on_ready, stop, *, console=False):
+        from . import cli
+
+        token = args.tunnel_token or os.environ.get("GEMINI_BRIDGE_TUNNEL_TOKEN") or ""
+        fixed = args.origin or os.environ.get("GEMINI_BRIDGE_ORIGIN") or ""
+        provider = args.tunnel_provider or os.environ.get("GEMINI_BRIDGE_TUNNEL_PROVIDER") or "cloudflare"
+        tailscale = provider == "tailscale"
+        if tailscale:
+            token = fixed = ""
+        quick = not tailscale and not token
+        cooldown = QuickTunnelCooldown(self.directory) if quick else None
+        delay = RETRY_DELAY
+        first_endpoint = None
+        retry_at = 0
+        thread = None
+        key = None
+        if self._tunnel_key and args.port is None and not os.environ.get("GEMINI_BRIDGE_PORT"):
+            args.port = self._tunnel_key[0]
+
+        def target(port):
+            nonlocal key
+            key = (port, token, fixed if token else "", provider)
+            if self._tunnel_proc is not None and self._tunnel_key != key:
+                cli.stop_tunnel_process(self._detach_tunnel())
+            return self._tunnel_origin or f"http://127.0.0.1:{port}"
+
+        def warn(message):
+            if console and message != self._health_warning:
+                print(message, flush=True)
+            self._health_warning = message
+
+        def tailscale_status(message, link):
+            with self._lock:
+                if console and link and link != self._tailscale_link:
+                    print(link, flush=True)
+                self._tailscale_link = link
+                warn(message)
+
+        def suggest_alternative():
+            if not tailscale and not self._suggest_tailscale:
+                self._suggest_tailscale = True
+                if console:
+                    print("You can also use gemini-bridge tunnel --tunnel-provider tailscale", flush=True)
+
+        def warn_retry(reason, deadline):
+            suggest_alternative()
+            warn(t("desktop.tunnel_retry", directory=self.directory,
+                   warning=t("desktop.tunnel_" + reason, directory=self.directory),
+                   retry_at=time.strftime("%H:%M:%S", time.localtime(deadline))))
+
+        def backoff(reason):
+            nonlocal retry_at, delay
+            retry_at = time.time() + delay
+            delay = min(120, delay * 2)
+            warn_retry(reason, retry_at)
+
+        def provision(service):
+            while not stop.is_set():
+                if quick and cooldown.until > time.time():
+                    self._retry_until = cooldown.until
+                    warn_retry("limited", cooldown.until)
+                    if stop.wait(min(30, max(0, cooldown.until - time.time()))):
+                        return
+                    continue
+                if stop.wait(max(0, retry_at - time.time())):
+                    return
+                self._retry_until = 0
+                self._health_warning = t("desktop.tailscale_starting" if tailscale else "desktop.tunnel_reconnecting",
+                                         directory=self.directory)
+                try:
+                    if tailscale:
+                        from .tailscale_funnel import start as start_funnel
+
+                        url, proc = start_funnel(key[0], stop, self.directory, tailscale_status)
+                    elif token:
+                        url, proc = cli.start_named_tunnel_process(token, fixed, key[0], directory=self.directory)
+                    else:
+                        url, proc = cli.start_quick_tunnel_process(
+                            key[0], stop_event=stop, directory=self.directory, provider=args.tunnel_provider)
+                except (cli.QuickTunnelUnavailable, OSError, RuntimeError) as exc:
+                    if isinstance(exc, cli.QuickTunnelLimited):
+                        cooldown.limited(exc.retry_after)
+                    else:
+                        backoff("tailscale" if tailscale else "unavailable")
+                    continue
+                except ValueError as exc:
+                    suggest_alternative()
+                    warn(str(exc))
+                    return
+                with self._lock:
+                    if not stop.is_set():
+                        self._tunnel_origin, self._tunnel_proc, self._tunnel_key = url, proc, key
+                        self._health_warning = ""
+                        service.config.app.switch(url)
+                        return
+                cli.stop_tunnel_process(proc)
+                return
+
+        def monitor(service, origin, path):
+            nonlocal first_endpoint
+            digest = hashlib.sha256((origin + path).encode()).hexdigest()
+            first_endpoint = first_endpoint or digest
+            done, failed = threading.Event(), threading.Event()
+
+            def report(failures):
+                nonlocal delay
+                with self._lock:
+                    if done.is_set() or stop.is_set() or (not console and self._service is not service):
+                        return
+                    if failures:
+                        self._health_warning = t("desktop.tunnel_unreachable", directory=self.directory)
+                        if failures >= 3:
+                            failed.set()
+                        return
+                    delay = RETRY_DELAY
+                    self._suggest_tailscale = False
+                    self._health_warning = ""
+                    if quick and cooldown.step:
+                        cooldown.reset()
+                        if self._last_endpoint in (None, digest) and first_endpoint == digest:
+                            self._recovered = str(time.time_ns())
+                    if not console:
+                        self._record_endpoint(digest, first_endpoint)
+
+            threading.Thread(target=_monitor_tunnel, daemon=True, args=(done, origin, key[0], report)).start()
+            try:
+                while not stop.is_set() and self._tunnel_proc.poll() is None and not failed.wait(.2):
+                    pass
+            finally:
+                done.set()
+            if not stop.is_set():
+                cli.stop_tunnel_process(self._detach_tunnel())
+                with self._lock:
+                    self._origin = self._mcp_path = ""
+                    self._url_change = self._recovered = None
+                    backoff("unreachable")
+                    service.config.app.switch(f"http://127.0.0.1:{key[0]}")
+
+        def ready(origin, service, path, auth):
+            nonlocal thread
+            if thread:
+                thread.join()
+            local = origin.startswith("http://127.0.0.1:")
+
+            def supervise():
+                # uvicorn calls on_ready before its ASGI lifespan has started.
+                while not service.started:
+                    if stop.wait(.02):
+                        return
+                on_ready("" if local else origin, service, path, auth)
+                if local:
+                    provision(service)
+                else:
+                    monitor(service, origin, path)
+
+            thread = threading.Thread(target=supervise, daemon=True)
+            thread.start()
+
+        try:
+            cli.run(self.directory, args, mode="tunnel", on_ready=ready, stop_event=stop, origin_provider=target)
+        finally:
+            stop.set()
+            if thread:
+                thread.join()
 
     def _stop_worker(self, *, keep_tunnel: bool = False) -> dict:
         with self._lock:
@@ -755,7 +770,11 @@ class ServiceController:
     def restart(self, config: dict | None = None) -> dict:
         with self._lock:
             next_prefs = sanitize_desktop_prefs({**self._prefs, **(config or {})})
-            keep = next_prefs["mode"] == "tunnel" and self._tunnel_proc is not None and self._tunnel_proc.poll() is None
+            keep = (
+                next_prefs["mode"] == "tunnel"
+                and next_prefs["tunnelProvider"] == self._prefs["tunnelProvider"]
+                and self._tunnel_proc is not None and self._tunnel_proc.poll() is None
+            )
         stopped = self._stop_worker(keep_tunnel=keep)
         if not stopped.get("ok"):
             return stopped
@@ -868,7 +887,7 @@ class DesktopBridgeApi:
         runtime = read_json(directory / "runtime.json", {})
         if self._controller is not None:
             st = self._controller.status()
-            origin = st["origin"] or runtime.get("origin") or ""
+            origin = st["origin"] if st["mode"] == "tunnel" else st["origin"] or runtime.get("origin") or ""
             mcp_path = st["mcpPath"] or runtime.get("mcpPath") or ("/mcp" if origin else "")
             auth_mode = runtime.get("authMode") or st["authMode"]
             return {
@@ -887,6 +906,8 @@ class DesktopBridgeApi:
                 "skillDir": str(self._skill_dir) if self._skill_dir else "",
                 "startupError": st["error"],
                 "tunnelWarning": st.get("tunnelWarning") or "",
+                "suggestTailscale": st.get("suggestTailscale", False),
+                "tailscaleAction": st.get("tailscaleAction", ""),
                 "managedService": True,
             }
         origin = runtime.get("origin") or self._managed_state.get("origin") or ""
@@ -910,6 +931,15 @@ class DesktopBridgeApi:
             "tunnelWarning": self._managed_state.get("tunnelWarning") or "",
             "managedService": bool(self._managed_state.get("managed", False)),
         }
+
+    def open_tailscale(self) -> bool:
+        import webbrowser
+        from .tailscale_funnel import AUTH, DOWNLOAD
+
+        link = self._controller._tailscale_link if self._controller else ""
+        if link != DOWNLOAD and not AUTH.fullmatch(link):
+            return False
+        return webbrowser.open(link)
 
     def start_service(self, config: dict | None = None) -> dict:
         if self._controller is None:
@@ -1547,6 +1577,8 @@ def run_desktop_companion(
                 pending_connection_names(directory, runtime.get("origin")) if online else {},
                 pending_session_names(directory, runtime.get("origin")) if online else {},
                 url_change=service.get("urlChange") if online else None,
+                recovered=service.get("recovered") if online else None,
+                suggest_tailscale=service.get("suggestTailscale", False),
             )
 
     watcher = ApprovalWatcher(

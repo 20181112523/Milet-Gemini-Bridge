@@ -159,6 +159,12 @@ gemini-bridge add /path/to/your-project
 gemini-bridge tunnel
 ```
 
+Bridge starts the local MCP service first. When Cloudflare Quick Tunnel returns HTTP 429, Bridge waits 1, 5, 15, 30 and then 60 minutes between attempts. A longer Retry-After value takes precedence when cloudflared reports it. The cooldown survives restarts. Gemini can connect only after the public HTTPS endpoint is available.
+
+**Optional Tailscale Funnel** provides a stable HTTPS address while the device name and tailnet domain remain unchanged. [Install Tailscale](https://tailscale.com/download), sign in, then choose **Bridge → tunnel → Public tunnel → Tailscale Funnel** and apply the change. From a terminal, run `gemini-bridge tunnel --tunnel-provider tailscale`. Follow any Tailscale authorization prompt.
+
+[Funnel](https://tailscale.com/docs/features/tailscale-funnel) exposes MCP to the public internet. Bridge still requires OAuth or a secret URL. Keep private URLs confidential. Bridge leaves existing Tailscale routes on port 443 alone and reports any conflict. Stopping Bridge closes its foreground Funnel without signing you out.
+
 On Windows, register projects with e.g. `gemini-bridge add "D:\MyProject"` (or add/remove workspaces live in the extension or Desktop Companion UI). Temporary tunnel URLs change on restart and require updating the `/mcp` URL in Gemini, **while existing chats preserve continuity via automatic / one-click session ticket rebinding**: after reconnecting, opening or clicking *Insert token* / *Activate* in an existing chat automatically rebinds its session ticket, session mode, and bound workspace to the new connection.
 
 Open Gemini Web's **Left sidebar → More / Settings → Connected Apps → Custom** (direct link: `https://gemini.google.com/apps`) and paste the printed `/mcp` HTTPS URL. On first pairing, run `gemini-bridge approve <PAIRING_CODE>` in your terminal to authorize locally, then refresh Gemini—the control island turns green when connected.

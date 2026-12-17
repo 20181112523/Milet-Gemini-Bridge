@@ -252,6 +252,11 @@ export async function setAlwaysOnTop(enabled) {
   return api.set_always_on_top(Boolean(enabled));
 }
 
+export async function openTailscale() {
+  const api = await waitForDesktopApi();
+  return api.open_tailscale();
+}
+
 export async function openSkillFolder() {
   const api = await waitForDesktopApi();
   return api.open_skill_folder();

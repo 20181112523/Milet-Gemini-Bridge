@@ -224,6 +224,39 @@ html[data-drawer] :is(.desktop-bar,.naming-card) {
   box-shadow:inset 0 1px #ffffff30;
 }
 html[data-drawer] .desktop-collapse-trigger { pointer-events:none; }
+.service-card .desktop-collapse-head { padding: 12px 16px 0; }
+.service-card .desktop-collapse-trigger:disabled { opacity:1; }
+.service-card #toast { position:static; box-shadow:none; margin:0 16px 14px; padding:7px 10px; }
+.service-card #toast:not([data-tone="error"]) { background:var(--cobalt-soft); color:var(--ink); }
+.service-card [data-i18n="desktop.clientOnly"] { display:none; }
+.service-card .desktop-bar[data-collapsed="false"] .desktop-collapse-head { border: 0; }
+.service-card :is(.desktop-collapse-title, #desktop-collapse-pending, #desktop-pair-hint) { display:none; }
+.service-card .desktop-collapse-summary {
+  color: var(--ink-secondary); font-size:12px; font-weight:500; display:flex; align-items:center; gap:9px; padding-left:4px;
+}
+.service-card .desktop-collapse-summary::before {
+  content:""; width:8px; height:8px; border-radius:50%; background:var(--signal);
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--signal) 12%,transparent);
+  --signal:var(--ink-muted);
+}
+.service-card .desktop-collapse-summary[data-state="connected"]::before { --signal:var(--ok); }
+.service-card .desktop-collapse-summary[data-state="waiting"]::before { --signal:var(--cobalt); }
+.service-card .desktop-collapse-summary[data-state="error"]::before { --signal:var(--danger); }
+@media (prefers-reduced-motion:no-preference) {
+  .service-card .desktop-collapse-summary[data-state="waiting"]::before { animation: connection-breathe 2s ease-in-out infinite; }
+  @keyframes connection-breathe { 50% { opacity:.55; } }
+}
+.service-card #desktop-close { border:0; background:transparent; padding:2px 5px; }
+.service-card #desktop-close:hover { background:var(--surface-hover); }
+.service-card #desktop-bar-body { padding:14px 18px 18px; gap:12px; }
+#connection-overview { padding:12px 19px 19px; }
+#connection-overview h2 { font-size:19px; line-height:1.35; margin:0; color:var(--ink); }
+#connection-overview p { margin:6px 0 0; font-size:13px; line-height:1.55; color:var(--ink-secondary); overflow-wrap:anywhere; }
+#connection-overview p:empty { display:none; }
+.connection-buttons { display:flex; align-items:center; flex-wrap:wrap; gap:12px; }
+.connection-buttons:has(button:not([hidden])), #connection-overview form { margin-top:16px; }
+#connection-overview .desktop-btn { padding:7px 16px; font-size:13px; }
+#connection-overview .desktop-input { padding:8px 10px; }
 .desktop-follow { display:flex; align-items:center; gap:7px; font-size:13px; }
 .desktop-follow input { accent-color:var(--cobalt); }
 #desktop-close,.naming-card > button { font-size:18px; padding:3px 9px; }

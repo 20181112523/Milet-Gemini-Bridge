@@ -8,6 +8,9 @@ from gemini_bridge.taskbar import ChipRoll, Peek, TaskbarButton, chip_dot, chip_
 class TaskbarTest(unittest.TestCase):
     def test_service_issue_is_safe_and_manual_stop_stays_quiet(self):
         self.assertIsNone(service_issue({"lifecycle": "stopped"}, True))
+        issue = service_issue({"lifecycle": "running", "tunnelWarning": "429", "retrySeconds": 305}, True)
+        self.assertEqual(issue["clock"], "5:05")
+        self.assertEqual(issue["status"], "cooldown")
         issue = service_issue({"lifecycle": "error", "error": "TLS error https://private.example/token"}, True)
         self.assertIn("握手失败", issue["detail"])
         self.assertNotIn("private", str(issue))

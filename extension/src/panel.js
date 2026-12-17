@@ -15,6 +15,7 @@ import {
   listActivity,
   listApprovals,
   openSkillFolder,
+  openTailscale,
   pickFolderAndAdd,
   removeWorkspace,
   restartDesktopService,
@@ -119,6 +120,7 @@ const state = {
     authMode: "oauth",
     origin: "",
     tunnelToken: "",
+    tunnelProvider: "cloudflare",
     port: "",
   },
   desktopServiceBusy: false,
@@ -867,6 +869,7 @@ function syncDesktopFormFromInfo(info, force = false) {
     authMode: info.prefs.authMode === "secret-url" ? "secret-url" : "oauth",
     origin: info.prefs.origin || "",
     tunnelToken: info.prefs.tunnelToken || "",
+    tunnelProvider: info.prefs.tunnelProvider === "tailscale" ? "tailscale" : "cloudflare",
     port: info.prefs.port ? String(info.prefs.port) : "",
   };
   state.desktopFormInitialized = true;
@@ -886,6 +889,7 @@ function readDesktopFormConfig() {
   const portNum = portText ? Number.parseInt(portText, 10) : null;
   return {
     mode: state.desktopForm.mode,
+    tunnelProvider: state.desktopForm.tunnelProvider,
     authMode: state.desktopForm.authMode,
     origin,
     tunnelToken,
@@ -972,6 +976,20 @@ function renderDesktopBar() {
     modeTunnelBtn.setAttribute("aria-checked", String(state.desktopForm.mode === "tunnel"));
     modeServeBtn.setAttribute("aria-checked", String(state.desktopForm.mode === "serve"));
   }
+  const provider = $("desktop-provider");
+  if (provider) {
+    const tunnel = state.desktopForm.mode === "tunnel";
+    const funnel = tunnel && state.desktopForm.tunnelProvider === "tailscale";
+    provider.value = state.desktopForm.tunnelProvider;
+    provider.disabled = state.desktopServiceBusy;
+    $("desktop-provider-row").hidden = !tunnel;
+    $("desktop-tailscale-note").hidden = !funnel;
+    $("desktop-origin-input").hidden = funnel;
+    $("desktop-token-input").hidden = !tunnel || funnel;
+    const action = $("desktop-tailscale-open");
+    action.hidden = !funnel || !info?.tailscaleAction;
+    action.textContent = t(info?.tailscaleAction === "install" ? "desktop.funnelInstall" : "desktop.funnelAuthorize");
+  }
   if (compatCheck) {
     compatCheck.checked = state.desktopForm.authMode === "secret-url";
   }
@@ -1016,9 +1034,14 @@ function renderDesktopBar() {
     }
   }
 
-  const endpoint = info?.mcpEndpoint || (state.dashboard?.service?.origin ? state.dashboard.service.origin + (info?.mcpPath || "/mcp") : "");
+  const localOnly = info?.mode === "tunnel" && lifecycle === "running" && !info.mcpEndpoint;
+  const endpoint = localOnly ? "" : info?.mcpEndpoint || (state.dashboard?.service?.origin ? state.dashboard.service.origin + (info?.mcpPath || "/mcp") : "");
   if (endpointEl && copyBtn) {
-    if (endpoint && lifecycle === "running") {
+    if (localOnly) {
+      endpointEl.textContent = t("desktop.localOnly");
+      endpointEl.title = "";
+      copyBtn.disabled = true;
+    } else if (endpoint && lifecycle === "running") {
       endpointEl.textContent = endpoint;
       endpointEl.title = endpoint;
       copyBtn.disabled = false;
@@ -1077,6 +1100,73 @@ function renderDesktopBar() {
     skillBtn.hidden = !info?.skillDir;
   }
   if (stopBtn) renderDesktopStopButton(stopBtn, state.dashboard?.activeCalls ?? []);
+  if (bar.closest(".service-card")) renderConnectionOverview(info, lifecycle, lifecycleLabel);
+}
+
+function renderConnectionOverview(info, lifecycle, label) {
+  const settings = $("connection-settings");
+  const editing = settings.getAttribute("aria-expanded") === "true";
+  const overview = $("connection-overview");
+  const summary = $("desktop-collapse-summary");
+  const next = $("connection-next");
+  const pair = $("connection-pair");
+  const running = lifecycle === "running";
+  const ready = running && Boolean(info.mcpEndpoint);
+  const canPair = ready && info.authMode === "oauth";
+  const pending = canPair && info.pendingLinks > 0;
+  const provider = info?.prefs?.tunnelProvider === "tailscale" ? "Tailscale Funnel" : "Cloudflare";
+  const warning = info?.tunnelWarning || info?.startupError || "";
+  const connected = ready && info.connected;
+  const action = info?.tailscaleAction;
+  settings.textContent = t(editing ? "desktop.back" : "desktop.settings");
+  overview.hidden = editing;
+  $("desktop-bar-body").hidden = !editing;
+  $("desktop-endpoint").parentElement.hidden = !ready;
+  $("desktop-tunnel-warning").hidden = !editing || !warning || Boolean(action);
+  $("desktop-tailscale-note").hidden = state.desktopForm.mode !== "tunnel" ||
+    state.desktopForm.tunnelProvider !== "tailscale" || (!state.desktopFormDirty && !action && running);
+  summary.textContent = editing ? t("desktop.settingsTitle") : info?.mode === "serve" ? "Gemini Bridge" : provider;
+  summary.dataset.state = lifecycle === "error" ? "error" : connected ? "connected" : running ? "waiting" : lifecycle;
+
+  let title = label;
+  let detail = warning;
+  let target = "";
+  let button = "";
+  if (pending) {
+    title = t("desktop.pairRequest", { count: info.pendingLinks });
+    detail = t("desktop.codeHelp");
+  } else if (running && info.suggestTailscale && !ready) {
+    title = t("desktop.cfUnavailable");
+    detail = warning;
+    target = "switch-provider";
+    button = t("desktop.tryFunnel");
+  } else if (ready) {
+    title = t(connected ? "desktop.connected" : "desktop.geminiWaiting");
+    detail = warning || (connected ? new URL(info.mcpEndpoint).host : t("desktop.urlHelp"));
+    target = "desktop-copy-endpoint";
+    button = t("desktop.quickCopyTitle");
+  } else if (running && action) {
+    title = t(action === "install" ? "desktop.installFirst" : "desktop.authorizeFirst");
+    detail = action === "install" ? t("desktop.loginHelp") : warning;
+    target = "desktop-tailscale-open";
+    button = $(target).textContent;
+  } else if (running) {
+    title = t("desktop.waitTunnel");
+  } else if (info?.canControlService && ["stopped", "error"].includes(lifecycle)) {
+    target = "desktop-service-start";
+    button = t("desktop.start");
+  }
+  const heading = $("connection-heading");
+  const description = $("connection-description");
+  if (heading.textContent !== title) heading.textContent = title;
+  if (description.textContent !== detail) description.textContent = detail;
+  next.hidden = !target;
+  next.disabled = state.desktopServiceBusy;
+  next.dataset.target = target;
+  next.textContent = ready && next.dataset.copied ? t("desktop.copiedUrl") : button;
+  pair.hidden = !canPair || pending;
+  if (!canPair) pair.setAttribute("aria-expanded", "false");
+  $("desktop-pair-form").hidden = !pending && (!canPair || pair.getAttribute("aria-expanded") !== "true");
 }
 
 function renderAll() {
@@ -1301,6 +1391,14 @@ function setupServiceControls(refreshService = refreshAll) {
   };
   $("desktop-mode-tunnel")?.addEventListener("click", () => selectMode("tunnel"));
   $("desktop-mode-serve")?.addEventListener("click", () => selectMode("serve"));
+  $("desktop-provider")?.addEventListener("change", event => {
+    state.desktopForm.tunnelProvider = event.target.value;
+    state.desktopFormDirty = true;
+    renderDesktopBar();
+  });
+  $("desktop-tailscale-open")?.addEventListener("click", async () => {
+    if (!await openTailscale().catch(() => false)) showToast(t("desktop.funnelOpenFailed"), "error");
+  });
 
   $("desktop-compat-auth")?.addEventListener("change", (event) => {
     state.desktopForm.authMode = event.target.checked ? "secret-url" : "oauth";
@@ -1392,16 +1490,31 @@ function setupServiceControls(refreshService = refreshAll) {
     }
   });
 
+  let copiedTimer;
+  const confirmCopy = message => {
+    const next = $("connection-next");
+    if (!$("connection-overview")?.hidden && next?.dataset.target === "desktop-copy-endpoint") {
+      next.dataset.copied = "true";
+      next.textContent = t("desktop.copiedUrl");
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => {
+        delete next.dataset.copied;
+        renderDesktopBar();
+      }, 2000);
+    } else {
+      showToast(message);
+    }
+  };
   const copyEndpointUrl = async () => {
     const endpoint = $("desktop-endpoint")?.textContent?.trim();
     if (!endpoint || !endpoint.startsWith("http")) return;
     const res = await copyDesktopText(endpoint);
     if (res?.ok) {
-      showToast(t("desktop.copiedUrlGuide"));
+      confirmCopy(t("desktop.copiedUrlGuide"));
     } else {
       try {
         await navigator.clipboard.writeText(endpoint);
-        showToast(t("desktop.copiedUrl"));
+        confirmCopy(t("desktop.copiedUrl"));
       } catch {
         showToast(t("desktop.copyFailed"), "error");
       }
@@ -1438,6 +1551,7 @@ function setupServiceControls(refreshService = refreshAll) {
       const res = await approveLink(raw);
       if (res?.ok) {
         if (input) input.value = "";
+        $("connection-pair")?.setAttribute("aria-expanded", "false");
         showToast(res.message || t("desktop.pairApproved"));
         await refreshService(true);
       } else {
@@ -1513,17 +1627,54 @@ function setupServiceControls(refreshService = refreshAll) {
 // The taskbar reads only local service information. No project or approval polling.
 function serviceSection() {
   const bar = $("desktop-bar");
-  document.body.append($("toast"));
+  const settings = $("connection-settings");
+  const pair = $("connection-pair");
+  settings.hidden = false;
+  $("desktop-bar-toggle").disabled = true;
+  $("connection-overview").append($("desktop-pair-form"));
+  settings.addEventListener("click", () => {
+    settings.setAttribute("aria-expanded", String(settings.getAttribute("aria-expanded") !== "true"));
+    renderDesktopBar();
+  });
+  pair.addEventListener("click", () => {
+    pair.setAttribute("aria-expanded", String(pair.getAttribute("aria-expanded") !== "true"));
+    renderDesktopBar();
+    if (!$("desktop-pair-form").hidden) $("desktop-pair-input").focus();
+  });
+  $("connection-next").addEventListener("click", async event => {
+    const target = event.currentTarget.dataset.target;
+    if (target !== "switch-provider") {
+      $(target)?.click();
+      return;
+    }
+    if (state.desktopServiceBusy || !state.desktopInfo?.suggestTailscale) return;
+    state.desktopServiceBusy = true;
+    renderDesktopBar();
+    try {
+      const result = await restartDesktopService({ tunnelProvider: "tailscale" });
+      if (!result?.ok) throw new Error(result?.error || t("desktop.startServiceFailed"));
+      state.desktopFormDirty = false;
+      await window.__bridgeRefresh?.();
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      state.desktopServiceBusy = false;
+      renderDesktopBar();
+    }
+  });
+  bar.append($("desktop-tunnel-warning"), $("toast"));
   applyDomI18n();
   setupServiceControls(() => window.__bridgeRefresh?.());
   const section = document.createElement("section");
   section.className = "service-card";
-  section.append(bar, $("desktop-tunnel-warning"));
+  section.append(bar);
   document.body.append(section);
   return {
     section,
     expand() {
       state.desktopBarCollapsed = false;
+      settings.setAttribute("aria-expanded", "false");
+      pair.setAttribute("aria-expanded", "false");
       renderDesktopBar();
     },
     update(info) {
