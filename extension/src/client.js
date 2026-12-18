@@ -57,6 +57,7 @@ function normalizeDashboard(raw) {
     activeCalls: Array.isArray(raw?.activeCalls) ? raw.activeCalls : [],
     lastToolCall: raw?.lastToolCall ?? null,
     ownerNotes: Array.isArray(raw?.ownerNotes) ? raw.ownerNotes : [],
+    progressUpdates: Array.isArray(raw?.progressUpdates) ? raw.progressUpdates : [],
     chatSessions: Array.isArray(raw?.chatSessions) ? raw.chatSessions : [],
     uiLanguage: raw?.uiLanguage && typeof raw.uiLanguage === "object" ? raw.uiLanguage : null,
     mode: raw?.mode ?? (IS_LIVE ? "local" : "preview"),

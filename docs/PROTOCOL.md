@@ -33,7 +33,7 @@
 {
   "service": {
     "state": "ready",
-    "version": "0.2.7",
+    "version": "0.2.8",
     "port": 47645,
     "origin": "https://example.trycloudflare.com"
   },
@@ -59,6 +59,7 @@
     "sessionModes": true,
     "sessionProjects": true,
     "ownerNoteScopes": true,
+    "progressUpdates": true,
     "uiLanguage": true
   },
   "uiLanguage": {
@@ -123,7 +124,8 @@
   "pendingCount": 0,
   "activeApprovalScopes": [],
   "activeCalls": [],
-  "lastToolCall": null
+  "lastToolCall": null,
+  "progressUpdates": []
 }
 ```
 
@@ -135,6 +137,7 @@
 - `activeApprovalScopes` 按 `{connectionId, sessionPath}` 去重，列出当前实例下待审批、已批准待执行和执行中的会话。路径随草稿转正更新，无会话凭证时为 `null`。扩展在后台提醒前刷新此字段，避免其他聊天的审批阻塞当前聊天。旧宿主缺少该字段时，扩展使用审批列表和连接 ID 判断。
 - `activeCalls` 为正在执行的 MCP 工具，按开始时间从新到旧。每项为 `{id,action,projectId,startedAt,stoppable?,approvalId?,sessionPath?}`；当该调用为可由本机立即中断的执行（如 `run_command` / `run_task`）时设置 `stoppable: true`。通过审批启动的作业带上对应的 `approvalId`，审批卡用它匹配停止目标。后台作业直到退出才移出列表。
 - `lastToolCall` 为最近结束的 MCP 工具调用，形如 `{id,action,projectId,status,createdAt,sessionPath?}`，`createdAt` 为结束时间。一次调用从执行中转为最近调用时沿用同一个 ID。等待审批、未执行的拒绝、审批状态查询与撤销、控制台保存权限均不计为工具执行。离线时是 `[]` 和 `null`；旧宿主可能省略字段。
+- `progressUpdates` 为模型通过免审批只读 MCP 工具 `report_progress(summary, stage?, step?, plan?, need_attention?)` 上报的结构化实时进度列表（按时间从新到旧，最多返回 20 条，库内最多保留 200 条；离线时为 `[]`）。每项形如 `{id, cid, projectId, sessionPath, stage, step, summary, plan, needAttention, createdAt}`，其中 `stage` 为 `"explore" | "plan" | "edit" | "verify" | "blocked"`，`plan` 为 `[{item, status}]`（`status` 为 `"pending" | "in_progress" | "done" | "blocked"`）。浏览器扩展侧基于零后端侵入的轮次生命周期追踪器（`extension/src/turn_progress.js`）为每轮 `model-response` 分配稳定锚点 `turnKey = "${turnIndex}:${queryHash}"`（无 `user-query` 时降级为 `idx:${turnIndex}`），按时间窗 `[startedAt - 2000, endedAt + 2000]` 独立认领本轮 `progressUpdates` 与本机工具调用（`activeCalls` + `activities`，过滤 `report_progress` / `approval_status` 等内部控制调用，并将连续已完成只读工具归并为紧凑项）混排为单轮 `timeline[]`；执行中默认双展开并实时跳动真实耗时，结束后经 `800ms` 防抖锁定 `elapsedMs` 并自动折叠为单行顶栏（支持「中途对话流」与「步骤清单」独立三态切换）。已冻结轮次按 `chatPath` 持久化到扩展本地存储（`browser.storage.local` / `chrome.storage.local`，降级为 `localStorage` / 内存，LRU 上限 30 个聊天 × 20 轮 × 40 条时间线项），刷新或切回聊天后自动按 `turnKey` 回挂到对应历史回复顶部且默认双折叠。
 - `sessionPath` 是该调用绑定的会话路径。草稿转正时，已有调用也会更新为正式路径。页内灵动岛用它过滤执行状态，缺省时兼容原有显示；侧边栏和桌面伴侣仍监控全部调用。
 - `uiLanguage` 为本机统一的界面语言状态（持久化在状态目录 `ui_prefs.json`），浏览器扩展与桌面伴侣共享同一配置源。可通过 `prefs.setLanguage`（`{"v": 1, "op": "prefs.setLanguage", "lang": "auto" | "en" | "zh-CN"}`）在服务在线或离线时更新。
 - `driveRootsAllowed` 表示本机是否已放行「整盘访问」（盘符根项目），持久化在状态目录 `local_settings.json` 的 `allow_drive_roots`（默认 `false`）。可通过 `access.setDriveRoots`（`{"v": 1, "op": "access.setDriveRoots", "allowed": true | false}`）在服务在线或离线时更新，每次校验现读文件、立即生效无需重启；环境变量 `GEMINI_BRIDGE_ALLOW_DRIVE_ROOTS=1/0` 可覆盖（此时 `driveRootsLocked: true`，不写入隐藏设置）。`projects[]` 中盘符根项目（如 `C:\`、`D:\`）在未放行时带 `driveRootDisabled: true`；未放行时禁止注册盘符根（`drive_root_disabled`），文件工具与显式选择盘符根项目也会以 `drive_root_disabled` 拒绝，子目录项目不受影响；放行后文件工具可读写盘符根项目覆盖的整个磁盘（系统受保护路径仍由路径守卫拦截）。注意该开关不限制 `run_command` 的 shell 执行范围。

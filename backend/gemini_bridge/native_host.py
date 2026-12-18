@@ -86,6 +86,7 @@ def dashboard(directory, store, instance, service, chat_path=None):
         projects, registry = [], "unavailable"
     if store:
         capabilities["ownerNoteScopes"] = True
+        capabilities["progressUpdates"] = True
     capabilities["uiLanguage"] = True
     # Only expose the preference. The endpoint, URL secret and tunnel token stay local.
     if sys.platform == "win32":
@@ -110,6 +111,7 @@ def dashboard(directory, store, instance, service, chat_path=None):
         "capabilities": capabilities,
         "uiLanguage": ui_language_payload(directory),
         "ownerNotes": store.list_notes(10) if store else [],
+        "progressUpdates": store.list_progress(20) if store else [],
         "chatSessions": store.list_chat_sessions(instance, chat_path=chat_path) if store else [],
         **summary,
     }

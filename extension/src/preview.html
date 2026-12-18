@@ -168,6 +168,7 @@
     }
 
     .msg-user {
+      display: block;
       align-self: flex-end;
       max-width: 72%;
       padding: 11px 16px;
@@ -177,7 +178,8 @@
       font-size: 13.5px;
     }
 
-    .msg-model { color: var(--ink-sec); font-size: 13.5px; line-height: 1.7; }
+    .msg-model { display: block; color: var(--ink-sec); font-size: 13.5px; line-height: 1.7; }
+    .msg-model message-content { display: block; }
     .msg-model code {
       font-family: "JetBrains Mono", ui-monospace, monospace;
       font-size: 12px;
@@ -348,17 +350,25 @@
       <section id="chat-view" class="chat-view">
         <div class="chat-scroll">
           <div id="chat-col" class="chat-col">
-            <div class="msg-user">帮我检查 SearchBar.tsx 的空输入提交逻辑并补丁修复</div>
-            <div class="msg-model">
-              <p style="margin:0 0 8px;color:var(--muted);font-size:12.5px;">已读取项目工作区与组件源码 ›</p>
-              <p style="margin:0 0 8px;">已通过本机只读工具读取 <code>/workspace/acme-web</code> 中的目标文件：</p>
-              <ul>
-                <li><code>src/components/SearchBar.tsx</code>（84 行）：提交时直接把 <code>query</code> 原样传给 <code>onSearch</code>，未做 <code>trim()</code> 清洗。</li>
-                <li><code>npm test</code> 预设任务已通过全部 48 条既有测试。</li>
-              </ul>
-              <p style="margin:8px 0 10px;">我已向本机提交局部修改补丁请求，请在下方卡片确认放行或拒绝。</p>
-              <div class="done-line"><span class="done-badge">✓</span><span>等待本机确认中</span></div>
-            </div>
+            <user-query class="msg-user">帮我检查 SearchBar.tsx 的空输入提交逻辑并补丁修复</user-query>
+            <model-response class="msg-model">
+              <message-content>
+                <p style="margin:0 0 8px;">已通过本机只读工具读取 <code>/workspace/acme-web</code> 中的目标文件：</p>
+                <ul>
+                  <li><code>src/components/SearchBar.tsx</code>（84 行）：提交时直接把 <code>query</code> 原样传给 <code>onSearch</code>，未做 <code>trim()</code> 清洗。</li>
+                  <li><code>npm test</code> 预设任务已通过全部 48 条既有测试。</li>
+                </ul>
+                <p style="margin:8px 0 10px;">补丁已验证通过，提交前会自动过滤首尾空白字符。</p>
+                <div class="done-line"><span class="done-badge">✓</span><span>第 1 轮已完成</span></div>
+              </message-content>
+            </model-response>
+
+            <user-query class="msg-user">顺便帮我把前端多轮进度时间线测试也跑一下</user-query>
+            <model-response class="msg-model" aria-busy="true">
+              <message-content>
+                <p style="margin:0 0 8px;">正在运行前端回归测试并整理工具执行结果…</p>
+              </message-content>
+            </model-response>
           </div>
         </div>
 

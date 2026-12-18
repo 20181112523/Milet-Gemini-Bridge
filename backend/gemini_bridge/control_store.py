@@ -156,6 +156,11 @@ class Store(NoteRouting):
             "session_token TEXT, PRIMARY KEY(id,kind))",
             "CREATE TABLE IF NOT EXISTS window_captures("
             "path TEXT PRIMARY KEY, cid TEXT NOT NULL, project TEXT NOT NULL, expires REAL NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS progress_updates("
+            "id TEXT PRIMARY KEY, instance TEXT NOT NULL, cid TEXT NOT NULL, session_token TEXT, "
+            "project TEXT, stage TEXT NOT NULL, summary TEXT NOT NULL, step TEXT, plan_json TEXT, "
+            "need_attention INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS progress_updates_recent ON progress_updates(instance,created_at DESC)",
         )
         with self.tx() as db:
             for stmt in ddl:
@@ -255,6 +260,10 @@ class Store(NoteRouting):
         )
         db.execute(
             "UPDATE reply_bindings SET cid=? WHERE instance=? AND session_token=?",
+            (new_cid, instance, token),
+        )
+        db.execute(
+            "UPDATE progress_updates SET cid=? WHERE instance=? AND session_token=?",
             (new_cid, instance, token),
         )
 
@@ -1180,6 +1189,111 @@ class Store(NoteRouting):
         ):
             raise Problem("invalid_cursor", t("activity.invalid_cursor", directory=directory))
         return int(cursor) if cursor else 2**63 - 1
+
+    def _progress_item(self, db, row):
+        path = None
+        if row["session_token"]:
+            chat = self.get_chat_session(db, row["cid"], row["session_token"])
+            if chat:
+                path = chat["path"]
+        plan = []
+        if row["plan_json"]:
+            try:
+                parsed = json.loads(row["plan_json"])
+                if isinstance(parsed, list):
+                    plan = parsed
+            except (TypeError, ValueError):
+                plan = []
+        return {
+            "id": row["id"],
+            "cid": row["cid"],
+            "sessionPath": path,
+            "projectId": row["project"],
+            "stage": row["stage"],
+            "summary": row["summary"],
+            "step": row["step"],
+            "plan": plan,
+            "needAttention": bool(row["need_attention"]),
+            "createdAt": stamp(row["created_at"]),
+        }
+
+    def record_progress(
+        self,
+        cid,
+        summary,
+        *,
+        stage="explore",
+        step=None,
+        plan=None,
+        need_attention=False,
+        session_token=None,
+        project=None,
+    ):
+        clean_summary = " ".join(str(summary or "").split()).strip()[:600]
+        if not clean_summary:
+            raise Problem("invalid_request", "summary is required")
+        valid_stages = ("explore", "plan", "edit", "verify", "blocked")
+        norm_stage = str(stage or "explore").strip().lower()
+        if norm_stage not in valid_stages:
+            norm_stage = "explore"
+        clean_step = " ".join(str(step).split()).strip()[:32] if step is not None else None
+        if clean_step == "":
+            clean_step = None
+        valid_statuses = ("pending", "in_progress", "done", "blocked")
+        norm_plan = []
+        if isinstance(plan, list):
+            for entry in plan[:12]:
+                if isinstance(entry, str):
+                    text = " ".join(entry.split()).strip()[:120]
+                    if text:
+                        norm_plan.append({"item": text, "status": "pending"})
+                elif isinstance(entry, dict):
+                    text = " ".join(str(entry.get("item") or entry.get("text") or "").split()).strip()[:120]
+                    if not text:
+                        continue
+                    st = str(entry.get("status") or "pending").strip().lower()
+                    if st not in valid_statuses:
+                        st = "pending"
+                    norm_plan.append({"item": text, "status": st})
+        plan_json = json.dumps(norm_plan, ensure_ascii=False) if norm_plan else None
+        entry_id = uuid.uuid4().hex[:16]
+        now = time.time()
+        with self.tx() as db:
+            row = db.execute(
+                """INSERT INTO progress_updates(
+                    id,instance,cid,session_token,project,stage,summary,step,plan_json,need_attention,created_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING *""",
+                (
+                    entry_id,
+                    self.note_instance or "",
+                    cid,
+                    session_token,
+                    project,
+                    norm_stage,
+                    clean_summary,
+                    clean_step,
+                    plan_json,
+                    1 if need_attention else 0,
+                    now,
+                ),
+            ).fetchone()
+            db.execute(
+                """DELETE FROM progress_updates WHERE instance=? AND id NOT IN (
+                    SELECT id FROM progress_updates WHERE instance=? ORDER BY created_at DESC LIMIT 200
+                )""",
+                (self.note_instance or "", self.note_instance or ""),
+            )
+            return self._progress_item(db, row)
+
+    def list_progress(self, limit=20):
+        if self.note_instance is None:
+            return []
+        with self.read_tx() as db:
+            rows = db.execute(
+                "SELECT * FROM progress_updates WHERE instance=? ORDER BY created_at DESC LIMIT ?",
+                (self.note_instance, max(1, min(int(limit), 50))),
+            ).fetchall()
+            return [self._progress_item(db, r) for r in rows]
 
     def activity(self, cursor):
         bound = self.cursor_bound(cursor, directory=self.directory)

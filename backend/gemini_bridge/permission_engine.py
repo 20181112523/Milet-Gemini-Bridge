@@ -6,8 +6,10 @@ import contextvars
 import json
 import logging
 import os
+import threading
 import time
 from pathlib import Path
+from typing import Any, Literal
 
 from mcp import types
 from mcp.server.auth.middleware.auth_context import get_access_token
@@ -26,6 +28,16 @@ executing_job = contextvars.ContextVar("bridge_executing_job", default=None)
 secret_url_subject = contextvars.ContextVar("bridge_secret_url_subject", default=None)
 _ACTIVE_APPROVAL_STATES = ("pending", "approved", "running")
 _MAX_APPROVAL_WAIT_SECONDS = 45.0
+_PROGRESS_HINT_CALLS = 4
+_PROGRESS_HINT_SECONDS = 45.0
+_PROGRESS_HINT_EXEMPT = frozenset({
+    "report_progress",
+    "approval_status",
+    "cancel_approval",
+    "command_status",
+    "task_status",
+    "power_status",
+})
 
 
 def resolve_approval_wait_seconds(explicit: float | None = None) -> float:
@@ -55,6 +67,7 @@ class ProtectedMCP(FastMCP):
         messages = {"type": "array", "items": {"type": "object", "properties": {
             "from": {"type": "string", "description": "留言来源署名，如 owner 或本机脚本名称。"},
         }}}
+        progress_hint = {"type": "string", "description": "Optional reminder to call report_progress in parallel during multi-step work."}
         interrupted = {
             "type": "object", "required": ["interrupted_by_owner", "_owner_messages"],
             "properties": {"interrupted_by_owner": {"const": True}, "_owner_messages": messages},
@@ -67,9 +80,13 @@ class ProtectedMCP(FastMCP):
             if tool.outputSchema:
                 original = dict(tool.outputSchema)
                 definitions = original.pop("$defs", None)
-                original["properties"] = {**original.get("properties", {}), "_owner_messages": messages}
+                original["properties"] = {
+                    **original.get("properties", {}),
+                    "_owner_messages": messages,
+                    "_progress_hint": progress_hint,
+                }
                 variants = [original, interrupted]
-                if tool.name not in ("approval_status", "cancel_approval"):
+                if tool.name not in ("approval_status", "cancel_approval", "report_progress"):
                     variants.append(receipt)
                 tool.outputSchema = {"type": "object", "anyOf": variants}
                 if definitions is not None:
@@ -104,6 +121,8 @@ class Permissions:
         mcp.permissions = self
         self.local_jobs = {}
         self.background_jobs = set()
+        self._progress_cadence = {}
+        self._progress_lock = threading.Lock()
         self.links = None
         self.sync_links()
         self.store.register_catalog(self.instance, dict(projects.config, plugins=plugins.metadata, capabilities=plugins.capabilities),
@@ -117,6 +136,17 @@ class Permissions:
         @mcp.tool(annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
         def cancel_approval(id: str) -> dict:
             """Cancel your pending request before the owner decides it."""
+            raise RuntimeError(self._text("permission.authentication_required"))
+
+        @mcp.tool(annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False))
+        def report_progress(
+            summary: str,
+            stage: Literal["explore", "plan", "edit", "verify", "blocked"] = "explore",
+            step: str | None = None,
+            plan: list[dict[str, Any]] | None = None,
+            need_attention: bool = False,
+        ) -> dict:
+            """Send a natural mid-turn update and step checklist to the owner in real time (zero approval; run in parallel with work tools). For any multi-step task (2+ steps), call this at the start to publish the initial `plan`, then update at phase transitions, key discoveries, before major edits, after `_owner_messages`, and when finishing (not on every single read). Write `summary` as a direct conversational note to the owner, and pass `plan` as `[{"item": "...", "status": "pending"|"in_progress"|"done"|"blocked"}]`. Returns the recorded update plus any queued `_owner_messages`."""
             raise RuntimeError(self._text("permission.authentication_required"))
 
     @staticmethod
@@ -275,10 +305,14 @@ class Permissions:
             current_session.reset(sess_ctx)
 
     @staticmethod
-    def attach_notes(result, notes, raw=None):
-        if not notes:
+    def attach_notes(result, notes, raw=None, *, progress_hint=None):
+        extra = {}
+        if notes:
+            extra["_owner_messages"] = notes
+        if progress_hint:
+            extra["_progress_hint"] = progress_hint
+        if not extra:
             return result
-        extra = {"_owner_messages": notes}
         if isinstance(result, dict):
             return {**result, **extra}
         # FastMCP serializes an untyped dict as a text block and omits structuredContent.
@@ -292,6 +326,46 @@ class Permissions:
                 result.structuredContent.update(extra)
             result.content.append(types.TextContent(type="text", text=json.dumps(extra, ensure_ascii=False)))
         return result
+
+    def _progress_key(self, cid, session):
+        token = session["token"] if isinstance(session, dict) else None
+        return (self._session_cid(cid, session), token)
+
+    def _reset_progress_cadence(self, cid, session):
+        key = self._progress_key(cid, session)
+        now = time.monotonic()
+        with self._progress_lock:
+            self._progress_cadence[key] = {"calls": 0, "last_mark": now}
+
+    def _record_progress_cadence(self, cid, session, name):
+        if name in _PROGRESS_HINT_EXEMPT:
+            return None
+        key = self._progress_key(cid, session)
+        now = time.monotonic()
+        with self._progress_lock:
+            state = self._progress_cadence.get(key)
+            if state is None:
+                state = {"calls": 0, "last_mark": now}
+                self._progress_cadence[key] = state
+            state["calls"] += 1
+            calls = state["calls"]
+            elapsed = now - state["last_mark"]
+            should_hint = calls >= _PROGRESS_HINT_CALLS or (calls >= 2 and elapsed >= _PROGRESS_HINT_SECONDS)
+            if should_hint:
+                state["calls"] = 0
+                state["last_mark"] = now
+            if len(self._progress_cadence) > 256:
+                oldest = sorted(self._progress_cadence.items(), key=lambda item: item[1]["last_mark"])[:128]
+                for stale_key, _ in oldest:
+                    self._progress_cadence.pop(stale_key, None)
+        if not should_hint:
+            return None
+        return (
+            f"You have run {calls} tool calls since the last progress update. "
+            "If this is still a multi-step task, call `report_progress` in parallel with your next tool call "
+            'with `summary` and `plan` ([{"item": "...", "status": "pending|in_progress|done|blocked"}]) '
+            "to update the owner's live progress card and step checklist (skip if wrapping up)."
+        )
 
     def owner_interruption(self, db, cid, tool, scope, session, *, deferred=False):
         if scope.permissions == ("read",):
@@ -343,6 +417,25 @@ class Permissions:
         if name == "cancel_approval":
             row = self.store.decide(a["id"], "cancel", cid, session=session)
             result = {"id": row["id"], "status": row["status"]}
+            return self.attach_notes(
+                result,
+                self.store.claim_pending_notes(self._session_cid(cid, session), name, session["token"] if session else None),
+            )
+        if name == "report_progress":
+            if session and session["mode"] == "disabled":
+                raise PermissionError(t("permission.session_disabled", lang=lang))
+            project_name = self._bound_project(session) or self.projects.config.get("default")
+            result = self.store.record_progress(
+                self._session_cid(cid, session),
+                a["summary"],
+                stage=a.get("stage", "explore"),
+                step=a.get("step"),
+                plan=a.get("plan"),
+                need_attention=bool(a.get("need_attention", False)),
+                session_token=session["token"] if session else None,
+                project=project_name,
+            )
+            self._reset_progress_cadence(cid, session)
             return self.attach_notes(
                 result,
                 self.store.claim_pending_notes(self._session_cid(cid, session), name, session["token"] if session else None),
@@ -710,6 +803,7 @@ class Permissions:
                 result,
                 self.store.claim_pending_notes(self._session_cid(cid, session), name, session["token"] if session else None),
                 raw,
+                progress_hint=self._record_progress_cadence(cid, session, name),
             )
         return result
 

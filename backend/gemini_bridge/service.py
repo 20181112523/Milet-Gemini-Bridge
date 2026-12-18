@@ -62,6 +62,10 @@ def server_instructions(platform: str | None = None) -> str:
         "use `git_read` / `git_exec` for local Git repositories; and use `run_command` / `run_task` for local commands. "
         "If a call returns `status=\"pending\"`, ask the user to confirm in the local Gemini Bridge approval card. "
         "After the user confirms, check `approval_status` with the returned request ID. "
+        "For any multi-step task (2+ steps), proactively call `report_progress` (zero approval, in parallel with work tools) "
+        'at the start of the task to publish the step checklist (`plan`: `[{"item": "...", "status": "pending|in_progress|done|blocked"}]`), '
+        "then update it at phase transitions, key discoveries, before major edits, right after receiving `_owner_messages`, and when wrapping up: "
+        "write `summary` as a natural conversational note directly addressing the owner (so they can follow your thoughts mid-turn); do not spam on every single read. "
         f"{windows_hint}"
         "Outside the Gemini web chat, when referencing, editing, or creating local files or directories, include their full local path "
         "in inline backticks (例如 `/path/to/file` 或 `D:\\path\\to\\file`) rather than `file://` links so the user can "

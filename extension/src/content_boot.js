@@ -43,6 +43,7 @@
   // 用户再次手动开启后将持久保存至 v2 键，后续重启浏览器/服务均不会再次重置。
   const SKIP_KEY = "gemini_bridge_skip_web_consent_v2";
   const NOTIFY_KEY = "gemini_bridge_completion_notifications_v1";
+  const REPLACE_NATIVE_STEPS_KEY = "gemini_bridge_replace_native_steps_v1";
   const CONNECTION_ID_KEY = "gemini_bridge_preferred_connection_id";
   const CONNECTOR_NAME_KEY = "gemini_bridge_connector_name";
   const DISMISSED_UPDATE_KEY = "gemini_bridge_dismissed_update_v1";
@@ -96,9 +97,10 @@
     };
   }
 
-  const [preferredConnectionId, completionNotificationsEnabled] = await Promise.all([
+  const [preferredConnectionId, completionNotificationsEnabled, replaceNativeStepsRaw] = await Promise.all([
     storageGetRaw(CONNECTION_ID_KEY, ""),
     storageGetRaw(NOTIFY_KEY, false),
+    storageGetRaw(REPLACE_NATIVE_STEPS_KEY, true),
   ]);
   const transport = {
     mode: "extension",
@@ -168,6 +170,10 @@
     getSkipWebConsent: () => storageGetRaw(SKIP_KEY, false).then(Boolean),
     setSkipWebConsent: (value) => storageSetRaw(SKIP_KEY, Boolean(value)),
     onSkipWebConsentChange: (listener) => storageOnChangeRaw(SKIP_KEY, (v) => listener(Boolean(v))),
+    replaceNativeSteps: replaceNativeStepsRaw !== false,
+    getReplaceNativeSteps: () => storageGetRaw(REPLACE_NATIVE_STEPS_KEY, true).then((v) => v !== false),
+    setReplaceNativeSteps: (value) => storageSetRaw(REPLACE_NATIVE_STEPS_KEY, Boolean(value)),
+    onReplaceNativeStepsChange: (listener) => storageOnChangeRaw(REPLACE_NATIVE_STEPS_KEY, (v) => listener(v !== false)),
     preferredConnectionId,
     setPreferredConnectionId: (id) => storageSetRaw(CONNECTION_ID_KEY, id),
     getConnectorName: () => storageGetRaw(CONNECTOR_NAME_KEY, "").then((v) => String(v ?? "").trim()),
