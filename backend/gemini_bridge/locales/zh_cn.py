@@ -95,6 +95,7 @@ MESSAGES = {
     "approval.scope.git_remote_branch": "请选择已配置的远程仓库和一个分支。",
     "approval.scope.git_unsupported": "当前受控 Git 白名单不支持该参数组合（不支持 --force/--hard/-A/--amend 等未授权选项）。",
     "approval.scope.must_be_registered": "目标必须属于一个已登记的项目。",
+    "approval.scope.not_a_git_repo": "目标目录不是 Git 仓库（未找到 .git）。",
     "approval.scope.no_grant": "此工具没有对应的项目权限。",
     "approval.scope.same_project": "所有目标必须属于同一项目。",
     "approval.scope.unknown_handle": "未找到属于当前连接的操作句柄。",

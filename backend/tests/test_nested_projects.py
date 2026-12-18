@@ -176,6 +176,74 @@ class NestedProjectsTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     edit_projects(state_dir, dup_child)
 
+    @unittest.skipUnless(find_git(), "Requires Git")
+    def test_git_read_and_exec_allow_nested_git_subdir_but_reject_plain_subdir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            if os.name == "nt":
+                self.enterContext(patch.object(Path, "home", return_value=base / "_fake_home"))
+                self.enterContext(patch.dict(os.environ, {
+                    "LOCALAPPDATA": str(base / "_local"),
+                    "APPDATA": str(base / "_roaming"),
+                }))
+            state_dir = base / "state"
+            state_dir.mkdir()
+            workspace = base / "workspace"
+            nested_repo = workspace / "UnityProject"
+            plain_dir = workspace / "plain_subdir"
+            separate_child = workspace / "registered_child"
+            for d in (nested_repo, plain_dir, separate_child):
+                d.mkdir(parents=True)
+            git(nested_repo, "init")
+            git(separate_child, "init")
+            (nested_repo / "file.txt").write_text("hello\n", encoding="utf-8")
+
+            registry = state_dir / "projects.json"
+            write_json(registry, {
+                "default": "workspace",
+                "projects": {
+                    "workspace": {"root": str(workspace), "instructions": [], "tasks": {}},
+                    "child": {"root": str(separate_child), "instructions": [], "tasks": {}},
+                },
+            })
+            projects = Projects(registry, base, state_dir)
+            store = Store(state_dir / "control.sqlite3")
+            resolver = Resolver(projects, store, {})
+
+            # Nested .git repo inside a registered workspace is allowed under workspace's scope
+            read_scope = resolver.resolve("cid", "git_read", {
+                "repo_path": str(nested_repo), "action": "status", "args": [],
+            })
+            self.assertEqual(read_scope.project, "workspace")
+            self.assertEqual(read_scope.targets, [str(nested_repo)])
+
+            exec_scope = resolver.resolve("cid", "git_exec", {
+                "repo_path": str(nested_repo), "subcommand": "add", "args": ["--", "file.txt"],
+            })
+            self.assertEqual(exec_scope.project, "workspace")
+            self.assertEqual(exec_scope.permissions, ("write",))
+
+            # Separately registered nested repo still resolves to its own (deepest) owner
+            child_scope = resolver.resolve("cid", "git_read", {
+                "repo_path": str(separate_child), "action": "status", "args": [],
+            })
+            self.assertEqual(child_scope.project, "child")
+
+            # Plain subdirectory without .git is still rejected so git cannot walk up
+            with self.assertRaises(PermissionError):
+                resolver.resolve("cid", "git_read", {
+                    "repo_path": str(plain_dir), "action": "status", "args": [],
+                })
+
+            # Directory outside any registered project is rejected
+            outside = base / "outside"
+            outside.mkdir()
+            git(outside, "init")
+            with self.assertRaises(PermissionError):
+                resolver.resolve("cid", "git_read", {
+                    "repo_path": str(outside), "action": "status", "args": [],
+                })
+
 
 if __name__ == "__main__":
     unittest.main()

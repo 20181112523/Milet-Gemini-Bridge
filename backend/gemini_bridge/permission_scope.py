@@ -448,11 +448,13 @@ class Resolver:
             checkout = self.projects.file_path(a["repo_path"])
             project_roots = self.project_roots(checkouts)
             project = self.owner(checkout, project_roots)
-            self.select(project, str(checkout), checkouts=checkouts)
+            self.select(project, checkouts=checkouts)
+            if not checkout.is_dir():
+                raise FileNotFoundError(f"Checkout is not available: {checkout}")
             # Git otherwise walks up out of a plain nested workspace and
             # operates on its parent repository.
             if a.get("subcommand") != "init" and not (checkout / ".git").exists():
-                raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
+                raise PermissionError(t("approval.scope.not_a_git_repo", directory=self.store.directory))
             rights, paths = scoped_git(a, checkout, self.projects, directory=self.store.directory)
             detail = json.dumps([a.get("action", a.get("subcommand")), *a["args"]], ensure_ascii=False)
             impact_args = {"args": detail}
