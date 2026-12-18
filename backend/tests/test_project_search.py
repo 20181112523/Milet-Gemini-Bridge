@@ -145,3 +145,37 @@ class ProjectSearchTests(unittest.TestCase):
         self.assertEqual(page2["matches"], [
             {"path": "two.py", "match_count": 1, "first_line": 2, "first_column": 1, "excerpt": "TOKEN = 9"},
         ])
+
+    def test_search_single_file_under_scope(self):
+        sub = self.project / "sub"
+        sub.mkdir()
+        target = sub / "target.py"
+        other = sub / "other.py"
+        target.write_text("alpha = 1\ntarget_hit = 2\n", encoding="utf-8")
+        other.write_text("target_hit = 99\n", encoding="utf-8")
+
+        text_res = search(
+            self.projects, None, None, "text", "target_hit",
+            "sub/target.py", "*", False, False, 0, 40,
+        )
+        self.assertEqual(len(text_res["matches"]), 1)
+        self.assertEqual(text_res["matches"][0]["path"], "sub/target.py")
+        self.assertEqual(text_res["matches"][0]["line"], 2)
+
+        name_res = search(
+            self.projects, None, None, "name", "target",
+            "sub/target.py", "*", False, False, 0, 40,
+        )
+        self.assertEqual(name_res["matches"], [{"path": "sub/target.py"}])
+
+        with self.assertRaisesRegex(ValueError, "existing file or directory"):
+            search(self.projects, None, None, "text", "x", "sub/missing.py", "*", False, False, 0, 40)
+
+        git_dir = self.project / ".git"
+        git_dir.mkdir(exist_ok=True)
+        (git_dir / "config").write_text("target_hit = secret\n", encoding="utf-8")
+        with self.assertRaises(PermissionError):
+            search(
+                self.projects, None, None, "text", "target_hit",
+                ".git/config", "*", False, False, 0, 40,
+            )
