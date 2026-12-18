@@ -1,8 +1,20 @@
 import sys
+import types
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from gemini_bridge.taskbar import ChipRoll, Peek, TaskbarButton, chip_dot, chip_label, draw_chip, fold, service_issue
+from gemini_bridge.taskbar import (
+    ChipRoll,
+    Peek,
+    TaskbarButton,
+    chip_dot,
+    chip_label,
+    draw_chip,
+    fold,
+    service_issue,
+    taskbar_reader,
+)
 
 
 class TaskbarTest(unittest.TestCase):
@@ -146,3 +158,131 @@ class TaskbarTest(unittest.TestCase):
             peek.update(False, 7.31, *idle, pointer=(100, 200))
             hide.assert_called_once_with(1, c.SW_HIDE)
             self.assertEqual(peek.progress, 0)
+
+    def test_classic_taskbar_reader_measures_buttons_skips_errors_and_resets_cache(self):
+        def make_node(left, right, automation_id="", class_name=""):
+            return SimpleNamespace(
+                Current=SimpleNamespace(
+                    AutomationId=automation_id,
+                    ClassName=class_name,
+                    BoundingRectangle=SimpleNamespace(Left=left, Right=right),
+                )
+            )
+
+        bar_hwnd = 100
+        tray_hwnd = 200
+        rebar_hwnd = 300
+        sw_hwnd = 400
+        tl_hwnd = 500
+        bar_root = object()
+        list_nodes = [object(), object(), object()]
+        from_handle_calls = []
+
+        def from_handle(ptr):
+            from_handle_calls.append(ptr)
+            if ptr == bar_hwnd:
+                return bar_root
+            if ptr == tl_hwnd:
+                return list_nodes.pop(0)
+            raise AssertionError(f"unexpected handle {ptr}")
+
+        fail_first_child = False
+        children = [
+            make_node(200, 260),
+            make_node(260, 340),
+            make_node(float("nan"), float("inf")),
+        ]
+
+        class FakeWalker:
+            def GetFirstChild(self, node):
+                if node is bar_root:
+                    return None
+                if fail_first_child:
+                    raise RuntimeError("transient UIA error")
+                return children[0]
+
+            def GetNextSibling(self, node):
+                idx = children.index(node)
+                return children[idx + 1] if idx + 1 < len(children) else None
+
+        fake_gui = types.ModuleType("win32gui")
+        fake_gui.FindWindow = lambda cls, _name: bar_hwnd if cls == "Shell_TrayWnd" else 0
+        fake_gui.IsWindowVisible = lambda hwnd: hwnd == bar_hwnd
+
+        def find_window_ex(parent, _after, cls, _name):
+            mapping = {
+                (bar_hwnd, "TrayNotifyWnd"): tray_hwnd,
+                (bar_hwnd, "ReBarWindow32"): rebar_hwnd,
+                (bar_hwnd, "Windows.UI.Composition.DesktopWindowContentBridge"): 0,
+                (rebar_hwnd, "MSTaskSwWClass"): sw_hwnd,
+                (sw_hwnd, "MSTaskListWClass"): tl_hwnd,
+            }
+            return mapping.get((parent, cls), 0)
+
+        fake_gui.FindWindowEx = find_window_ex
+        fake_gui.GetWindowRect = lambda hwnd: {
+            bar_hwnd: (0, 1040, 1920, 1080),
+            tray_hwnd: (1700, 1040, 1920, 1080),
+            rebar_hwnd: (200, 1040, 1700, 1080),
+        }[hwnd]
+
+        fake_api = types.ModuleType("win32api")
+        fake_api.MonitorFromWindow = lambda _bar, _flag: 1
+        fake_api.GetMonitorInfo = lambda _mon: {"Monitor": (0, 0, 1920, 1080)}
+
+        fake_con = types.ModuleType("win32con")
+        fake_con.MONITOR_DEFAULTTONEAREST = 2
+
+        fake_winreg = types.ModuleType("winreg")
+        fake_winreg.HKEY_CURRENT_USER = 0
+        fake_winreg.OpenKey = Mock(side_effect=OSError("no theme key"))
+
+        fake_system = types.ModuleType("System")
+        fake_system.IntPtr = lambda value: value
+        fake_windows = types.ModuleType("System.Windows")
+        fake_automation = types.ModuleType("System.Windows.Automation")
+        fake_automation.AutomationElement = SimpleNamespace(FromHandle=from_handle)
+        fake_automation.TreeWalker = SimpleNamespace(RawViewWalker=FakeWalker())
+
+        fake_user32 = SimpleNamespace(GetDpiForWindow=lambda _hwnd: 96)
+        fake_ctypes = SimpleNamespace(
+            c_void_p=lambda value: value,
+            windll=SimpleNamespace(user32=fake_user32),
+        )
+
+        modules = {
+            "win32gui": fake_gui,
+            "win32api": fake_api,
+            "win32con": fake_con,
+            "winreg": fake_winreg,
+            "System": fake_system,
+            "System.Windows": fake_windows,
+            "System.Windows.Automation": fake_automation,
+        }
+        with (
+            patch.dict(sys.modules, modules),
+            patch("gemini_bridge.taskbar.load_automation"),
+            patch("gemini_bridge.taskbar.ctypes", fake_ctypes),
+        ):
+            read = taskbar_reader()
+            # 1. Classic taskbar measures rightmost button (340), not ReBarWindow32 right (1700).
+            result = read()
+            self.assertIsNotNone(result)
+            self.assertEqual(result[-1], 340)
+            self.assertEqual(from_handle_calls.count(tl_hwnd), 1)
+
+            # 2. Transient UIA exception skips the frame (returns None) and clears classic cache.
+            fail_first_child = True
+            self.assertIsNone(read())
+            fail_first_child = False
+            recovered = read()
+            self.assertIsNotNone(recovered)
+            self.assertEqual(recovered[-1], 340)
+            self.assertEqual(from_handle_calls.count(tl_hwnd), 2)
+
+            # 3. Taskbar restart (bar hwnd changes) resets cached classic_list even if tl hwnd is reused.
+            bar_hwnd = 101
+            restarted = read()
+            self.assertIsNotNone(restarted)
+            self.assertEqual(restarted[-1], 340)
+            self.assertEqual(from_handle_calls.count(tl_hwnd), 3)

@@ -510,10 +510,42 @@ def taskbar_reader():
             child = walker.GetNextSibling(child)
 
     cached = None
+    classic_list = None
+    classic_hwnd = None
     previous = None
 
+    def classic_apps_right(rebar):
+        nonlocal classic_list, classic_hwnd
+        sw = gui.FindWindowEx(rebar, 0, "MSTaskSwWClass", None)
+        tl = gui.FindWindowEx(sw, 0, "MSTaskListWClass", None) if sw else 0
+        rebar_left = gui.GetWindowRect(rebar)[0]
+        if not tl:
+            return rebar_left
+        if classic_list is None or classic_hwnd != tl:
+            try:
+                classic_list = A.FromHandle(IntPtr(tl))
+                classic_hwnd = tl
+            except Exception:
+                classic_list = None
+                classic_hwnd = None
+                return None
+        rightmost = rebar_left
+        try:
+            child = walker.GetFirstChild(classic_list)
+            while child is not None:
+                br = child.Current.BoundingRectangle
+                if math.isfinite(br.Right) and math.isfinite(br.Left) and br.Right > br.Left:
+                    if br.Right > rightmost:
+                        rightmost = br.Right
+                child = walker.GetNextSibling(child)
+        except Exception:
+            classic_list = None
+            classic_hwnd = None
+            return None
+        return rightmost
+
     def read():
-        nonlocal cached, previous
+        nonlocal cached, classic_list, classic_hwnd, previous
         bar = gui.FindWindow("Shell_TrayWnd", None)
         if not bar or not gui.IsWindowVisible(bar):
             return None
@@ -524,6 +556,9 @@ def taskbar_reader():
         tray_left = gui.GetWindowRect(tray)[0]
         scale = (ctypes.windll.user32.GetDpiForWindow(ctypes.c_void_p(bar)) or 96) / 96
         if cached is None or previous != bar:
+            if previous != bar:
+                classic_list = None
+                classic_hwnd = None
             root = A.FromHandle(IntPtr(bar))
             cached = find_apps(root)
             previous = bar
@@ -534,13 +569,16 @@ def taskbar_reader():
                 cached = None
                 return None
         else:
-            # Classic taskbar has no XAML repeater.
+            # Classic taskbar has no XAML repeater; ReBarWindow32 stretches to TrayNotifyWnd,
+            # so measure the rightmost button inside MSTaskListWClass instead.
             rebar = gui.FindWindowEx(bar, 0, "ReBarWindow32", None)
             if not rebar or gui.FindWindowEx(
                 bar, 0, "Windows.UI.Composition.DesktopWindowContentBridge", None
             ):
                 return None
-            apps = gui.GetWindowRect(rebar)[2]
+            apps = classic_apps_right(rebar)
+            if apps is None:
+                return None
         placement = slot(rect, tray_left, apps, scale)
         if not placement:
             return None
