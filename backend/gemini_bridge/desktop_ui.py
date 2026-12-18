@@ -225,7 +225,6 @@ DEFAULT_DESKTOP_PREFS = {
     "origin": "",
     "tunnelToken": "",
     "tunnelProvider": "cloudflare",
-    "trayStyle": "taskbar",
     "port": None,
 }
 
@@ -252,7 +251,6 @@ def sanitize_desktop_prefs(raw: dict | None) -> dict:
         "origin": origin,
         "tunnelToken": tunnel_token,
         "tunnelProvider": "tailscale" if src.get("tunnelProvider") == "tailscale" else "cloudflare",
-        "trayStyle": "tray" if src.get("trayStyle") == "tray" else "taskbar",
         "port": port,
     }
 
@@ -1519,8 +1517,7 @@ def run_desktop_companion(
             window.title = title
 
     island = None
-    prefs = load_desktop_prefs(directory)
-    if sys.platform == "win32" and use_tray and prefs.get("trayStyle") != "tray":
+    if sys.platform == "win32" and use_tray:
         from .desktop_drawer import DrawerHost
         from .desktop_island import DesktopIsland
         from .desktop_toolbar import ToolbarHost
@@ -1705,7 +1702,7 @@ def run_desktop_companion(
         assets.start()
         window = webview.create_window(
             title=t("desktop.window_title", lang=lang),
-            url=assets.index_url + ("&drawer=1" if drawer else ""),
+            url=assets.index_url + ("&drawer=1" if sys.platform == "win32" else ""),
             js_api=api,
             width=504 if drawer else 440,
             height=480 if drawer else 760,

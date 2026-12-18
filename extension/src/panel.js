@@ -121,7 +121,6 @@ const state = {
     origin: "",
     tunnelToken: "",
     tunnelProvider: "cloudflare",
-    trayStyle: "taskbar",
     port: "",
   },
   desktopServiceBusy: false,
@@ -871,7 +870,6 @@ function syncDesktopFormFromInfo(info, force = false) {
     origin: info.prefs.origin || "",
     tunnelToken: info.prefs.tunnelToken || "",
     tunnelProvider: info.prefs.tunnelProvider === "tailscale" ? "tailscale" : "cloudflare",
-    trayStyle: info.prefs.trayStyle === "tray" ? "tray" : "taskbar",
     port: info.prefs.port ? String(info.prefs.port) : "",
   };
   state.desktopFormInitialized = true;
@@ -892,7 +890,6 @@ function readDesktopFormConfig() {
   return {
     mode: state.desktopForm.mode,
     tunnelProvider: state.desktopForm.tunnelProvider,
-    trayStyle: state.desktopForm.trayStyle,
     authMode: state.desktopForm.authMode,
     origin,
     tunnelToken,
@@ -992,11 +989,6 @@ function renderDesktopBar() {
     const action = $("desktop-tailscale-open");
     action.hidden = !funnel || !info?.tailscaleAction;
     action.textContent = t(info?.tailscaleAction === "install" ? "desktop.funnelInstall" : "desktop.funnelAuthorize");
-  }
-  const trayStyleSel = $("desktop-tray-style");
-  if (trayStyleSel) {
-    trayStyleSel.value = state.desktopForm.trayStyle || "taskbar";
-    trayStyleSel.disabled = state.desktopServiceBusy;
   }
   if (compatCheck) {
     compatCheck.checked = state.desktopForm.authMode === "secret-url";
@@ -1401,11 +1393,6 @@ function setupServiceControls(refreshService = refreshAll) {
   $("desktop-mode-serve")?.addEventListener("click", () => selectMode("serve"));
   $("desktop-provider")?.addEventListener("change", event => {
     state.desktopForm.tunnelProvider = event.target.value;
-    state.desktopFormDirty = true;
-    renderDesktopBar();
-  });
-  $("desktop-tray-style")?.addEventListener("change", event => {
-    state.desktopForm.trayStyle = event.target.value === "tray" ? "tray" : "taskbar";
     state.desktopFormDirty = true;
     renderDesktopBar();
   });

@@ -522,8 +522,13 @@ def taskbar_reader():
         if not tl:
             return rebar_left
         if classic_list is None or classic_hwnd != tl:
-            classic_list = A.FromHandle(IntPtr(tl))
-            classic_hwnd = tl
+            try:
+                classic_list = A.FromHandle(IntPtr(tl))
+                classic_hwnd = tl
+            except Exception:
+                classic_list = None
+                classic_hwnd = None
+                return None
         rightmost = rebar_left
         try:
             child = walker.GetFirstChild(classic_list)
@@ -535,11 +540,12 @@ def taskbar_reader():
                 child = walker.GetNextSibling(child)
         except Exception:
             classic_list = None
-            return rebar_left
+            classic_hwnd = None
+            return None
         return rightmost
 
     def read():
-        nonlocal cached, previous
+        nonlocal cached, classic_list, classic_hwnd, previous
         bar = gui.FindWindow("Shell_TrayWnd", None)
         if not bar or not gui.IsWindowVisible(bar):
             return None
@@ -550,6 +556,9 @@ def taskbar_reader():
         tray_left = gui.GetWindowRect(tray)[0]
         scale = (ctypes.windll.user32.GetDpiForWindow(ctypes.c_void_p(bar)) or 96) / 96
         if cached is None or previous != bar:
+            if previous != bar:
+                classic_list = None
+                classic_hwnd = None
             root = A.FromHandle(IntPtr(bar))
             cached = find_apps(root)
             previous = bar
@@ -568,6 +577,8 @@ def taskbar_reader():
             ):
                 return None
             apps = classic_apps_right(rebar)
+            if apps is None:
+                return None
         placement = slot(rect, tray_left, apps, scale)
         if not placement:
             return None
