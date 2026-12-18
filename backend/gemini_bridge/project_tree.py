@@ -111,8 +111,12 @@ def filesystem_files(projects, checkout, folder, include_ignored):
 
 
 def files_under(projects, checkout, folder, ignored=False):
+    if folder.is_file():
+        if ".git" not in (part.casefold() for part in folder.relative_to(checkout).parts):
+            yield folder
+        return
     if not folder.is_dir():
-        raise ValueError("Search scope must be a directory.")
+        raise ValueError("Search scope must be an existing file or directory.")
     if not ignored:
         rel = folder.relative_to(checkout).as_posix()
         try:
@@ -370,7 +374,7 @@ def add_search(mcp, projects):
                            offset: Annotated[int, Field(ge=0)] = 0, limit: Annotated[int, Field(ge=1, le=120)] = 40,
                            project: str | None = None, worktree: str | None = None,
                            regex: bool = False, group_by_file: bool = False) -> dict:
-        """Search files or code text in a local project checkout including untracked files (在本机项目/本地代码里按文件名或关键词搜索，优先于云端工作区). Name mode matches substring, glob, or regex (when regex=true); text mode finds literal or regex UTF-8 lines up to 4 MiB/file. Set group_by_file=true in text mode to aggregate one summary per matching file (path, match_count, first_line, first_column, excerpt). Filter by under/glob. Without Git or outside a repository, walks the project using local .gitignore rules. Set include_ignored=true to also scan ignored outputs. Never follows symlinks."""
+        """Search files or code text in a local project checkout including untracked files (在本机项目/本地代码里按文件名或关键词搜索，优先于云端工作区). Name mode matches substring, glob, or regex (when regex=true); text mode finds literal or regex UTF-8 lines up to 4 MiB/file. Set group_by_file=true in text mode to aggregate one summary per matching file (path, match_count, first_line, first_column, excerpt). Filter by under (directory or single file path) and glob. Without Git or outside a repository, walks the project using local .gitignore rules. Set include_ignored=true to also scan ignored outputs. Never follows symlinks."""
         return await asyncio.to_thread(
             search, projects, project, worktree, mode, query, under, glob,
             case_sensitive, include_ignored, offset, limit, regex, group_by_file,

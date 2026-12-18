@@ -263,6 +263,59 @@ class CommandPolicyTests(unittest.TestCase):
             asyncio.run(exercise())
             self.assertGreaterEqual(len(calls), 2)
 
+    def test_scoped_git_allows_safe_common_args_and_rejects_unsafe(self):
+        from gemini_bridge.permission_scope import scoped_git
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            if os.name == "nt":
+                self.enterContext(patch.object(Path, "home", return_value=root / "_fake_home"))
+                self.enterContext(patch.dict(os.environ, {
+                    "LOCALAPPDATA": str(root / "_local"),
+                    "APPDATA": str(root / "_roaming"),
+                }))
+            state = root / "state"
+            proj = root / "proj"
+            state.mkdir()
+            proj.mkdir()
+            (proj / "a.py").write_text("x = 1\n", encoding="utf-8")
+            cfg = state / "projects.json"
+            cfg.write_text(json.dumps({"default": "demo", "projects": {"demo": {"root": str(proj), "tasks": {}}}}))
+            projects = Projects(cfg, root, state)
+
+            # git_read allows rev ranges (a..b, a...b) while rejecting traversal/malformed ranges
+            self.assertEqual(scoped_git({"action": "diff", "args": ["main...HEAD", "--stat"]}, proj, projects)[0], ("read",))
+            self.assertEqual(scoped_git({"action": "log", "args": ["HEAD~2..HEAD", "--oneline"]}, proj, projects)[0], ("read",))
+            for bad in (["../secret"], ["a..b..c"], ["..HEAD"], ["main.."]):
+                with self.subTest(bad=bad), self.assertRaises(PermissionError):
+                    scoped_git({"action": "diff", "args": bad}, proj, projects)
+
+            # git_exec add/restore accept explicit paths with or without "--"
+            rights, paths = scoped_git({"subcommand": "add", "args": ["a.py"]}, proj, projects)
+            self.assertEqual(rights, ("write",))
+            self.assertEqual(paths, [proj.resolve(), (proj / "a.py").resolve()])
+            self.assertEqual(scoped_git({"subcommand": "restore", "args": ["a.py"]}, proj, projects)[0], ("write",))
+            with self.assertRaises(PermissionError):
+                scoped_git({"subcommand": "add", "args": ["-A"]}, proj, projects)
+            with self.assertRaises(PermissionError):
+                scoped_git({"subcommand": "rm", "args": ["a.py"]}, proj, projects)
+
+            # git_exec branch creation and push -u
+            self.assertEqual(scoped_git({"subcommand": "checkout", "args": ["-b", "feat/demo"]}, proj, projects)[0], ("write", "delete"))
+            self.assertEqual(scoped_git({"subcommand": "checkout", "args": ["-b", "feat/demo", "main"]}, proj, projects)[0], ("write", "delete"))
+            self.assertEqual(scoped_git({"subcommand": "switch", "args": ["--create", "feat/demo"]}, proj, projects)[0], ("write", "delete"))
+            with patch("gemini_bridge.permission_scope.git", return_value=b"origin\n"):
+                self.assertEqual(scoped_git({"subcommand": "push", "args": ["-u", "origin", "feat/demo"]}, proj, projects)[0], ("push",))
+                with self.assertRaises(PermissionError):
+                    scoped_git({"subcommand": "push", "args": ["--force", "origin", "feat/demo"]}, proj, projects)
+                with self.assertRaises(PermissionError):
+                    scoped_git({"subcommand": "push", "args": ["-u", "--delete", "origin", "feat/demo"]}, proj, projects)
+
+            # commit still requires -m <msg>
+            self.assertEqual(scoped_git({"subcommand": "commit", "args": ["-m", "ok"]}, proj, projects)[0], ("write",))
+            with self.assertRaises(PermissionError):
+                scoped_git({"subcommand": "commit", "args": ["--amend", "-m", "nope"]}, proj, projects)
+
 
 if __name__ == "__main__":
     unittest.main()

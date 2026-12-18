@@ -226,6 +226,15 @@ def scoped_git(a, checkout, projects, *, directory=None):
             and ".." not in value
         )
 
+    def rev_range(value):
+        if ref(value):
+            return True
+        for sep in ("...", ".."):
+            if sep in value:
+                left, _, right = value.partition(sep)
+                return bool(left and right and ref(left) and ref(right) and ".." not in right)
+        return False
+
     if "action" in a:
         action = a["action"]
         allowed = {
@@ -250,7 +259,7 @@ def scoped_git(a, checkout, projects, *, directory=None):
         }
         if flags and (
             action in {"branches", "remotes", "tags", "stash_list"}
-            or not all(x in allowed or re.fullmatch(r"-[1-9][0-9]{0,2}", x) or ref(x) for x in flags)
+            or not all(x in allowed or re.fullmatch(r"-[1-9][0-9]{0,2}", x) or rev_range(x) for x in flags)
         ):
             raise PermissionError(t("approval.scope.git_inspection_args", directory=directory))
         return ("read",), paths
@@ -260,7 +269,10 @@ def scoped_git(a, checkout, projects, *, directory=None):
         # A remote name is owner configuration. Never interpret a caller-supplied URL or path as a remote.
         remotes = os.fsdecode(git(checkout, "remote")).splitlines()
         delete = sub == "push" and "--delete" in args
-        parts = [x for x in args if x != "--delete"] if delete else args
+        upstream = sub == "push" and any(x in ("-u", "--set-upstream") for x in args)
+        if delete and upstream:
+            raise PermissionError(t("approval.scope.git_unsupported", directory=directory))
+        parts = [x for x in args if x not in (("--delete", "-u", "--set-upstream") if sub == "push" else ())]
         if parts and (parts[0] not in remotes or not re.fullmatch(r"[A-Za-z0-9_][\w.-]*", parts[0])):
             raise PermissionError(t("approval.scope.git_remote", directory=directory))
         if len(parts) > 2 or (len(parts) == 2 and not ref(parts[1])) or (delete and len(parts) != 2):
@@ -268,16 +280,31 @@ def scoped_git(a, checkout, projects, *, directory=None):
         if sub == "push":
             return (("push", "delete") if delete else ("push",)), paths
         return (("write", "delete") if sub == "pull" else ("write",)), paths
-    if sub == "commit" and len(args) == 2 and args[0] == "-m":
-        return ("write",), paths
-    if sub in ("add", "rm", "restore") and not flags and names:
-        return (("delete",) if sub == "rm" else ("write",)), paths
+    if sub == "commit":
+        if len(args) == 2 and args[0] == "-m":
+            return ("write",), paths
+        raise PermissionError(t("approval.scope.git_commit_args", directory=directory))
+    if sub in ("add", "rm", "restore"):
+        if not flags and names:
+            return (("delete",) if sub == "rm" else ("write",)), paths
+        if sub in ("add", "restore") and not names and flags and all(not x.startswith("-") for x in flags):
+            for name in flags:
+                if not name or name[0] == ":" or any(c in name for c in "*?[") or ".." in Path(name).parts:
+                    raise ValueError(t("approval.scope.explicit_git_paths", directory=directory))
+                paths.append(projects.path(checkout, name))
+            return ("write",), paths
+        raise PermissionError(t("approval.scope.git_path_args", directory=directory))
     if sub == "init" and not args:
         return ("write",), paths
     if sub in ("tag", "branch") and len(args) in (1, 2) and all(ref(x) for x in args):
         return ("write",), paths
     if sub in ("tag", "branch") and len(args) == 2 and args[0] in ("-d", "-D") and ref(args[1]):
         return ("delete",), paths
+    if (
+        (sub == "checkout" and len(args) in (2, 3) and args[0] == "-b" and all(ref(x) for x in args[1:]))
+        or (sub == "switch" and len(args) in (2, 3) and args[0] == "--create" and all(ref(x) for x in args[1:]))
+    ):
+        return ("write", "delete"), paths
     if (
         sub in ("checkout", "switch", "merge", "rebase", "cherry-pick", "reset")
         and len(args) == 1
