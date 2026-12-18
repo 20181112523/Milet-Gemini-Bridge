@@ -758,6 +758,20 @@ class InstallScriptsTests(unittest.TestCase):
         self.assertIn("command -v wget", fn_body)
         self.assertIn("--spider", fn_body)
 
+    def test_install_and_bootstrap_scripts_include_turn_progress_js(self):
+        install_ps1 = (REPO_ROOT / "scripts" / "install.ps1").read_text(encoding="utf-8")
+        self.assertIn("'turn_progress.js'", install_ps1)
+
+        bootstrap_ps1 = (REPO_ROOT / "scripts" / "bootstrap.ps1").read_text(encoding="utf-8")
+        desktop_start = bootstrap_ps1.index("function Copy-DesktopAssets")
+        ext_start = bootstrap_ps1.index("function Assemble-ChromiumExtensionFromSource")
+        self.assertIn("'turn_progress.js'", bootstrap_ps1[desktop_start:ext_start])
+        self.assertIn("'turn_progress.js'", bootstrap_ps1[ext_start:ext_start + 1500])
+
+        bootstrap_sh = (REPO_ROOT / "scripts" / "bootstrap.sh").read_text(encoding="utf-8")
+        sh_start = bootstrap_sh.index("assemble_chromium_extension_from_source()")
+        self.assertIn("turn_progress.js", bootstrap_sh[sh_start:sh_start + 1200])
+
 
 if __name__ == "__main__":
     unittest.main()

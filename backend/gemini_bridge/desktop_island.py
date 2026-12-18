@@ -307,6 +307,8 @@ class DesktopIsland:
         self.last_id = None
         self.hover = self.down = self.drag = None
         self.geometry = self.frame = None
+        self.image = None
+        self.bar_width = 0
         self.hits = {}
         self.reveal = 0.0
         self.last_tick = self.hover_until = self.theme_check = 0.0
@@ -386,7 +388,7 @@ class DesktopIsland:
         return (left, top, left + w, top + h), scale
 
     def hit(self, point):
-        if not self.geometry:
+        if not self.geometry or self.image is None or not getattr(self, "bar_width", 0):
             return None
         (x, y), _ = self.geometry
         u = (point[0] - x) * (self.bar_width + 2 * PAD) / self.image.width - PAD
@@ -532,8 +534,9 @@ class DesktopIsland:
         import win32gui as gui
         import win32con as c
 
+        toolbar = self.toolbar if self.toolbar and not getattr(self.toolbar, "failed", False) else None
         if not target:
-            if self.toolbar:
+            if toolbar:
                 client = self.visible_client
                 if client and self.enabled and self.motion and self.toolbar.scene:
                     self.minimize_candidate = client, time.monotonic()
@@ -559,7 +562,7 @@ class DesktopIsland:
                 self.animating = bool(self.toolbar.departure_end)
                 return
             if self.geometry:
-                if self.visible_client and self.motion and self.enabled and self.taskbar_dot() is not None:
+                if self.visible_client and self.image is not None and self.motion and self.enabled and self.taskbar_dot() is not None:
                     self.departure = MinimizeFlight(
                         self.visible_client, self.image, self.geometry[0], time.monotonic()
                     )
@@ -592,7 +595,7 @@ class DesktopIsland:
             ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0)
             self.motion = bool(enabled.value)
             self.theme_check = now + 3
-        if self.toolbar:
+        if toolbar:
             # Send endpoints only. WebView2 owns all intermediate frames,
             # including the compact/expanded state and the flight silhouette.
             self.minimize_candidate = None

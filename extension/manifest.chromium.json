@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gemini Bridge",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA328LRNCCZxqWuzLZFRFNhIwdEnmBomKRjtYZTm8lbsDrhmNqNXzEtyC3+IQdHf3wsuBi2TnfxnpT4c1Kevi1VNsGKzCiuAsYMVywvNikQ/LrPflx5ZE7D1BAhlV/4xJ9tq4oi5YUzUdNcCPxvGj2/Bn3lo0kF6u+oTyGTtHSJPGD/SrQLusZ7yjDoZ/fEUVAkaLqhFcUCvDan1XwBnnMkGX9R/TW6xlII0pRAB3Wa2T5jaM0m0iyPXtvt/uLKOFqRkn4nW+9hC3s7ZUr67/PRNBg7FvYCd4bzMFJyYW0hIAkxvKN2Yh4UJQ35yBtJGXkeVGafXJGy/lv++QHQw6ecQIDAQAB",
   "description": "在 Gemini 网页内原生管控本机 MCP 权限、逐次审批与操作活动记录。",
   "icons": {

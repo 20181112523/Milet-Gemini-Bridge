@@ -954,22 +954,23 @@ class Permissions:
                 "SELECT * FROM approvals WHERE instance=? AND status='running'", (self.instance,)
             ).fetchall():
                 self.store.finish(db, r, "failed", self._text("permission.service_interrupted"))
-        next_cleanup = next_sync = 0
+        next_cleanup = next_sync = 0.0
         while True:
             try:
-                if time.time() >= next_sync:
+                now = time.monotonic()
+                if now >= next_sync:
                     self.sync_links()
-                    next_sync = time.time() + 5
+                    next_sync = now + 5
                 with self.store.tx() as db:
                     self.store.expire(db)
-                    if time.time() >= next_cleanup:
+                    if now >= next_cleanup:
                         cutoff = time.time() - 86400 * 7
                         db.execute(
                             "DELETE FROM approvals WHERE created<? AND status NOT IN ('approved','pending','running')",
                             (cutoff,),
                         )
                         db.execute("DELETE FROM activity WHERE created<?", (cutoff,))
-                        next_cleanup = time.time() + 3600
+                        next_cleanup = now + 3600
                     row = db.execute(
                         "SELECT * FROM approvals WHERE instance=? AND status='approved' ORDER BY created LIMIT 1",
                         (self.instance,),

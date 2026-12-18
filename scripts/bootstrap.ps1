@@ -229,7 +229,7 @@ function Copy-DesktopAssets([string]$RepoDir, [string]$VenvPython) {
     New-Item -ItemType Directory -Force -Path (Join-Path $uiDest 'icons') | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $uiDest 'locales') | Out-Null
     $uiFiles = @(
-        'desktop_drawer.js', 'bridge_overlay.js', 'consent_detector.js', 'island_motion.js', 'api.js', 'client.js', 'i18n.js', 'index.html', 'panel.js', 'renderers.js', 'style.css',
+        'desktop_drawer.js', 'bridge_overlay.js', 'turn_progress.js', 'consent_detector.js', 'island_motion.js', 'api.js', 'client.js', 'i18n.js', 'index.html', 'panel.js', 'renderers.js', 'style.css',
         'locales\en.js', 'locales\zh-CN.js',
         'icons\icon.svg', 'icons\icon.ico', 'icons\icon-16.png', 'icons\icon-32.png',
         'icons\icon-48.png', 'icons\icon-128.png', 'icons\icon-256.png'
@@ -260,7 +260,7 @@ function Assemble-ChromiumExtensionFromSource([string]$RepoDir, [string]$DestDir
     New-Item -ItemType Directory -Force -Path (Join-Path $DestDir 'icons') | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $DestDir 'locales') | Out-Null
     $runtimeFiles = @(
-        'island_motion.js', 'api.js', 'background.js', 'bridge_overlay.js', 'client.js', 'consent_detector.js',
+        'island_motion.js', 'api.js', 'background.js', 'bridge_overlay.js', 'turn_progress.js', 'client.js', 'consent_detector.js',
         'content_boot.js', 'i18n.js', 'locales\en.js', 'locales\zh-CN.js', 'index.html',
         'panel.js', 'renderers.js', 'style.css',
         'icons\icon.svg', 'icons\icon-16.png', 'icons\icon-32.png', 'icons\icon-48.png', 'icons\icon-128.png'

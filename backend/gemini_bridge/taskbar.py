@@ -55,8 +55,11 @@ def chip_dot(rect, scale):
     return x + (w / 2 if w == h else 14 * scale), y + h / 2
 
 
+RESULT_HOLD_SECONDS = 5.6
+
+
 class ChipRoll:
-    """Use call identity so a finished row cannot replay its running label."""
+    """Use call identity so a finished row holds as long as the web bottom bar."""
 
     def __init__(self):
         self.current = (None, "Bridge")
@@ -73,15 +76,12 @@ class ChipRoll:
         call = activity.get("id") or status or None
         label = chip_label(activity, count, zh)
         if status in ("success", "failed"):
-            # A sub-poll call may first appear as a result. Give it one readable pass.
+            # Hold finished call labels for the same duration as the extension bottom bar (5.6s).
             if self.finished != call:
                 self.finished = call
-                same = self.current[0] == call
-                self.hold_until = max(now, self.started + 0.85) if same else now + 1.25
+                self.hold_until = now + RESULT_HOLD_SECONDS
             if now >= self.hold_until:
                 call, label, status = None, "Bridge", ""
-            elif self.current[0] == call:
-                label = self.current[1]
         if (call, label) != self.current:
             self.outgoing = self.current[1]
             self.current = call, label
@@ -256,6 +256,10 @@ def service_issue(state, zh):
             f"本地运行中，公网限流，{clock} 后重试" if zh else f"Local active. Rate limited, retry in {clock}"
         )}
     reason = str(error or "").lower()
+    if state.get("lifecycle") != "error" and any(
+        key in reason for key in ("starting", "reconnecting", "正在启动", "正在重新连接")
+    ):
+        return None
     if any(key in reason for key in ("10048", "address already in use", "端口被占用")):
         hint = "本机端口被其他程序占用。" if zh else "Another application is using the local port."
     elif any(key in reason for key in ("tls", "ssl", "certificate")):

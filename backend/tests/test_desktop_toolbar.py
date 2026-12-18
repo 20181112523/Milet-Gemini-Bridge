@@ -2,7 +2,13 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import MagicMock, Mock, patch
 
-from gemini_bridge.desktop_toolbar import ToolbarHost, ToolbarApi, capsule_contains
+from gemini_bridge.desktop_toolbar import (
+    TRANSPARENCY_KEY_COLORREF,
+    TRANSPARENCY_KEY_RGB,
+    ToolbarHost,
+    ToolbarApi,
+    capsule_contains,
+)
 
 
 class ToolbarTest(TestCase):
@@ -33,11 +39,18 @@ class ToolbarTest(TestCase):
         gui.GetWindowLong.return_value = 0
         dll = Mock()
         dll.dwmapi.DwmExtendFrameIntoClientArea.return_value = 0
+        dll.gdi32.CreateRectRgn.return_value = 999
+        dll.user32.SetWindowRgn.return_value = 1
+        drawing = Mock()
         with (
+            patch(
+                "gemini_bridge.desktop_toolbar.dwm_transparency_available",
+                return_value=True,
+            ),
             patch.dict(
                 "sys.modules",
                 {
-                    "System.Drawing": Mock(),
+                    "System.Drawing": drawing,
                     "System.Windows.Forms": MagicMock(),
                     "win32gui": gui,
                     "win32con": SimpleNamespace(
@@ -46,6 +59,7 @@ class ToolbarTest(TestCase):
                         WS_EX_APPWINDOW=262144,
                         WS_EX_LAYERED=0x80000,
                         WS_EX_TRANSPARENT=32,
+                        LWA_COLORKEY=1,
                         LWA_ALPHA=2,
                     ),
                 },
@@ -53,12 +67,74 @@ class ToolbarTest(TestCase):
             patch("ctypes.windll", dll, create=True),
         ):
             form.BeginInvoke.call_args.args[0]()
+        drawing.Color.FromArgb.assert_called_once_with(*TRANSPARENCY_KEY_RGB)
         gui.SetWindowLong.assert_called_once_with(123, -20, 0x080800A0)
+        gui.SetLayeredWindowAttributes.assert_called_once_with(
+            123, TRANSPARENCY_KEY_COLORREF, 255, 3
+        )
+        dll.gdi32.CreateRectRgn.assert_called_once_with(0, 0, 0, 0)
+        self.assertEqual(self.host.clip_box, (0, 0, 0, 0))
         self.assertTrue(self.host.ready)
+        self.assertFalse(self.host.failed)
+
+    def test_unavailable_dwm_transparency_marks_toolbar_failed_for_native_fallback(self):
+        form = Mock()
+        self.host.window = SimpleNamespace(native=form)
+        gui = Mock()
+        with (
+            patch(
+                "gemini_bridge.desktop_toolbar.dwm_transparency_available",
+                return_value=False,
+            ),
+            patch.dict(
+                "sys.modules",
+                {
+                    "win32gui": gui,
+                    "win32con": SimpleNamespace(),
+                },
+            ),
+        ):
+            self.host.initialize_window()
+        self.assertTrue(self.host.failed)
+        self.assertFalse(self.host.ready)
+        form.Hide.assert_called_once()
+        gui.SetWindowLong.assert_not_called()
+
+    def test_send_rounds_fractional_dpi_viewport_for_set_window_pos(self):
+        form = Mock(Visible=True)
+        form.webview = Mock()
+        self.host.ready = True
+        self.host.hwnd = 123
+        self.host.window = SimpleNamespace(native=form)
+        self.host.pointer_timer = Mock()
+        self.host._pointer = Mock()
+        self.host._apply_clip = Mock()
+        gui = Mock()
+        with patch.dict(
+            "sys.modules",
+            {
+                "System": SimpleNamespace(Action=lambda fn: fn),
+                "win32gui": gui,
+                "win32con": SimpleNamespace(HWND_TOPMOST=-1, SWP_NOACTIVATE=16),
+            },
+        ):
+            self.host._send((-162.5, 27.5, 1363.5, 873.5), {"depart": True})
+            form.BeginInvoke.call_args.args[0]()
+        gui.SetWindowPos.assert_called_once_with(123, -1, -162, 28, 1364, 874, 16)
+        self.assertFalse(self.host.failed)
+
+    def test_native_island_hit_is_safe_before_first_native_frame(self):
+        from pathlib import Path
+        from gemini_bridge.desktop_island import DesktopIsland
+
+        island = DesktopIsland(Path("."), Mock(), demo=True)
+        island.geometry = ((100, 100), 1.25)
+        self.assertIsNone(island.hit((120, 120)))
 
     def test_only_the_visible_capsule_accepts_input(self):
         self.host.ready = True
         self.host._send = Mock()
+        self.host.clip_capsule = Mock()
         self.island.taskbar_dot = lambda: (250, 1000)
         self.island.anchor = (0.5, 0.055)
         self.island.rect = (-800, 40, 800, 940)
@@ -70,6 +146,9 @@ class ToolbarTest(TestCase):
         self.assertTrue(home)
         self.assertEqual(rect, (-200, 90, 400, 72))
         self.assertEqual(self.island.dot_center, (-166, 126))
+        self.host.clip_capsule.assert_called_once_with(
+            self.host.serial, (592, 42, 1008, 130)
+        )
         self.assertTrue(capsule_contains(rect, (0, 126)))
         self.assertFalse(capsule_contains(rect, (-199, 91)))
         self.assertFalse(capsule_contains(rect, (0, 500)))
@@ -81,6 +160,7 @@ class ToolbarTest(TestCase):
     def test_switch_monitor_and_restore_during_minimize_discard_stale_bounds(self):
         self.host.ready = True
         self.host._send = Mock()
+        self.host.clip_capsule = Mock()
         self.island.taskbar_dot = lambda: (-120, -100)
         self.island.anchor = (0.5, 0.055)
         self.island.rect = (200, 50, 1400, 950)

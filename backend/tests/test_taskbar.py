@@ -26,6 +26,12 @@ class TaskbarTest(unittest.TestCase):
         issue = service_issue({"lifecycle": "error", "error": "TLS error https://private.example/token"}, True)
         self.assertIn("握手失败", issue["detail"])
         self.assertNotIn("private", str(issue))
+        self.assertIsNone(service_issue({"lifecycle": "running", "tunnelWarning": "正在启动 Tailscale Funnel…"}, True))
+        self.assertIsNone(service_issue({"lifecycle": "running", "tunnelWarning": "Starting Tailscale Funnel…"}, False))
+        self.assertIsNone(service_issue({"lifecycle": "running", "tunnelWarning": "Reconnecting to Cloudflare…"}, False))
+        unreachable = service_issue({"lifecycle": "running", "tunnelWarning": "公网隧道无法访问。"}, True)
+        self.assertEqual(unreachable["status"], "error")
+        self.assertIn("隧道连接异常", unreachable["detail"])
 
     def test_card_gap_on_top_and_bottom_taskbars(self):
         peek = Peek()
@@ -55,11 +61,16 @@ class TaskbarTest(unittest.TestCase):
         self.assertAlmostEqual(roll.update(.36, call, 0, True, True, True)[4], .5)
         self.assertEqual(roll.update(1, call, 0, True, True, True)[3:5], ("", 1))
         end = roll.update(2, result, 0, True, True, True)
-        self.assertEqual((end[0], end[3]), ("Bridge", call["label"]))
-        self.assertEqual(roll.update(3, result, 0, True, True, True)[3:5], ("", 1))
-        short = roll.update(4, dict(result, id="two"), 0, True, True, True)
+        self.assertEqual((end[0], end[3]), (result["label"], call["label"]))
+        self.assertEqual(roll.update(5, result, 0, True, True, True)[0], result["label"])
+        done = roll.update(7.7, result, 0, True, True, True)
+        self.assertEqual((done[0], done[3]), ("Bridge", result["label"]))
+        self.assertEqual(roll.update(8.5, result, 0, True, True, True)[3:5], ("", 1))
+        short = roll.update(9, dict(result, id="two"), 0, True, True, True)
         self.assertEqual(short[0], result["label"])
-        self.assertEqual(roll.update(4.1, dict(result, id="three"), 0, True, True, False)[3:5], ("", 1))
+        self.assertEqual(roll.update(14.5, dict(result, id="two"), 0, True, True, True)[0], result["label"])
+        self.assertEqual(roll.update(14.7, dict(result, id="two"), 0, True, True, True)[0], "Bridge")
+        self.assertEqual(roll.update(15, dict(result, id="three"), 0, True, True, False)[3:5], ("", 1))
 
     @unittest.skipUnless(sys.platform == "win32", "Windows renderer")
     def test_chip_clips_light_and_scrolling_rows_to_capsule(self):

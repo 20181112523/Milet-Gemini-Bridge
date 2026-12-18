@@ -303,7 +303,7 @@ def _health_ready(base, *, local=False):
     import httpx
 
     try:
-        with httpx.stream("GET", base + "/healthz", timeout=5, trust_env=not local,
+        with httpx.stream("GET", base + "/healthz", timeout=5 if local else 12, trust_env=not local,
                           follow_redirects=False, headers={"Cache-Control": "no-cache"}) as response:
             if response.status_code != 200:
                 return False
