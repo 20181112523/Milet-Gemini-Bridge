@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from gemini_bridge.cli import edit_projects
 from gemini_bridge.control_store import Store
+from gemini_bridge.i18n import t
 from gemini_bridge.permission_scope import Resolver
 from gemini_bridge.project_registry import Projects, find_git, git
 from gemini_bridge.settings import read_json, write_json
@@ -229,10 +230,24 @@ class NestedProjectsTests(unittest.TestCase):
             })
             self.assertEqual(child_scope.project, "child")
 
-            # Plain subdirectory without .git is still rejected so git cannot walk up
-            with self.assertRaises(PermissionError):
+            # Plain subdirectory without .git is rejected with the dedicated not_a_git_repo message
+            with self.assertRaises(PermissionError) as plain_err:
                 resolver.resolve("cid", "git_read", {
                     "repo_path": str(plain_dir), "action": "status", "args": [],
+                })
+            self.assertEqual(
+                str(plain_err.exception),
+                t("approval.scope.not_a_git_repo", directory=state_dir),
+            )
+
+            # git_exec init is restricted to registered checkout roots (not arbitrary subdirectories)
+            init_root = resolver.resolve("cid", "git_exec", {
+                "repo_path": str(workspace), "subcommand": "init", "args": [],
+            })
+            self.assertEqual(init_root.project, "workspace")
+            with self.assertRaises(PermissionError):
+                resolver.resolve("cid", "git_exec", {
+                    "repo_path": str(plain_dir), "subcommand": "init", "args": [],
                 })
 
             # Directory outside any registered project is rejected
@@ -243,6 +258,67 @@ class NestedProjectsTests(unittest.TestCase):
                 resolver.resolve("cid", "git_read", {
                     "repo_path": str(outside), "action": "status", "args": [],
                 })
+
+            # .git text file pointing outside the project boundary (gitdir escape) must be rejected
+            gitdir_escape = workspace / "gitdir_escape"
+            gitdir_escape.mkdir()
+            (gitdir_escape / ".git").write_text(f"gitdir: {outside / '.git'}\n", encoding="utf-8")
+            with self.assertRaises(PermissionError):
+                resolver.resolve("cid", "git_read", {
+                    "repo_path": str(gitdir_escape), "action": "log", "args": [],
+                })
+
+            # .git text file pointing into a different registered project must be rejected
+            cross_project = workspace / "cross_project"
+            cross_project.mkdir()
+            (cross_project / ".git").write_text(f"gitdir: {separate_child / '.git'}\n", encoding="utf-8")
+            with self.assertRaises(PermissionError):
+                resolver.resolve("cid", "git_read", {
+                    "repo_path": str(cross_project), "action": "status", "args": [],
+                })
+
+            # .git text file with valid gitdir inside the same project is allowed,
+            # unless its commondir escapes outside the project boundary
+            internal_gitdir = workspace / "internal_gitdir_store"
+            internal_gitdir.mkdir()
+            in_project_wt = workspace / "in_project_wt"
+            in_project_wt.mkdir()
+            (in_project_wt / ".git").write_text("gitdir: ../internal_gitdir_store\n", encoding="utf-8")
+            wt_scope = resolver.resolve("cid", "git_read", {
+                "repo_path": str(in_project_wt), "action": "status", "args": [],
+            })
+            self.assertEqual(wt_scope.project, "workspace")
+
+            (internal_gitdir / "commondir").write_text(f"{outside / '.git'}\n", encoding="utf-8")
+            with self.assertRaises(PermissionError):
+                resolver.resolve("cid", "git_read", {
+                    "repo_path": str(in_project_wt), "action": "status", "args": [],
+                })
+
+            # .git symlink pointing outside (or anywhere) must be rejected
+            symlink_escape = workspace / "symlink_escape"
+            symlink_escape.mkdir()
+            symlink_git = symlink_escape / ".git"
+            try:
+                os.symlink(outside / ".git", symlink_git, target_is_directory=True)
+            except OSError:
+                # Windows without Developer Mode / symlink privilege: simulate symlink via is_symlink patch
+                symlink_git.mkdir()
+                real_is_symlink = Path.is_symlink
+                with patch.object(
+                    Path,
+                    "is_symlink",
+                    lambda p: True if p == symlink_git else real_is_symlink(p),
+                ):
+                    with self.assertRaises(PermissionError):
+                        resolver.resolve("cid", "git_read", {
+                            "repo_path": str(symlink_escape), "action": "status", "args": [],
+                        })
+            else:
+                with self.assertRaises(PermissionError):
+                    resolver.resolve("cid", "git_read", {
+                        "repo_path": str(symlink_escape), "action": "status", "args": [],
+                    })
 
 
 if __name__ == "__main__":

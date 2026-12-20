@@ -394,6 +394,67 @@ class Resolver:
             raise PermissionError(t("approval.scope.unknown_handle", directory=self.store.directory))
         return row
 
+    def _gitdir_owner(self, path, project_roots):
+        # Git metadata directories legitimately sit under .git and gitdir/commondir
+        # files routinely use relative ".." segments. Resolve first so Windows path
+        # validation sees the real target, then enforce projects.guard() (protected
+        # paths) and deepest-owner matching.
+        resolved = self.projects.guard(Path(path).resolve())
+        matches = {}
+        for proj, roots in project_roots.items():
+            for root in roots:
+                if resolved.is_relative_to(root):
+                    matches[proj] = max(matches.get(proj, 0), len(root.parts))
+        if matches:
+            best_depth = max(matches.values())
+            winners = [proj for proj, depth in matches.items() if depth == best_depth]
+            if len(winners) == 1:
+                return resolved, winners[0]
+        raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
+
+    def _validate_git_dir(self, checkout, project, project_roots):
+        git_marker = checkout / ".git"
+        if git_marker.is_symlink() or not git_marker.exists():
+            raise PermissionError(t("approval.scope.not_a_git_repo", directory=self.store.directory))
+        if git_marker.is_dir():
+            _, marker_owner = self._gitdir_owner(git_marker, project_roots)
+            if marker_owner != project:
+                raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
+            return
+        if not git_marker.is_file():
+            raise PermissionError(t("approval.scope.not_a_git_repo", directory=self.store.directory))
+        try:
+            first_line = git_marker.read_bytes()[:4096].decode("utf-8").splitlines()[0].strip()
+        except (OSError, UnicodeDecodeError, IndexError):
+            raise PermissionError(t("approval.scope.not_a_git_repo", directory=self.store.directory)) from None
+        if not first_line.startswith("gitdir:"):
+            raise PermissionError(t("approval.scope.not_a_git_repo", directory=self.store.directory))
+        raw_gitdir = first_line[len("gitdir:"):].strip()
+        if not raw_gitdir:
+            raise PermissionError(t("approval.scope.not_a_git_repo", directory=self.store.directory))
+        target = Path(raw_gitdir)
+        if not target.is_absolute():
+            target = checkout / target
+        resolved_gitdir, gitdir_owner = self._gitdir_owner(target, project_roots)
+        if not resolved_gitdir.is_dir() or gitdir_owner != project:
+            raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
+        commondir = resolved_gitdir / "commondir"
+        if commondir.is_symlink():
+            raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
+        if commondir.is_file():
+            try:
+                raw_common = commondir.read_bytes()[:4096].decode("utf-8").splitlines()[0].strip()
+            except (OSError, UnicodeDecodeError, IndexError):
+                raise PermissionError(t("approval.scope.not_a_git_repo", directory=self.store.directory)) from None
+            if not raw_common:
+                raise PermissionError(t("approval.scope.not_a_git_repo", directory=self.store.directory))
+            common_target = Path(raw_common)
+            if not common_target.is_absolute():
+                common_target = resolved_gitdir / common_target
+            resolved_common, common_owner = self._gitdir_owner(common_target, project_roots)
+            if not resolved_common.is_dir() or common_owner != project:
+                raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
+
     def resolve(self, cid, action, a):
         if action in self.plugin_tools:
             return self.plugin_tools[action].resolve(self, cid, action, a)
@@ -448,13 +509,17 @@ class Resolver:
             checkout = self.projects.file_path(a["repo_path"])
             project_roots = self.project_roots(checkouts)
             project = self.owner(checkout, project_roots)
-            self.select(project, checkouts=checkouts)
-            if not checkout.is_dir():
-                raise FileNotFoundError(f"Checkout is not available: {checkout}")
-            # Git otherwise walks up out of a plain nested workspace and
-            # operates on its parent repository.
-            if a.get("subcommand") != "init" and not (checkout / ".git").exists():
-                raise PermissionError(t("approval.scope.not_a_git_repo", directory=self.store.directory))
+            if action == "git_exec" and a.get("subcommand") == "init":
+                self.select(project, checkouts=checkouts)
+                if checkout not in project_roots[project]:
+                    raise PermissionError(t("approval.scope.must_be_registered", directory=self.store.directory))
+            else:
+                self.select(project, checkouts=checkouts)
+                if not checkout.is_dir():
+                    raise FileNotFoundError(f"Checkout is not available: {checkout}")
+                # Git otherwise walks up out of a plain nested workspace or follows
+                # a symlink / gitdir pointer out of the project boundary.
+                self._validate_git_dir(checkout, project, project_roots)
             rights, paths = scoped_git(a, checkout, self.projects, directory=self.store.directory)
             detail = json.dumps([a.get("action", a.get("subcommand")), *a["args"]], ensure_ascii=False)
             impact_args = {"args": detail}
