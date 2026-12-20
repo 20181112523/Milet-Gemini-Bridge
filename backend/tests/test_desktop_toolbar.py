@@ -1,13 +1,14 @@
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import MagicMock, Mock, patch
 
 from gemini_bridge.desktop_toolbar import (
-    TRANSPARENCY_KEY_COLORREF,
-    TRANSPARENCY_KEY_RGB,
+    NATIVE_ISLAND_ENV,
     ToolbarHost,
     ToolbarApi,
     capsule_contains,
+    dwm_transparency_available,
 )
 
 
@@ -24,8 +25,24 @@ class ToolbarTest(TestCase):
             data=dict(capabilities=dict(sessionTickets=True), sessionToken="example"),
         )
 
+    def _win32_con(self):
+        return SimpleNamespace(
+            GWL_EXSTYLE=-20,
+            WS_EX_TOOLWINDOW=128,
+            WS_EX_APPWINDOW=262144,
+            WS_EX_LAYERED=0x80000,
+            WS_EX_TRANSPARENT=32,
+            LWA_COLORKEY=1,
+            LWA_ALPHA=2,
+            HWND_TOPMOST=-1,
+            SWP_NOACTIVATE=16,
+        )
+
     def test_ready_callback_defers_style_changes_to_window_thread(self):
         form = Mock()
+        form.Handle.ToInt64.return_value = 123
+        form.webview.Handle.ToInt64.return_value = 456
+        form.webview.DefaultBackgroundColor = SimpleNamespace(A=0)
         self.host.window = SimpleNamespace(native=form)
         with patch.dict(
             "sys.modules", {"System": SimpleNamespace(Action=lambda fn: fn)}
@@ -34,14 +51,15 @@ class ToolbarTest(TestCase):
         form.BeginInvoke.assert_called_once_with(self.host.initialize_window)
         form.Handle.ToInt64.assert_not_called()
         self.assertFalse(self.host.ready)
-        form.Handle.ToInt64.return_value = 123
         gui = Mock()
         gui.GetWindowLong.return_value = 0
         dll = Mock()
         dll.dwmapi.DwmExtendFrameIntoClientArea.return_value = 0
-        dll.gdi32.CreateRectRgn.return_value = 999
+        dll.gdi32.CreateRectRgn.side_effect = [999, 1000]
         dll.user32.SetWindowRgn.return_value = 1
         drawing = Mock()
+        drawing.Color.Transparent = SimpleNamespace(A=0)
+        drawing.Color.Black = "black"
         with (
             patch(
                 "gemini_bridge.desktop_toolbar.dwm_transparency_available",
@@ -53,26 +71,19 @@ class ToolbarTest(TestCase):
                     "System.Drawing": drawing,
                     "System.Windows.Forms": MagicMock(),
                     "win32gui": gui,
-                    "win32con": SimpleNamespace(
-                        GWL_EXSTYLE=-20,
-                        WS_EX_TOOLWINDOW=128,
-                        WS_EX_APPWINDOW=262144,
-                        WS_EX_LAYERED=0x80000,
-                        WS_EX_TRANSPARENT=32,
-                        LWA_COLORKEY=1,
-                        LWA_ALPHA=2,
-                    ),
+                    "win32con": self._win32_con(),
                 },
             ),
             patch("ctypes.windll", dll, create=True),
         ):
             form.BeginInvoke.call_args.args[0]()
-        drawing.Color.FromArgb.assert_called_once_with(*TRANSPARENCY_KEY_RGB)
+        self.assertEqual(form.BackColor, "black")
+        drawing.Color.FromArgb.assert_not_called()
         gui.SetWindowLong.assert_called_once_with(123, -20, 0x080800A0)
-        gui.SetLayeredWindowAttributes.assert_called_once_with(
-            123, TRANSPARENCY_KEY_COLORREF, 255, 3
-        )
-        dll.gdi32.CreateRectRgn.assert_called_once_with(0, 0, 0, 0)
+        gui.SetLayeredWindowAttributes.assert_called_once_with(123, 0, 255, 2)
+        self.assertEqual(dll.gdi32.CreateRectRgn.call_count, 2)
+        self.assertEqual(dll.user32.SetWindowRgn.call_count, 2)
+        self.assertEqual(self.host.webview_hwnd, 456)
         self.assertEqual(self.host.clip_box, (0, 0, 0, 0))
         self.assertTrue(self.host.ready)
         self.assertFalse(self.host.failed)
@@ -100,6 +111,125 @@ class ToolbarTest(TestCase):
         form.Hide.assert_called_once()
         gui.SetWindowLong.assert_not_called()
 
+    def test_dwm_preflight_fails_closed_when_registry_missing_or_env_forced(self):
+        dll = Mock()
+        dll.dwmapi.DwmIsCompositionEnabled.return_value = 0
+        dll.user32.GetSystemMetrics.return_value = 0
+        dll.user32.SystemParametersInfoW.return_value = 0
+        fake_winreg = SimpleNamespace(
+            HKEY_CURRENT_USER=1,
+            OpenKey=Mock(side_effect=OSError("missing key")),
+            QueryValueEx=Mock(),
+        )
+        with (
+            patch.dict("os.environ", {}, clear=False),
+            patch("ctypes.windll", dll, create=True),
+            patch.dict("sys.modules", {"winreg": fake_winreg}),
+        ):
+            import os
+
+            os.environ.pop(NATIVE_ISLAND_ENV, None)
+            self.assertFalse(dwm_transparency_available())
+
+        with patch.dict("os.environ", {NATIVE_ISLAND_ENV: "1"}, clear=False):
+            self.assertFalse(dwm_transparency_available())
+
+    def test_opaque_webview_background_or_clip_failure_falls_back_to_native(self):
+        form = Mock()
+        form.Handle.ToInt64.return_value = 123
+        form.webview.Handle.ToInt64.return_value = 456
+        self.host.window = SimpleNamespace(native=form)
+        gui = Mock()
+        gui.GetWindowLong.return_value = 0
+        dll = Mock()
+        dll.dwmapi.DwmExtendFrameIntoClientArea.return_value = 0
+        dll.gdi32.CreateRectRgn.side_effect = [999, 1000]
+        dll.user32.SetWindowRgn.return_value = 1
+        drawing = Mock()
+        drawing.Color.Transparent = SimpleNamespace(A=255)
+        drawing.Color.Black = "black"
+        with (
+            patch(
+                "gemini_bridge.desktop_toolbar.dwm_transparency_available",
+                return_value=True,
+            ),
+            patch.dict(
+                "sys.modules",
+                {
+                    "System.Drawing": drawing,
+                    "System.Windows.Forms": MagicMock(),
+                    "win32gui": gui,
+                    "win32con": self._win32_con(),
+                },
+            ),
+            patch("ctypes.windll", dll, create=True),
+        ):
+            self.host.initialize_window()
+        self.assertTrue(self.host.failed)
+        self.assertFalse(self.host.ready)
+        form.Hide.assert_called_once()
+
+        # Reset and verify SetWindowRgn failure on the child WebView2 triggers fallback too.
+        self.host = ToolbarHost(self.island, Mock(), Mock())
+        self.host.window = SimpleNamespace(native=form)
+        form.Hide.reset_mock()
+        gui.GetWindowLong.return_value = 0
+        drawing.Color.Transparent = SimpleNamespace(A=0)
+        dll.gdi32.CreateRectRgn.side_effect = [999, 1000]
+        dll.user32.SetWindowRgn.side_effect = [1, 0]
+        with (
+            patch(
+                "gemini_bridge.desktop_toolbar.dwm_transparency_available",
+                return_value=True,
+            ),
+            patch.dict(
+                "sys.modules",
+                {
+                    "System.Drawing": drawing,
+                    "System.Windows.Forms": MagicMock(),
+                    "win32gui": gui,
+                    "win32con": self._win32_con(),
+                },
+            ),
+            patch("ctypes.windll", dll, create=True),
+        ):
+            self.host.initialize_window()
+        self.assertTrue(self.host.failed)
+        self.assertFalse(self.host.ready)
+        self.assertIsNone(self.host.scene)
+        dll.gdi32.DeleteObject.assert_called_once()
+        form.Hide.assert_called_once()
+
+    def test_native_island_preference_skips_toolbar_and_persists(self):
+        import tempfile
+        from gemini_bridge.desktop_island import DesktopIsland
+        from gemini_bridge.settings import read_json, write_json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            write_json(
+                directory / "island.json",
+                {"enabled": True, "anchor": [0.5, 0.055], "nativeIsland": True},
+            )
+            island = DesktopIsland(directory, Mock())
+            self.assertTrue(island.native_island)
+            island.anchor = (0.4, 0.08)
+            island.save()
+            saved = read_json(directory / "island.json", {})
+            self.assertTrue(saved["nativeIsland"])
+            self.assertEqual(saved["anchor"], [0.4, 0.08])
+
+            form = Mock()
+            host = ToolbarHost(island, Mock(), Mock())
+            host.window = SimpleNamespace(native=form)
+            with patch.dict(
+                "sys.modules", {"win32gui": Mock(), "win32con": SimpleNamespace()}
+            ):
+                host.initialize_window()
+            self.assertTrue(host.failed)
+            self.assertFalse(host.ready)
+            form.Hide.assert_called_once()
+
     def test_send_rounds_fractional_dpi_viewport_for_set_window_pos(self):
         form = Mock(Visible=True)
         form.webview = Mock()
@@ -115,13 +245,62 @@ class ToolbarTest(TestCase):
             {
                 "System": SimpleNamespace(Action=lambda fn: fn),
                 "win32gui": gui,
-                "win32con": SimpleNamespace(HWND_TOPMOST=-1, SWP_NOACTIVATE=16),
+                "win32con": self._win32_con(),
             },
         ):
             self.host._send((-162.5, 27.5, 1363.5, 873.5), {"depart": True})
             form.BeginInvoke.call_args.args[0]()
         gui.SetWindowPos.assert_called_once_with(123, -1, -162, 28, 1364, 874, 16)
         self.assertFalse(self.host.failed)
+
+    def test_send_reapplies_clip_on_show_and_recovers_from_cleared_depart_clip(self):
+        form = Mock(Visible=False)
+        form.webview = Mock()
+        self.host.ready = True
+        self.host.hwnd = 123
+        self.host.clip_box = None
+        self.host.interactive = True
+        self.host.window = SimpleNamespace(native=form)
+        self.host.pointer_timer = Mock()
+        self.host._pointer = Mock()
+        gui = Mock()
+        gui.GetWindowLong.return_value = 0
+        dll = Mock()
+        dll.gdi32.CreateRectRgn.return_value = 999
+        dll.user32.SetWindowRgn.return_value = 1
+        with (
+            patch.dict(
+                "sys.modules",
+                {
+                    "System": SimpleNamespace(Action=lambda fn: fn),
+                    "win32gui": gui,
+                    "win32con": self._win32_con(),
+                },
+            ),
+            patch("ctypes.windll", dll, create=True),
+        ):
+            self.host._send((0, 0, 1200, 800), {"reset": False})
+            form.BeginInvoke.call_args.args[0]()
+        self.assertEqual(self.host.clip_box, (0, 0, 0, 0))
+        self.assertEqual(dll.user32.SetWindowRgn.call_count, 2)
+        self.assertFalse(self.host.interactive)
+        gui.SetWindowLong.assert_called_once_with(123, -20, 32)
+        form.Show.assert_called_once()
+        self.host.pointer_timer.Start.assert_called_once()
+
+    def test_pointer_error_restores_click_through(self):
+        self.host.ready = True
+        self.host.hwnd = 123
+        self.host.interactive = True
+        gui = Mock()
+        gui.GetCursorPos.side_effect = OSError("Access denied")
+        gui.GetWindowLong.return_value = 0
+        with patch.dict(
+            "sys.modules", {"win32gui": gui, "win32con": self._win32_con()}
+        ):
+            self.host._pointer()
+        self.assertFalse(self.host.interactive)
+        gui.SetWindowLong.assert_called_once_with(123, -20, 32)
 
     def test_native_island_hit_is_safe_before_first_native_frame(self):
         from pathlib import Path

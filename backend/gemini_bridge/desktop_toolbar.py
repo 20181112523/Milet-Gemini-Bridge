@@ -3,6 +3,7 @@
 import ctypes
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -13,29 +14,72 @@ from .control_store import CHAT_PATH
 
 log = logging.getLogger(__name__)
 HOME = re.compile(r"/(?:u/\d+/)?(?:app/?)?")
-# Rare chroma key for LWA_COLORKEY so WinForms never exposes an opaque black sheet
-# when DWM glass is unavailable or overridden on a layered window.
-TRANSPARENCY_KEY_RGB = (1, 0, 1)
-TRANSPARENCY_KEY_COLORREF = (
-    TRANSPARENCY_KEY_RGB[0]
-    | (TRANSPARENCY_KEY_RGB[1] << 8)
-    | (TRANSPARENCY_KEY_RGB[2] << 16)
-)
+NATIVE_ISLAND_ENV = "GEMINI_BRIDGE_NATIVE_ISLAND"
+
+
+def _env_forces_native_island() -> bool:
+    return os.environ.get(NATIVE_ISLAND_ENV, "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _child_webview_hwnd(form, parent_hwnd: int):
+    """Return the native WebView2 child HWND when it is a distinct positive int."""
+    webview = getattr(form, "webview", None)
+    handle = getattr(webview, "Handle", None)
+    to_int64 = getattr(handle, "ToInt64", None)
+    if not callable(to_int64):
+        return None
+    try:
+        child_hwnd = to_int64()
+    except Exception:
+        return None
+    if isinstance(child_hwnd, bool) or not isinstance(child_hwnd, int):
+        return None
+    if child_hwnd <= 0 or child_hwnd == parent_hwnd:
+        return None
+    return child_hwnd
+
+
+def _ensure_transparent_webview(webview, transparent_color):
+    """Apply and verify WebView2 transparent background support."""
+    webview.DefaultBackgroundColor = transparent_color
+    current = getattr(webview, "DefaultBackgroundColor", None)
+    alpha = getattr(current, "A", None)
+    if isinstance(alpha, int) and alpha != 0:
+        raise OSError(f"WebView2 rejected transparent background (alpha={alpha})")
 
 
 def dwm_transparency_available() -> bool:
     """Return True only when DWM glass transparency is enabled and safe to use."""
+    if _env_forces_native_island():
+        return False
     try:
+        dwm = ctypes.windll.dwmapi
+        dwm.DwmIsCompositionEnabled.argtypes = (ctypes.POINTER(ctypes.c_int),)
+        dwm.DwmIsCompositionEnabled.restype = ctypes.c_long
         dwm_enabled = ctypes.c_int(0)
-        if ctypes.windll.dwmapi.DwmIsCompositionEnabled(ctypes.byref(dwm_enabled)):
+        if dwm.DwmIsCompositionEnabled(ctypes.byref(dwm_enabled)):
             return False
         if not dwm_enabled.value:
             return False
         user = ctypes.windll.user32
+        user.GetSystemMetrics.argtypes = (ctypes.c_int,)
+        user.GetSystemMetrics.restype = ctypes.c_int
         if user.GetSystemMetrics(0x1000):  # SM_REMOTESESSION
             return False
         contrast = (ctypes.c_uint32 * 4)()
         contrast[0] = 8 + ctypes.sizeof(ctypes.c_void_p)
+        user.SystemParametersInfoW.argtypes = (
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_void_p,
+            ctypes.c_uint,
+        )
+        user.SystemParametersInfoW.restype = ctypes.c_int
         if (
             user.SystemParametersInfoW(0x42, contrast[0], ctypes.byref(contrast), 0)
             and contrast[1] & 1
@@ -51,9 +95,10 @@ def dwm_transparency_available() -> bool:
                 if not winreg.QueryValueEx(key, "EnableTransparency")[0]:
                     return False
         except OSError:
-            pass
+            # Fail closed to match native_glass.py when the setting cannot be verified.
+            return False
         return True
-    except (AttributeError, OSError):
+    except (AttributeError, OSError, ImportError):
         return False
 
 
@@ -63,14 +108,30 @@ def _clip_window_region(hwnd: int, box):
         return False
     gdi = ctypes.windll.gdi32
     user = ctypes.windll.user32
+    user.SetWindowRgn.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int)
+    user.SetWindowRgn.restype = ctypes.c_int
     if box is None:
         return bool(user.SetWindowRgn(ctypes.c_void_p(hwnd), None, 1))
     x1, y1, x2, y2 = box
     if x2 <= x1 or y2 <= y1:
+        gdi.CreateRectRgn.argtypes = (
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+        )
         gdi.CreateRectRgn.restype = ctypes.c_void_p
         region = ctypes.c_void_p(gdi.CreateRectRgn(0, 0, 0, 0))
     else:
         diameter = max(2, min(x2 - x1, y2 - y1))
+        gdi.CreateRoundRectRgn.argtypes = (
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+        )
         gdi.CreateRoundRectRgn.restype = ctypes.c_void_p
         region = ctypes.c_void_p(
             gdi.CreateRoundRectRgn(x1, y1, x2 + 1, y2 + 1, diameter, diameter)
@@ -79,6 +140,8 @@ def _clip_window_region(hwnd: int, box):
         return False
     if user.SetWindowRgn(ctypes.c_void_p(hwnd), region, 1):
         return True
+    gdi.DeleteObject.argtypes = (ctypes.c_void_p,)
+    gdi.DeleteObject.restype = ctypes.c_int
     gdi.DeleteObject(region)
     return False
 
@@ -88,10 +151,11 @@ class ToolbarHost:
         self.island = island
         self.api = api
         self.wake = wake
-        self.window = self.hwnd = self.frame = None
+        self.window = self.hwnd = self.webview_hwnd = self.frame = None
         self.ready = False
         self.failed = False
         self.scene = self.viewport = self.departure_end = None
+        self.window_size = None
         self.clip_box = ()
         self.serial = 0
         self.interactive = False
@@ -127,24 +191,79 @@ class ToolbarHost:
             shadow=False,
         )
 
-    def _apply_clip(self, box):
-        if not self.hwnd or box == self.clip_box:
+    def _restore_click_through(self):
+        if not self.hwnd:
+            self.interactive = False
             return
-        if _clip_window_region(self.hwnd, box):
-            self.clip_box = box
+        try:
+            import win32con as c
+            import win32gui as gui
+
+            style = gui.GetWindowLong(self.hwnd, c.GWL_EXSTYLE)
+            if not (style & c.WS_EX_TRANSPARENT):
+                gui.SetWindowLong(
+                    self.hwnd, c.GWL_EXSTYLE, style | c.WS_EX_TRANSPARENT
+                )
+        except Exception:
+            log.debug("Could not restore toolbar click-through", exc_info=True)
+        self.interactive = False
+
+    def _fallback_to_native(self, reason: str, *, exc: bool = False):
+        timer = getattr(self, "pointer_timer", None)
+        if timer is not None:
+            try:
+                timer.Stop()
+            except Exception:
+                pass
+        if self.hwnd:
+            self._restore_click_through()
+        self.failed = True
+        self.ready = False
+        self.interactive = False
+        self.scene = self.viewport = self.departure_end = None
+        self.window_size = None
+        self.frame = self.chat = None
+        self.clip_box = ()
+        form = getattr(self.window, "native", None)
+        if form is not None:
+            try:
+                form.Hide()
+            except Exception:
+                pass
+        if exc:
+            log.exception(reason)
+        else:
+            log.warning(reason)
+
+    def _apply_clip(self, box, *, force=False) -> bool:
+        if not self.hwnd:
+            return False
+        if not force and box == self.clip_box:
+            return True
+        targets = [self.hwnd]
+        if self.webview_hwnd and self.webview_hwnd != self.hwnd:
+            targets.append(self.webview_hwnd)
+        for target in targets:
+            if not _clip_window_region(target, box):
+                self._fallback_to_native(
+                    "Window region clipping unavailable for Gemini toolbar; falling back to native island"
+                )
+                return False
+        self.clip_box = box
+        return True
 
     def initialize_window(self):
         import win32con as c
         import win32gui as gui
 
-        form = getattr(self.window, "native", None)
         try:
+            if getattr(self.island, "native_island", False):
+                self._fallback_to_native(
+                    "Native island requested via preferences; skipping WebView2 toolbar"
+                )
+                return
             if not dwm_transparency_available():
-                self.failed = True
-                self.ready = False
-                if form is not None:
-                    form.Hide()
-                log.warning(
+                self._fallback_to_native(
                     "DWM transparency unavailable for Gemini toolbar; falling back to native island"
                 )
                 return
@@ -152,19 +271,23 @@ class ToolbarHost:
             from System.Drawing import Color
             from System.Windows.Forms import Timer
 
+            form = self.window.native
             hwnd = form.Handle.ToInt64()
             # Set this after navigation. pywebview's transparent=True also
             # activates a hidden form on navigation, stealing Gemini's focus.
-            # Pair a non-UI chroma key with LWA_COLORKEY | LWA_ALPHA so that
-            # even if DWM glass stops honoring DwmExtendFrameIntoClientArea on
-            # a layered window, the backdrop stays keyed out instead of turning
-            # into an opaque black rectangle over Gemini.
-            form.BackColor = Color.FromArgb(*TRANSPARENCY_KEY_RGB)
-            form.webview.DefaultBackgroundColor = Color.Transparent
+            # Keep pure DWM per-pixel transparency (black backdrop + LWA_ALPHA):
+            # mixing LWA_COLORKEY with DwmExtendFrameIntoClientArea(-1) conflicts
+            # with WebView2 DirectComposition and cannot key out dark #202020 fallback sheets.
+            form.BackColor = Color.Black
+            _ensure_transparent_webview(form.webview, Color.Transparent)
             margins = (ctypes.c_int * 4)(-1, -1, -1, -1)
-            if ctypes.windll.dwmapi.DwmExtendFrameIntoClientArea(
-                ctypes.c_void_p(hwnd), margins
-            ):
+            dwm = ctypes.windll.dwmapi
+            dwm.DwmExtendFrameIntoClientArea.argtypes = (
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+            )
+            dwm.DwmExtendFrameIntoClientArea.restype = ctypes.c_long
+            if dwm.DwmExtendFrameIntoClientArea(ctypes.c_void_p(hwnd), margins):
                 raise OSError("DWM transparency unavailable")
             style = gui.GetWindowLong(hwnd, c.GWL_EXSTYLE)
             gui.SetWindowLong(
@@ -179,45 +302,41 @@ class ToolbarHost:
                 )
                 & ~c.WS_EX_APPWINDOW,
             )
-            gui.SetLayeredWindowAttributes(
-                hwnd,
-                TRANSPARENCY_KEY_COLORREF,
-                255,
-                c.LWA_COLORKEY | c.LWA_ALPHA,
-            )
+            gui.SetLayeredWindowAttributes(hwnd, 0, 255, c.LWA_ALPHA)
             self.pointer_timer = Timer()
             self.pointer_timer.Interval = 15
             self.pointer_timer.Tick += self._pointer
             self.hwnd = hwnd
+            self.webview_hwnd = _child_webview_hwnd(form, hwnd)
+            self.interactive = False
             # Clip to an empty region until JS reports the capsule bounds so the
             # full-window overlay can never flash opaque over Gemini.
-            self._apply_clip((0, 0, 0, 0))
-            self.ready = True
+            if self._apply_clip((0, 0, 0, 0), force=True):
+                self.ready = True
         except Exception:
-            self.failed = True
-            self.ready = False
-            if form is not None:
-                try:
-                    form.Hide()
-                except Exception:
-                    pass
-            log.exception("Could not initialize Gemini toolbar")
+            self._fallback_to_native("Could not initialize Gemini toolbar", exc=True)
 
     def _pointer(self, *_):
         import win32con as c
         import win32gui as gui
 
-        frame = self.frame
-        inside = bool(frame and capsule_contains(frame[0], gui.GetCursorPos()))
-        if inside == self.interactive:
+        if not self.ready or not self.hwnd:
             return
-        style = gui.GetWindowLong(self.hwnd, c.GWL_EXSTYLE)
-        gui.SetWindowLong(
-            self.hwnd,
-            c.GWL_EXSTYLE,
-            style & ~c.WS_EX_TRANSPARENT if inside else style | c.WS_EX_TRANSPARENT,
-        )
-        self.interactive = inside
+        try:
+            frame = self.frame
+            inside = bool(frame and capsule_contains(frame[0], gui.GetCursorPos()))
+            if inside == self.interactive:
+                return
+            style = gui.GetWindowLong(self.hwnd, c.GWL_EXSTYLE)
+            gui.SetWindowLong(
+                self.hwnd,
+                c.GWL_EXSTYLE,
+                style & ~c.WS_EX_TRANSPARENT if inside else style | c.WS_EX_TRANSPARENT,
+            )
+            self.interactive = inside
+        except Exception:
+            log.debug("Could not update toolbar pointer passthrough", exc_info=True)
+            self._restore_click_through()
 
     def _send(self, viewport, layout):
         from System import Action
@@ -233,30 +352,42 @@ class ToolbarHost:
             try:
                 if viewport is None:
                     self.pointer_timer.Stop()
-                    self._apply_clip((0, 0, 0, 0))
+                    self._restore_click_through()
                     form.Hide()
+                    if not self._apply_clip((0, 0, 0, 0)):
+                        return
                 else:
-                    if layout and layout.get("depart"):
-                        self._apply_clip(None)
-                    elif layout and layout.get("reset"):
-                        self._apply_clip((0, 0, 0, 0))
+                    depart = bool(layout and layout.get("depart"))
+                    if depart:
+                        if not self._apply_clip(None):
+                            return
+                    elif (layout and layout.get("reset")) or self.clip_box is None:
+                        if not self._apply_clip((0, 0, 0, 0)):
+                            return
                     x, y, w, h = (round(v) for v in viewport)
+                    was_hidden = not form.Visible
+                    resized = self.window_size != (w, h)
                     gui.SetWindowPos(
                         self.hwnd, c.HWND_TOPMOST, x, y, w, h, c.SWP_NOACTIVATE
                     )
-                    if not form.Visible:
+                    self.window_size = (w, h)
+                    if was_hidden:
+                        self._restore_click_through()
                         form.Show()
                         self.pointer_timer.Start()
+                    if not depart and (was_hidden or resized):
+                        active_clip = (
+                            (0, 0, 0, 0) if self.clip_box in ((), None) else self.clip_box
+                        )
+                        if not self._apply_clip(active_clip, force=True):
+                            return
                 self._pointer()
                 # Never wait for JS on the tracking thread or the WinForms loop.
                 form.webview.ExecuteScriptAsync(
                     "window.__bridgeLayout(" + json.dumps(layout) + ")"
                 )
             except Exception:
-                self.failed = True
-                self.ready = False
-                form.Hide()
-                log.exception("Could not present Gemini toolbar")
+                self._fallback_to_native("Could not present Gemini toolbar", exc=True)
 
         self.window.native.BeginInvoke(Action(present))
 
