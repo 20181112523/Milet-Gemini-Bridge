@@ -325,11 +325,14 @@ class BatchProjectFileTests(unittest.IsolatedAsyncioTestCase):
                 expected_sha256=current_sha,
                 edits=[{"old_text": "def compute(value):\n    return value + 99", "new_text": "pass"}],
             )
-        with self.assertRaisesRegex(ValueError, r"Found match at line\(s\) 2 instead of start_line 4"):
+        dup_src = self.checkout / "dup_code.py"
+        dup_content = "line1 = 1\ndef compute(value):\n    return value + 1\nline4 = 4\ndef compute(value):\n    return value + 2\n"
+        dup_src.write_bytes(dup_content.encode("utf-8"))
+        with self.assertRaisesRegex(ValueError, r"Found match at line\(s\) 2, 5 instead of start_line 4"):
             await self.call(
                 "apply_patch",
-                path="code.py",
-                expected_sha256=current_sha,
+                path="dup_code.py",
+                expected_sha256=sha(dup_content),
                 edits=[{"old_text": "def compute(value):", "new_text": "def compute(x):", "start_line": 4}],
             )
 
@@ -466,21 +469,25 @@ class BatchProjectFileTests(unittest.IsolatedAsyncioTestCase):
                 }],
             )
 
-        # Indented match elsewhere is also reported when start_line is wrong
-        ind = self.checkout / "ind_hint.py"
-        ind_content = "top = 1\n    if ok:\n        run()\n"
-        ind.write_bytes(ind_content.encode("utf-8"))
-        with self.assertRaisesRegex(ValueError, r"Found match at line\(s\) 2 instead of start_line 1"):
+        # Indented match elsewhere is reported when ambiguous and start_line is wrong
+        ind_dup = self.checkout / "ind_dup_hint.py"
+        ind_dup_content = "top = 1\n    if ok:\n        run()\nmid = 2\n    if ok:\n        run()\n"
+        ind_dup.write_bytes(ind_dup_content.encode("utf-8"))
+        with self.assertRaisesRegex(ValueError, r"Found match at line\(s\) 2, 5 instead of start_line 1"):
             await self.call(
                 "apply_patch",
-                path="ind_hint.py",
-                expected_sha256=sha(ind_content),
+                path="ind_dup_hint.py",
+                expected_sha256=sha(ind_dup_content),
                 edits=[{
                     "old_text": "if ok:\n    run()",
                     "new_text": "if ok:\n    stop()",
                     "start_line": 1,
                 }],
             )
+
+        ind = self.checkout / "ind_hint.py"
+        ind_content = "top = 1\n    if ok:\n        run()\n"
+        ind.write_bytes(ind_content.encode("utf-8"))
 
         # Double-escaped literal \n in old_text is diagnosed without silently mutating code
         with self.assertRaisesRegex(ValueError, r'literal "\\n" escapes.*line\(s\) 2'):
@@ -539,6 +546,94 @@ class BatchProjectFileTests(unittest.IsolatedAsyncioTestCase):
                 edits=[{"old_text": "header = 1", "new_text": "header = \x00"}],
             )
         self.assertEqual(mixed.read_bytes(), content.encode("utf-8"))
+
+    async def test_patch_start_line_falls_back_when_unique_but_fails_when_ambiguous(self):
+        self.policy(read="allow", write="allow")
+        # 1) Exact unique old_text with slightly off start_line succeeds
+        f = self.checkout / "offset.py"
+        orig = "a = 1\nb = 2\nc = 3\ndef target():\n    return 42\n"
+        f.write_bytes(orig.encode("utf-8"))
+        res = await self.call(
+            "apply_patch",
+            path="offset.py",
+            expected_sha256=sha(orig),
+            edits=[{"old_text": "def target():\n    return 42", "new_text": "def target():\n    return 99", "start_line": 2}],
+        )
+        self.assertTrue(res["written"])
+        self.assertIn("return 99", f.read_text(encoding="utf-8"))
+        self.assertEqual(
+            res.get("notes"),
+            ["Edit 1: start_line 2 missed; applied unique match at line 4."],
+        )
+
+        # 2) Unique uniform-indented block with slightly off start_line succeeds and preserves indent
+        ind = self.checkout / "offset_ind.py"
+        ind_orig = "top = 1\n    if ok:\n        run()\n"
+        ind.write_bytes(ind_orig.encode("utf-8"))
+        res2 = await self.call(
+            "apply_patch",
+            path="offset_ind.py",
+            expected_sha256=sha(ind_orig),
+            edits=[{"old_text": "if ok:\n    run()", "new_text": "if ok:\n    stop()", "start_line": 1}],
+        )
+        self.assertTrue(res2["written"])
+        self.assertEqual(ind.read_text(encoding="utf-8"), "top = 1\n    if ok:\n        stop()\n")
+        self.assertEqual(
+            res2.get("notes"),
+            ["Edit 1: start_line 1 missed; applied unique match at line 2."],
+        )
+
+        # 2b) Batch patch reports per-file notes only when start_line falls back, and include_hints=False hides notes
+        batch_res = await self.call(
+            "patch_project_files",
+            files=[
+                {
+                    "path": "offset.py",
+                    "expected_sha256": res["after_sha256"],
+                    "edits": [{"old_text": "a = 1", "new_text": "a = 10", "start_line": 1}],
+                },
+                {
+                    "path": "offset_ind.py",
+                    "expected_sha256": res2["after_sha256"],
+                    "edits": [{"old_text": "stop()", "new_text": "go()", "start_line": 1}],
+                },
+            ],
+        )
+        self.assertTrue(batch_res["written"])
+        self.assertNotIn("notes", batch_res["files"][0])
+        self.assertEqual(
+            batch_res["files"][1].get("notes"),
+            ["Edit 1: start_line 1 missed; applied unique match at line 3."],
+        )
+        hidden_notes = []
+        project_edit.make_edit(
+            orig,
+            [project_edit.Edit(old_text="def target():", new_text="def target2():", start_line=1)],
+            include_hints=False,
+            notes=hidden_notes,
+        )
+        self.assertEqual(hidden_notes, [])
+
+        # 3) Ambiguous old_text with wrong start_line still fails with matching line numbers
+        dup = self.checkout / "offset_dup.py"
+        dup_orig = "x = 1\ny = 2\nx = 1\nz = 3\n"
+        dup.write_bytes(dup_orig.encode("utf-8"))
+        with self.assertRaisesRegex(ToolError, r"Found match at line\(s\) 1, 3 instead of start_line 2"):
+            await self.call(
+                "apply_patch",
+                path="offset_dup.py",
+                expected_sha256=sha(dup_orig),
+                edits=[{"old_text": "x = 1", "new_text": "x = 9", "start_line": 2}],
+            )
+
+        # 4) start_line outside document still fails immediately
+        with self.assertRaisesRegex(ToolError, r"start_line outside document"):
+            await self.call(
+                "apply_patch",
+                path="offset_dup.py",
+                expected_sha256=sha(dup_orig),
+                edits=[{"old_text": "y = 2", "new_text": "y = 9", "start_line": 99}],
+            )
 
     def test_windows_file_and_tree_stamps_exclude_ctime(self):
         class FakeStat:

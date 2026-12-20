@@ -95,6 +95,7 @@ MESSAGES = {
     "approval.scope.git_remote_branch": "Select a configured remote and a single branch.",
     "approval.scope.git_unsupported": "Unsupported scoped Git argument combination (flags such as --force, --hard, -A, or --amend are not allowed).",
     "approval.scope.must_be_registered": "Target must belong to one registered project.",
+    "approval.scope.not_a_git_repo": "Target directory is not a Git repository (no .git found).",
     "approval.scope.no_grant": "No project-scoped grant is defined for this tool.",
     "approval.scope.same_project": "All targets must belong to the same project.",
     "approval.scope.unknown_handle": "Unknown handle for this connection.",

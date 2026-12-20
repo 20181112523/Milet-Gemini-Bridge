@@ -307,7 +307,7 @@ def _closest_lines_hint(original, offsets, needle, exact_pattern, fallback_patte
     return ""
 
 
-def make_edit(original, edits, *, include_hints=True):
+def make_edit(original, edits, *, include_hints=True, notes=None):
     offsets = [0] + [m.end() for m in re.finditer("\n", original)]
     spans = []
     for i, edit in enumerate(edits, 1):
@@ -330,6 +330,7 @@ def make_edit(original, edits, *, include_hints=True):
                     active_pattern = fallback
                     match = fb_match
         span_start = span_end = None
+        start_line_fallback = False
         indented_mismatch_line = None
         replacement_text = edit.new_text.replace("\r\n", "\n")
         if match and (edit.start_line is None or match.start() < end):
@@ -367,6 +368,32 @@ def make_edit(original, edits, *, include_hints=True):
                     replacement_text = reindented
                 else:
                     indented_mismatch_line = cand_line
+        if span_start is None and indented_mismatch_line is None and edit.start_line is not None:
+            # If start_line is slightly off but old_text is unique across the file,
+            # accept the unique match instead of failing (ambiguous matches still fail).
+            whole_match = pattern.search(original)
+            if whole_match:
+                if not pattern.search(original, whole_match.start() + 1):
+                    span_start, span_end = whole_match.start(), whole_match.end()
+                    start_line_fallback = True
+            else:
+                fb_pat = fallback if fallback is not None else _trailing_ws_pattern(needle)
+                fb_whole = fb_pat.search(original) if fb_pat is not None else None
+                if fb_whole:
+                    if not fb_pat.search(original, fb_whole.start() + 1):
+                        span_start, span_end = fb_whole.start(), fb_whole.end()
+                        start_line_fallback = True
+                else:
+                    indented_any = _find_indented_block_matches(original, offsets, needle, None, limit=2)
+                    if len(indented_any) == 1:
+                        cand_start, cand_end, cand_line, needle_base, cand_base = indented_any[0]
+                        reindented = _reindent_replacement(edit.new_text, needle_base, cand_base)
+                        if reindented is not None:
+                            span_start, span_end = cand_start, cand_end
+                            replacement_text = reindented
+                            start_line_fallback = True
+                        else:
+                            indented_mismatch_line = cand_line
         if span_start is None:
             if indented_mismatch_line is not None:
                 hint = (
@@ -382,6 +409,10 @@ def make_edit(original, edits, *, include_hints=True):
             raise ValueError(f"Edit {i}: old_text does not match; read_lines again.{hint}")
         # Preserve the local newline convention even when the client supplied LF.
         line_idx = bisect.bisect_right(offsets, span_start) - 1
+        if start_line_fallback and include_hints and notes is not None:
+            notes.append(
+                f"Edit {i}: start_line {edit.start_line} missed; applied unique match at line {line_idx + 1}."
+            )
         nearby = original[offsets[line_idx]:offsets[line_idx+1]] if line_idx+1 < len(offsets) else original
         matched_text = original[span_start:span_end]
         sample = matched_text if "\n" in matched_text else nearby
@@ -410,7 +441,8 @@ def patch_at(path, name, expected, edits, dry_run):
         sha, before = read_text(path)
         if sha != expected:
             raise ValueError(f"Stale sha256. Current sha256={sha}; re-read before editing.")
-        after = make_edit(before, edits)
+        notes = []
+        after = make_edit(before, edits, notes=notes)
         data = after.encode("utf-8")
         if len(data) > MAX_FILE:
             raise ValueError("Result would exceed the 8 MiB project text limit.")
@@ -430,9 +462,12 @@ def patch_at(path, name, expected, edits, dry_run):
                 commit_temp_file(tmp, path, exists=True, overwrite=True)
             finally:
                 Path(tmp).unlink(missing_ok=True)
-    return {"path": str(path), "before_sha256": sha, "after_sha256": hashlib.sha256(data).hexdigest(),
-            "changed": changed, "written": changed and not dry_run,
-            "diff": diff[:RESPONSE_LIMIT], "diff_truncated": len(diff) > RESPONSE_LIMIT}
+    result = {"path": str(path), "before_sha256": sha, "after_sha256": hashlib.sha256(data).hexdigest(),
+              "changed": changed, "written": changed and not dry_run,
+              "diff": diff[:RESPONSE_LIMIT], "diff_truncated": len(diff) > RESPONSE_LIMIT}
+    if notes:
+        result["notes"] = notes
+    return result
 
 
 @dataclass
@@ -443,6 +478,7 @@ class PlannedPatch:
     before_sha256: str
     after_sha256: str
     mode: int | None
+    notes: tuple[str, ...] = ()
 
 
 def plan_patches(paths, files, dry_run, *, include_hints=True):
@@ -454,7 +490,8 @@ def plan_patches(paths, files, dry_run, *, include_hints=True):
                 if include_hints:
                     raise ValueError(f"Stale sha256. Current sha256={sha}; re-read before editing.")
                 raise ValueError("Stale sha256; re-read before editing.")
-            after = make_edit(before, item.edits, include_hints=include_hints)
+            notes = []
+            after = make_edit(before, item.edits, include_hints=include_hints, notes=notes)
             data = after.encode("utf-8")
             if len(data) > MAX_FILE:
                 raise ValueError("Result would exceed the 8 MiB project text limit.")
@@ -463,7 +500,7 @@ def plan_patches(paths, files, dry_run, *, include_hints=True):
             mode = None
             if after != before and not dry_run:
                 _, mode = prepare_write_target(path, overwrite=True)
-            plans.append(PlannedPatch(path, before, after, sha, hashlib.sha256(data).hexdigest(), mode))
+            plans.append(PlannedPatch(path, before, after, sha, hashlib.sha256(data).hexdigest(), mode, tuple(notes)))
         except (OSError, ValueError) as exc:
             errors.append(f"{item.path}: {exc}")
     if errors:
@@ -528,7 +565,8 @@ def _patch_batch(projects, files, dry_run, project, worktree):
         written = not dry_run and _publish_patches(plans)
     return {"checkout": str(checkout), "written": written,
             "files": [{"path": str(plan.path), "before_sha256": plan.before_sha256,
-                       "after_sha256": plan.after_sha256, "changed": plan.before != plan.after} for plan in plans],
+                       "after_sha256": plan.after_sha256, "changed": plan.before != plan.after,
+                       **({"notes": list(plan.notes)} if plan.notes else {})} for plan in plans],
             "diff": diff[:RESPONSE_LIMIT], "diff_truncated": len(diff) > RESPONSE_LIMIT}
 
 
