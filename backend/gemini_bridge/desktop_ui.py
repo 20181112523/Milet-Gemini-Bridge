@@ -317,9 +317,9 @@ def _health_ready(base, *, local=False):
         return False
 
 
-def _monitor_tunnel(done, origin, port, report):
+def _monitor_tunnel(done, origin, port, report, *, initial_delay=5):
     failures = 0
-    delay = 5
+    delay = initial_delay
     while not done.wait(delay):
         if _health_ready(origin):
             failures = 0
@@ -684,7 +684,13 @@ class ServiceController:
                     if not console:
                         self._record_endpoint(digest, first_endpoint)
 
-            threading.Thread(target=_monitor_tunnel, daemon=True, args=(done, origin, key[0], report)).start()
+            monitor_kwargs = {"initial_delay": 12} if token else {}
+            threading.Thread(
+                target=_monitor_tunnel,
+                daemon=True,
+                args=(done, origin, key[0], report),
+                kwargs=monitor_kwargs,
+            ).start()
             try:
                 while not stop.is_set() and self._tunnel_proc.poll() is None and not failed.wait(.2):
                     pass
@@ -773,6 +779,7 @@ class ServiceController:
             keep = (
                 next_prefs["mode"] == "tunnel"
                 and next_prefs["tunnelProvider"] == self._prefs["tunnelProvider"]
+                and not self._health_warning
                 and self._tunnel_proc is not None and self._tunnel_proc.poll() is None
             )
         stopped = self._stop_worker(keep_tunnel=keep)

@@ -150,12 +150,12 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 
 
 
 def quick_tunnel_protocol_args():
-    """Transport flags for the Quick Tunnel, defaulting to TCP instead of QUIC.
+    """Transport flags for Cloudflare tunnels (Quick and Named), defaulting to TCP/http2.
 
-    Quick Tunnels default to QUIC. Behind a TUN-mode proxy or a firewall that
-    drops UDP to the Cloudflare edge, the tunnel keeps logging
+    cloudflared defaults to QUIC (UDP). Behind a TUN-mode proxy or a firewall that
+    drops UDP to the Cloudflare edge, both Quick and Named tunnels can log
     "failed to dial to edge with quic: timeout: no recent network activity" and
-    never comes up, or dies minutes after connecting. TCP/443 (http2) survives
+    fail to connect or drop minutes after connecting. TCP/443 (http2) survives
     those networks, so it is the default here. Set
     GEMINI_BRIDGE_TUNNEL_PROTOCOL=quic to opt back into QUIC, or =auto to let
     cloudflared decide.
@@ -631,7 +631,7 @@ def start_named_tunnel_process(token, origin, port, *, directory=None):
     env = os.environ.copy()
     env["TUNNEL_TOKEN"] = cleaned_token
     proc = subprocess.Popen(
-        [executable, "tunnel", "--no-autoupdate", "run"],
+        [executable, "tunnel", "--no-autoupdate", *quick_tunnel_protocol_args(), "run"],
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
