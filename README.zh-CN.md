@@ -2,6 +2,8 @@
 
 [English](README.md) | **简体中文**
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 让 Gemini 网页与官方 Gemini 桌面客户端在你的 **Linux、macOS 或 Windows** 电脑上读项目、改文件和运行命令。你可以在对话中查看改动、批准一次，或停止正在运行的本机命令。
 
 ## 复制给本机 Agent 安装
@@ -224,7 +226,7 @@ python3 -m http.server 18765 --bind 127.0.0.1 --directory extension/src
 
 ## 合规边界与免责声明
 
-- **独立开源项目**：Gemini Bridge 是独立的社区开源工具，与 Google LLC 无隶属、赞助或官方背书关系。文中提及的产品名称与商标均归各自权利人所有。
+- **独立社区项目**：Gemini Bridge 是独立的源码可用（source-available）社区工具，与 Google LLC 无隶属、赞助或官方背书关系。文中提及的产品名称与商标均归各自权利人所有。
 - **基于官方标准协议**：本项目的工具调用链路基于 Google 官方支持的 Custom Connected Apps（标准远程 MCP 协议），**不逆向网页私有接口、不绕过付费墙或账号鉴权、不提供无人值守批量请求能力**。页内灵动岛仅作为本地辅助控制台与审批界面，激活挂载由用户主动点击且不会代发消息。
 - **平台政策收口**：
   - 本项目不内置第三方自主 Agent 跨代理派单适配器，遵循 Google [Connected Apps 政策](https://developers.google.com/connected-apps/connected-apps-policy) 关于 Agent-to-agent integrations 的边界要求。
@@ -233,12 +235,15 @@ python3 -m http.server 18765 --bind 127.0.0.1 --directory extension/src
 - **本机安全与使用责任**：
   - 本机命令执行（`run_command`）运行在当前操作系统账号权限下，一旦放开可能访问已登记项目外的本机资源；建议始终在 Git 版本控制下使用，并按需开启「仅只读」或「每次询问」会话收紧模式。
   - 请妥善保管本机状态目录、配对凭据、私密直连网址与 Named Tunnel 令牌，切勿同步至公开网盘或提交到代码仓库。
-  - 本软件基于 [MIT License](LICENSE) 按“现状（AS IS）”开源提供，作者不对因使用或误配置本项目导致的数据损失、系统变更或第三方平台账号限制承担责任。
+  - 本软件基于 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（`LicenseRef-MITNC-1.0`）按“现状（AS IS）”提供（历史提交保留 [MIT](LICENSE-MIT-HISTORICAL)，第三方 GoPeak 代码见 [GOPEAK_LICENSE.txt](plugins/godot/gemini_bridge_godot/GOPEAK_LICENSE.txt)），作者不对因使用或误配置本项目导致的数据损失、系统变更或第三方平台账号限制承担责任。
 
 ## 协议与安全
 
 - 前后端 Native Messaging v1 协议与插件扩展点详见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
-- 开源协议：[MIT License](LICENSE)。
+- 许可协议：[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（`LicenseRef-MITNC-1.0`，源码可用 / source-available，非 OSI 开源协议）。
+  - 自本次许可变更起，`Sword-New-New` 拥有版权的代码与新提交适用 `MITNC-1.0`。
+  - 本次变更前已发布或合入的历史提交（含既有外部贡献）仍保留原 MIT 许可（见 [LICENSE-MIT-HISTORICAL](LICENSE-MIT-HISTORICAL)）。
+  - 第三方 GoPeak 运行时检查代码继续适用其原 MIT 声明（见 [plugins/godot/gemini_bridge_godot/GOPEAK_LICENSE.txt](plugins/godot/gemini_bridge_godot/GOPEAK_LICENSE.txt)）。
 
 ## 协作开发
 

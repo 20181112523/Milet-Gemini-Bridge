@@ -2,6 +2,8 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 Connect Gemini Web and the official Gemini Desktop client to your **Linux, macOS, or Windows** machine so Gemini can read projects, edit files, inspect Git repos, and run local commands—while you review diffs, approve one action at a time, or stop running commands right from the conversation.
 
 Zero port-forwarding and zero VPS required: works out of the box with a free **Cloudflare Quick Tunnel**, or bring your own reverse proxy / Tailscale Funnel / Cloudflare Named Tunnel via `serve` or `tunnel`.
@@ -211,7 +213,7 @@ After installing a plugin and restarting `gemini-bridge`, its three-state permis
 
 ## Compliance & Disclaimer
 
-- **Independent Open-Source Project**: Gemini Bridge is an independent community project not affiliated with, sponsored by, or endorsed by Google LLC. All product names and trademarks belong to their respective owners.
+- **Independent Source-Available Project**: Gemini Bridge is an independent community project not affiliated with, sponsored by, or endorsed by Google LLC. All product names and trademarks belong to their respective owners.
 - **Standard Official Protocol**: Tool calls use Google's official Custom Connected Apps (remote MCP) protocol. Gemini Bridge **does not reverse-engineer private web APIs, bypass paywalls or authentication, or automate unattended bulk requests**. The in-page island is strictly a local control and approval UI; activation is user-initiated and never sends messages on your behalf.
 - **Platform Policy Boundaries**:
   - Gemini Bridge does not bundle autonomous agent-to-agent dispatch adapters, aligning with Google's [Connected Apps Policy](https://developers.google.com/connected-apps/connected-apps-policy).
@@ -220,12 +222,15 @@ After installing a plugin and restarting `gemini-bridge`, its three-state permis
 - **Local Security & Responsibility**:
   - `run_command` executes under your OS user account and, when permitted, can access local resources outside registered projects. Always work under Git version control and use per-session *Read-only* or *Ask* restrictions as needed.
   - Protect your local state directory, pairing credentials, secret URLs, and Named Tunnel tokens—never sync them to public cloud storage or commit them to Git.
-  - Provided "AS IS" under the [MIT License](LICENSE). The authors are not liable for data loss, system changes, or third-party account restrictions resulting from use or misconfiguration.
+  - Provided "AS IS" under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`LicenseRef-MITNC-1.0`; historical commits remain under [MIT](LICENSE-MIT-HISTORICAL), and third-party GoPeak code remains under [GOPEAK_LICENSE.txt](plugins/godot/gemini_bridge_godot/GOPEAK_LICENSE.txt)). The authors are not liable for data loss, system changes, or third-party account restrictions resulting from use or misconfiguration.
 
 ## Protocol & License
 
 - Native Messaging v1 and plugin contracts: [docs/PROTOCOL.md](docs/PROTOCOL.md).
-- License: [MIT License](LICENSE).
+- License: [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`LicenseRef-MITNC-1.0`, source-available, not OSI Open Source).
+  - From this license change onward, code and new commits copyrighted by `Sword-New-New` are licensed under `MITNC-1.0`.
+  - Historical commits prior to this change (including existing external contributions) remain under the original MIT License ([LICENSE-MIT-HISTORICAL](LICENSE-MIT-HISTORICAL)).
+  - Third-party GoPeak runtime inspection code remains under its original MIT notice ([plugins/godot/gemini_bridge_godot/GOPEAK_LICENSE.txt](plugins/godot/gemini_bridge_godot/GOPEAK_LICENSE.txt)).
 
 ## Contributing & Verification
 
