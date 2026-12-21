@@ -64,23 +64,31 @@ function createZip(targetDir, zipPath) {
   fs.rmSync(zipPath, { force: true });
   try {
     execFileSync("zip", ["-rq", zipPath, "."], { cwd: targetDir, stdio: "ignore" });
-  } catch {
-    execFileSync(
-      process.env.PYTHON || (process.platform === "win32" ? "python" : "python3"),
-      [
-        "-c",
-        `import os, sys, zipfile
+    return;
+  } catch {}
+  const pyCode = `import os, sys, zipfile
 src, out = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
     for root, _, files in os.walk(src):
         for f in sorted(files):
             full = os.path.join(root, f)
-            zf.write(full, os.path.relpath(full, src))`,
-        targetDir,
-        zipPath,
-      ]
-    );
+            zf.write(full, os.path.relpath(full, src))`;
+  const defaults = process.platform === "win32"
+    ? [["py", ["-3"]], ["python", []], ["python3", []]]
+    : [["python3", []], ["python", []]];
+  const candidates = process.env.PYTHON
+    ? [[process.env.PYTHON, []], ...defaults.filter(([c]) => c !== process.env.PYTHON)]
+    : defaults;
+  let lastErr;
+  for (const [cmd, prefix] of candidates) {
+    try {
+      execFileSync(cmd, [...prefix, "-c", pyCode, targetDir, zipPath], { stdio: "ignore" });
+      return;
+    } catch (err) {
+      lastErr = err;
+    }
   }
+  throw lastErr;
 }
 
 const onlyArg = process.argv.find((a) => a.startsWith("--target="));
