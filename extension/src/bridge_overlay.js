@@ -10127,24 +10127,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       titleWrap.append(el("span", { class: "gb-chip", text: state.selectedProjectId }));
     }
 
+    const hasExternalNav = Boolean(desktop && transport.externalNav);
     const headActions = [];
-    if (isSettings && svcReady && !needsPair) {
-      if (desktop && typeof transport.openService === "function") {
-        const svcBackBtn = el(
-          "button",
-          {
-            type: "button",
-            class: "gb-mini-btn",
-            "data-action": "open-service-drawer",
-            title: tr("overlay.setupOpenServiceBtn"),
-            "aria-label": tr("overlay.setupOpenServiceBtn"),
-          },
-          [svgIcon("cloud", 14)]
-        );
-        svcBackBtn.addEventListener("click", () => transport.openService());
-        headActions.push(svcBackBtn);
-      }
-
+    if (isSettings && svcReady && !needsPair && !hasExternalNav) {
       const repairBtn = el(
         "button",
         {
@@ -10177,23 +10162,28 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       headActions.push(recordsSwitchBtn);
     }
 
-    const closeBtn = el("button", { type: "button", class: "gb-mini-btn", title: tr("overlay.closeEsc"), "aria-label": tr("overlay.close") }, [
-      svgIcon("close", 14),
-    ]);
-    closeBtn.addEventListener("click", () => {
-      if (desktop) return transport.closeDrawer();
-      closeDrawerWithSmoothIsland();
-    });
-    headActions.push(closeBtn);
+    if (!hasExternalNav) {
+      const closeBtn = el("button", { type: "button", class: "gb-mini-btn", title: tr("overlay.closeEsc"), "aria-label": tr("overlay.close") }, [
+        svgIcon("close", 14),
+      ]);
+      closeBtn.addEventListener("click", () => {
+        if (desktop) return transport.closeDrawer();
+        closeDrawerWithSmoothIsland();
+      });
+      headActions.push(closeBtn);
+    }
 
-    drawer.append(
-      el("div", { class: "gb-drawer-head" }, [
-        titleWrap,
-        headActions.length > 1
-          ? el("div", { style: "display:inline-flex;align-items:center;gap:4px;" }, headActions)
-          : closeBtn,
-      ])
-    );
+    const showDrawerHead = !hasExternalNav || (isSettings && !needsPair);
+    if (showDrawerHead) {
+      drawer.append(
+        el("div", { class: "gb-drawer-head" }, [
+          titleWrap,
+          headActions.length > 0
+            ? el("div", { style: "display:inline-flex;align-items:center;gap:4px;" }, headActions)
+            : null,
+        ])
+      );
+    }
     const body = el("div", { class: "gb-drawer-body" });
 
     if (isSetup || state.transportError) {

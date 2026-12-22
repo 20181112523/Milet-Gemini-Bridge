@@ -1775,7 +1775,7 @@ def run_desktop_companion(
                 taskbar_menu,
                 show_window,
                 lambda rect: drawer.request(
-                    "service",
+                    "settings",
                     rect,
                     "taskbar",
                     True,

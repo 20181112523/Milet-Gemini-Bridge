@@ -1464,14 +1464,18 @@ function setupServiceControls(refreshService = refreshAll) {
     } catch {}
     const box = $("desktop-whats-new");
     if (box) box.hidden = true;
-    const settingsBtn = $("connection-settings");
-    if (settingsBtn && settingsBtn.getAttribute("aria-expanded") !== "true") {
-      settingsBtn.setAttribute("aria-expanded", "true");
-    }
     state.desktopForm.mode = "tunnel";
     state.desktopForm.tunnelProvider = "relay";
     state.desktopFormDirty = true;
-    renderDesktopBar();
+    if (typeof window.__bridgeOpen === "function") {
+      window.__bridgeOpen("service:channel");
+    } else {
+      const settingsBtn = $("connection-settings");
+      if (settingsBtn && settingsBtn.getAttribute("aria-expanded") !== "true") {
+        settingsBtn.setAttribute("aria-expanded", "true");
+      }
+      renderDesktopBar();
+    }
     $("desktop-relay-login")?.focus();
   });
   $("desktop-provider")?.addEventListener("change", event => {
@@ -1775,10 +1779,15 @@ function serviceSection() {
   document.body.append(section);
   return {
     section,
-    expand() {
+    expand(channelMode = false) {
       state.desktopBarCollapsed = false;
-      settings.setAttribute("aria-expanded", "false");
+      settings.setAttribute("aria-expanded", channelMode ? "true" : "false");
       pair.setAttribute("aria-expanded", "false");
+      renderDesktopBar();
+    },
+    setChannelView(channelMode) {
+      state.desktopBarCollapsed = false;
+      settings.setAttribute("aria-expanded", channelMode ? "true" : "false");
       renderDesktopBar();
     },
     update(info) {

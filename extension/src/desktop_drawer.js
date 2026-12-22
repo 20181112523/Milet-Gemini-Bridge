@@ -1,7 +1,7 @@
 // Both native entry points mount the same Shadow DOM and decision handlers as Gemini Web.
 import { connectionNameForm, mountGeminiBridgeOverlay } from "./bridge_overlay.js";
 import * as api from "./api.js";
-import { applyDomI18n, syncLangFromDashboard, t } from "./i18n.js";
+import { LANG_OPTIONS, applyDomI18n, getLangPref, setLangPref, syncLangFromDashboard, t } from "./i18n.js";
 
 function desktopTransport() {
   return {
@@ -74,6 +74,7 @@ export function mountDrawer(service) {
     approveLink: code => api.approveLink(code),
     copyText: text => api.copyDesktopText(text),
     openService: () => open("service"),
+    externalNav: true,
     closeDrawer,
   };
   const follow = document.getElementById("desktop-follow");
@@ -81,23 +82,245 @@ export function mountDrawer(service) {
   const openPerms = document.getElementById("desktop-open-permissions");
   close.addEventListener("click", closeDrawer);
   if (openPerms) {
-    openPerms.hidden = false;
-    openPerms.addEventListener("click", () => open("settings"));
+    openPerms.hidden = true;
   }
   follow.addEventListener("change", async () => {
     follow.checked = await window.pywebview.api.set_island_enabled(follow.checked);
   });
+
+  // 统一两级菜单定义：权限（默认高频） / 连接 / 设置
+  const NAV_MENU = [
+    {
+      id: "permissions",
+      labelKey: "drawerNav.permissions",
+      defaultTab: "settings",
+      subs: [
+        { tab: "settings", labelKey: "drawerNav.subWorkspaces" },
+        { tab: "records", labelKey: "drawerNav.subRecords" },
+      ],
+    },
+    {
+      id: "connect",
+      labelKey: "drawerNav.connect",
+      defaultTab: "service",
+      subs: [
+        { tab: "service", labelKey: "drawerNav.subStatus" },
+        { tab: "service:channel", labelKey: "drawerNav.subChannel" },
+      ],
+    },
+    {
+      id: "prefs",
+      labelKey: "drawerNav.settings",
+      defaultTab: "prefs:general",
+      subs: [
+        { tab: "prefs:general", labelKey: "drawerNav.subGeneral" },
+        { tab: "prefs:advanced", labelKey: "drawerNav.subAdvanced" },
+      ],
+    },
+  ];
+
+  const nav = document.createElement("header");
+  nav.id = "drawer-nav";
+  nav.className = "drawer-nav";
+  const navTop = document.createElement("div");
+  navTop.className = "drawer-nav-primary";
+  const primaryTabs = document.createElement("div");
+  primaryTabs.className = "drawer-nav-tabs";
+  primaryTabs.setAttribute("role", "tablist");
+  const navRight = document.createElement("div");
+  navRight.className = "drawer-nav-right";
+  const navDot = document.createElement("span");
+  navDot.className = "drawer-nav-dot";
+  navDot.dataset.state = "waiting";
+  const navClose = document.createElement("button");
+  navClose.type = "button";
+  navClose.className = "drawer-nav-close";
+  navClose.textContent = "×";
+  navClose.addEventListener("click", closeDrawer);
+  navRight.append(navDot, navClose);
+  navTop.append(primaryTabs, navRight);
+
+  const navSub = document.createElement("div");
+  navSub.className = "drawer-nav-sub";
+  navSub.setAttribute("role", "tablist");
+  nav.append(navTop, navSub);
+  document.body.prepend(nav);
+
+  const prefs = document.createElement("section");
+  prefs.id = "drawer-prefs";
+  prefs.className = "drawer-prefs";
+  document.body.append(prefs);
+
+  let currentPrimary = "permissions";
+  let currentSubTab = "settings";
+  let lastServiceInfo = null;
+
+  function resolveNavRoute(tab) {
+    if (tab === "records" || tab === "activity") return { primary: "permissions", sub: "records" };
+    if (tab === "service:channel") return { primary: "connect", sub: "service:channel" };
+    if (tab === "service" || tab === "setup") return { primary: "connect", sub: "service" };
+    if (tab === "prefs:advanced") return { primary: "prefs", sub: "prefs:advanced" };
+    if (tab === "prefs" || tab === "prefs:general") return { primary: "prefs", sub: "prefs:general" };
+    return { primary: "permissions", sub: "settings" };
+  }
+
+  function renderNav() {
+    navClose.setAttribute("aria-label", t("overlay.close"));
+    primaryTabs.replaceChildren();
+    for (const group of NAV_MENU) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "drawer-nav-tab";
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", String(group.id === currentPrimary));
+      btn.dataset.active = String(group.id === currentPrimary);
+      btn.textContent = t(group.labelKey);
+      btn.addEventListener("click", () => {
+        if (group.id === currentPrimary) return;
+        open(group.defaultTab);
+      });
+      primaryTabs.append(btn);
+    }
+
+    const activeGroup = NAV_MENU.find(g => g.id === currentPrimary) || NAV_MENU[0];
+    navSub.replaceChildren();
+    for (const sub of activeGroup.subs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "drawer-sub-tab";
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", String(sub.tab === currentSubTab));
+      btn.dataset.active = String(sub.tab === currentSubTab);
+      btn.textContent = t(sub.labelKey);
+      btn.addEventListener("click", () => {
+        if (sub.tab === currentSubTab && window.__bridgeTab === sub.tab) return;
+        open(sub.tab);
+      });
+      navSub.append(btn);
+    }
+  }
+
+  function updateNavDot(info) {
+    if (!info) return;
+    lastServiceInfo = info;
+    const lc = info.lifecycle || info.serviceState || "";
+    const connected = lc === "running" && Boolean(info.mcpEndpoint) && Boolean(info.connected);
+    const ready = lc === "running" && Boolean(info.mcpEndpoint);
+    navDot.dataset.state = lc === "error" ? "error" : connected ? "connected" : ready ? "waiting" : "stopped";
+    navDot.title = connected ? t("desktop.connected") : ready ? t("desktop.geminiWaiting") : t("desktop.stopped");
+  }
+
+  function makePrefRow(titleText, descText, control) {
+    const row = document.createElement("div");
+    row.className = "drawer-pref-row";
+    const info = document.createElement("div");
+    info.className = "drawer-pref-info";
+    const title = document.createElement("div");
+    title.className = "drawer-pref-title";
+    title.textContent = titleText;
+    const desc = document.createElement("div");
+    desc.className = "drawer-pref-desc";
+    desc.textContent = descText;
+    info.append(title, desc);
+    row.append(info, control);
+    return row;
+  }
+
+  function renderPrefs(subTab) {
+    prefs.replaceChildren();
+    const list = document.createElement("div");
+    list.className = "drawer-pref-list";
+
+    if (subTab === "prefs:advanced") {
+      const pairBtn = document.createElement("button");
+      pairBtn.type = "button";
+      pairBtn.className = "desktop-btn";
+      pairBtn.textContent = t("drawerNav.pairGuideBtn");
+      pairBtn.addEventListener("click", () => open("setup"));
+      list.append(makePrefRow(t("drawerNav.pairGuideTitle"), t("drawerNav.pairGuideDesc"), pairBtn));
+
+      const chanBtn = document.createElement("button");
+      chanBtn.type = "button";
+      chanBtn.className = "desktop-btn";
+      chanBtn.textContent = t("drawerNav.channelDiagBtn");
+      chanBtn.addEventListener("click", () => open("service:channel"));
+      list.append(makePrefRow(t("drawerNav.channelDiagTitle"), t("drawerNav.channelDiagDesc"), chanBtn));
+
+      const skillBtn = document.createElement("button");
+      skillBtn.type = "button";
+      skillBtn.className = "desktop-btn";
+      skillBtn.textContent = t("drawerNav.skillFolderBtn");
+      skillBtn.addEventListener("click", () => api.openSkillFolder().catch(() => {}));
+      list.append(makePrefRow(t("drawerNav.skillFolderTitle"), t("drawerNav.skillFolderDesc"), skillBtn));
+    } else {
+      const langSel = document.createElement("select");
+      langSel.className = "desktop-input drawer-pref-select";
+      langSel.setAttribute("aria-label", t("lang.toggleAria"));
+      const curLang = getLangPref();
+      for (const opt of LANG_OPTIONS) {
+        const o = document.createElement("option");
+        o.value = opt.code;
+        o.textContent = opt.labelKey ? t(opt.labelKey) : opt.label;
+        if (opt.code === curLang) o.selected = true;
+        langSel.append(o);
+      }
+      langSel.addEventListener("change", async () => {
+        const next = langSel.value;
+        setLangPref(next);
+        try {
+          await api.setLanguage(next);
+        } catch {}
+        applyDomI18n();
+        renderNav();
+        renderPrefs(currentSubTab);
+        fit();
+      });
+      list.append(makePrefRow(t("drawerNav.langTitle"), t("drawerNav.langDesc"), langSel));
+
+      const islandLabel = document.createElement("label");
+      islandLabel.className = "drawer-pref-switch";
+      const islandCb = document.createElement("input");
+      islandCb.type = "checkbox";
+      islandCb.checked = Boolean(lastServiceInfo?.islandEnabled);
+      islandCb.disabled = lastServiceInfo?.islandEnabled == null;
+      islandCb.addEventListener("change", async () => {
+        const next = await window.pywebview.api.set_island_enabled(islandCb.checked);
+        islandCb.checked = Boolean(next);
+        follow.checked = Boolean(next);
+        if (lastServiceInfo) lastServiceInfo.islandEnabled = Boolean(next);
+      });
+      const slider = document.createElement("span");
+      slider.className = "drawer-pref-slider";
+      islandLabel.append(islandCb, slider);
+      list.append(makePrefRow(t("drawerNav.islandTitle"), t("drawerNav.islandDesc"), islandLabel));
+
+      const themeBadge = document.createElement("span");
+      themeBadge.className = "drawer-pref-badge";
+      themeBadge.textContent = t(theme() === "dark" ? "theme.dark" : "theme.light");
+      list.append(makePrefRow(t("drawerNav.themeTitle"), t("drawerNav.themeDesc"), themeBadge));
+    }
+
+    prefs.append(list);
+    fit();
+  }
 
   let timer, generation = 0;
   async function refreshService() {
     const current = generation;
     const info = await api.getServiceCard();
     if (generation !== current) return;
-    if (syncLangFromDashboard(info.uiLanguage)) applyDomI18n();
+    if (syncLangFromDashboard(info.uiLanguage)) {
+      applyDomI18n();
+      renderNav();
+    }
+    updateNavDot(info);
     close.setAttribute("aria-label", t("overlay.close"));
     follow.parentElement.hidden = info.islandEnabled == null;
     follow.checked = Boolean(info.islandEnabled);
     service.update(info);
+    if (root.dataset.drawer === "prefs") {
+      renderPrefs(currentSubTab);
+    }
     fit();
   }
 
@@ -135,9 +358,12 @@ export function mountDrawer(service) {
   function fit() {
     if (!window.pywebview?.api) return;
     const mode = root.dataset.drawer;
-    const height = mode === "name" ? naming.offsetHeight
+    const navH = nav.hidden ? 0 : nav.offsetHeight;
+    const contentH = mode === "name" ? naming.offsetHeight
       : mode === "service" ? service.section.offsetHeight
-      : document.querySelector('[data-gemini-bridge-host="top"]')?.offsetHeight;
+      : mode === "prefs" ? prefs.offsetHeight
+      : document.querySelector('[data-gemini-bridge-host="top"]')?.offsetHeight || 0;
+    const height = navH + contentH;
     if (height) window.pywebview.api.fit_drawer(height);
   }
   const size = new ResizeObserver(fit);
@@ -151,34 +377,61 @@ export function mountDrawer(service) {
   function open(tab) {
     window.__bridgeTab = tab;
     const approval = tab.startsWith("approval:");
-    const management = tab === "service";
-    const mode = /^(name|session):/.test(tab) ? "name" : management ? "service" : approval ? "review" : "island";
+    const isName = /^(name|session):/.test(tab);
+    const isService = tab === "service" || tab === "service:channel";
+    const isPrefs = tab === "prefs" || tab.startsWith("prefs:");
+    const mode = isName ? "name" : isService ? "service" : isPrefs ? "prefs" : approval ? "review" : "island";
     if (mode !== root.dataset.drawer) suspend();
     root.dataset.drawer = mode;
+
+    const showNav = !approval && !isName;
+    nav.hidden = !showNav;
+    if (showNav) {
+      const route = resolveNavRoute(tab);
+      currentPrimary = route.primary;
+      currentSubTab = route.sub;
+      renderNav();
+      size.observe(nav);
+    }
+
     if (mode === "name") {
       size.observe(naming);
       nameConnection(tab, ++generation);
-    } else if (management) {
-      service.expand();
+    } else if (mode === "service") {
+      service.expand(tab === "service:channel");
       size.observe(service.section);
       clearInterval(timer);
       timer = setInterval(refreshService, 1500);
       refreshService();
+    } else if (mode === "prefs") {
+      size.observe(prefs);
+      renderPrefs(currentSubTab);
+      api.getServiceCard().then(info => {
+        updateNavDot(info);
+        if (root.dataset.drawer === "prefs") renderPrefs(currentSubTab);
+      }).catch(() => {});
     } else {
       if (!overlay) {
         overlay = mountGeminiBridgeOverlay({ transport: { ...desktopTransport(), ...transport, reviewOnly: approval }, theme: theme() });
         document.querySelectorAll("[data-gemini-bridge-host]").forEach(node => size.observe(node));
       }
       overlay.openDrawer(
-        tab === "setup" ? "setup" : tab === "activity" ? "records" : tab === "notes" ? "notes" : "settings",
+        tab === "setup" ? "setup" : (tab === "activity" || tab === "records") ? "records" : tab === "notes" ? "notes" : "settings",
         approval ? tab.slice("approval:".length) : null
       );
+      if (showNav) {
+        api.getServiceCard().then(updateNavDot).catch(() => {});
+      }
     }
     document.scrollingElement.scrollTop = 0;
+    fit();
   }
   window.__bridgeRefresh = refreshService;
-  media.addEventListener("change", () => overlay?.setTheme(theme()));
+  media.addEventListener("change", () => {
+    overlay?.setTheme(theme());
+    if (root.dataset.drawer === "prefs") renderPrefs(currentSubTab);
+  });
   window.__bridgeOpen = open;
   window.__bridgeSuspend = suspend;
-  open(window.__bridgeTab || "service");
+  open(window.__bridgeTab || "settings");
 }
