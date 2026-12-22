@@ -1307,6 +1307,7 @@ class ApprovalWatcher:
         self._stop = threading.Event()
         self._seen_pending: set[str] = set()
         self._had_pending = False
+        self._wakeup_warn_until = 0.0
         self._thread = threading.Thread(target=self._loop, daemon=True)
 
     def start(self) -> None:
@@ -1348,12 +1349,18 @@ class ApprovalWatcher:
             return
         wake = self.directory / "desktop_wakeup"
         if wake.is_file():
-            raw = ""
             try:
-                raw = wake.read_text(encoding="utf-8").strip()
+                raw = wake.read_text(encoding="utf-8", errors="replace").strip()
                 wake.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except FileNotFoundError:
+                return
+            except OSError as exc:
+                now = time.monotonic()
+                if now >= self._wakeup_warn_until:
+                    self._wakeup_warn_until = now + 60.0
+                    logger.warning("Could not consume desktop wakeup signal %s: %s", wake, exc)
+                return
+            self._wakeup_warn_until = 0.0
             tab = raw[4:] if raw.startswith("tab:") and len(raw) > 4 else None
             try:
                 self.on_wakeup(tab)

@@ -376,3 +376,134 @@ class TaskbarTest(unittest.TestCase):
         paint.assert_called_once()
         button.fallback.assert_not_called()
         button.on_outside_press.assert_not_called()
+
+    def _run_repeater_reader(self, repeater, children, *, tray_left=2247, bar_rect=(0, 1392, 2560, 1440),
+                             forbid_child_walk=False):
+        bar_hwnd = 100
+        tray_hwnd = 200
+        bar_root = object()
+
+        class FakeWalker:
+            def GetFirstChild(self, node):
+                if node is bar_root:
+                    return repeater
+                if node is repeater:
+                    if forbid_child_walk:
+                        raise AssertionError("fast path must not walk TaskbarFrameRepeater children")
+                    return children[0] if children else None
+                return None
+
+            def GetNextSibling(self, node):
+                if node is repeater:
+                    return None
+                idx = children.index(node)
+                return children[idx + 1] if idx + 1 < len(children) else None
+
+        fake_gui = types.ModuleType("win32gui")
+        fake_gui.FindWindow = lambda cls, _name: bar_hwnd if cls == "Shell_TrayWnd" else 0
+        fake_gui.IsWindowVisible = lambda hwnd: hwnd == bar_hwnd
+        fake_gui.FindWindowEx = lambda parent, _after, cls, _name: (
+            tray_hwnd if (parent, cls) == (bar_hwnd, "TrayNotifyWnd") else 0
+        )
+        fake_gui.GetWindowRect = lambda hwnd: {
+            bar_hwnd: bar_rect,
+            tray_hwnd: (tray_left, bar_rect[1], bar_rect[2], bar_rect[3]),
+        }[hwnd]
+
+        fake_api = types.ModuleType("win32api")
+        fake_api.MonitorFromWindow = lambda _bar, _flag: 1
+        fake_api.GetMonitorInfo = lambda _mon: {"Monitor": (0, 0, bar_rect[2], bar_rect[3])}
+
+        fake_con = types.ModuleType("win32con")
+        fake_con.MONITOR_DEFAULTTONEAREST = 2
+
+        fake_winreg = types.ModuleType("winreg")
+        fake_winreg.HKEY_CURRENT_USER = 0
+        fake_winreg.OpenKey = Mock(side_effect=OSError("no theme key"))
+
+        fake_system = types.ModuleType("System")
+        fake_system.IntPtr = lambda value: value
+        fake_windows = types.ModuleType("System.Windows")
+        fake_automation = types.ModuleType("System.Windows.Automation")
+        fake_automation.AutomationElement = SimpleNamespace(
+            FromHandle=lambda ptr: bar_root if ptr == bar_hwnd else None
+        )
+        fake_automation.TreeWalker = SimpleNamespace(RawViewWalker=FakeWalker())
+
+        fake_user32 = SimpleNamespace(GetDpiForWindow=lambda _hwnd: 96)
+        fake_ctypes = SimpleNamespace(
+            c_void_p=lambda value: value,
+            windll=SimpleNamespace(user32=fake_user32),
+        )
+
+        modules = {
+            "win32gui": fake_gui,
+            "win32api": fake_api,
+            "win32con": fake_con,
+            "winreg": fake_winreg,
+            "System": fake_system,
+            "System.Windows": fake_windows,
+            "System.Windows.Automation": fake_automation,
+        }
+        with (
+            patch.dict(sys.modules, modules),
+            patch("gemini_bridge.taskbar.load_automation"),
+            patch("gemini_bridge.taskbar.ctypes", fake_ctypes),
+        ):
+            read = taskbar_reader()
+            return read()
+
+    def test_win11_26h2_repeater_excludes_system_tray_children(self):
+        def make_node(left, right, automation_id="", class_name=""):
+            return SimpleNamespace(
+                Current=SimpleNamespace(
+                    AutomationId=automation_id,
+                    ClassName=class_name,
+                    BoundingRectangle=SimpleNamespace(Left=left, Right=right),
+                )
+            )
+
+        repeater = make_node(0, 2552, automation_id="TaskbarFrameRepeater", class_name="ItemsRepeater")
+        children = [
+            make_node(12, 60, automation_id="StartButton", class_name="ToggleButton"),
+            make_node(64, 759, automation_id="Appid: Chrome", class_name="TaskListButtonAutomationPeer"),
+            make_node(0, 0, automation_id="HiddenButton", class_name="ToggleButton"),
+            make_node(float("nan"), float("inf"), automation_id="BadRect", class_name="ToggleButton"),
+            make_node(2100, 2240, automation_id="SystemTrayIcon", class_name="CustomIcon"),
+            make_node(2247, 2280, automation_id="SystemTrayIcon", class_name="SystemTray.ChevronIconView"),
+            make_node(2280, 2552, automation_id="SystemTrayIcon", class_name="SystemTray.NormalButton"),
+            make_node(2247, 2500, automation_id="TrayOverflow", class_name="OtherClass"),
+        ]
+
+        result = self._run_repeater_reader(repeater, children, tray_left=2247)
+        self.assertIsNotNone(result)
+        _bar, _rect, _monitor, placement, _scale, _light, apps = result
+        self.assertEqual(apps, 759)
+        pos, size = placement
+        self.assertGreater(pos[0], 759)
+        self.assertLess(pos[0] + size[0], 2247)
+
+        # Non-finite outer BoundingRectangle.Right also falls back to child walk.
+        inf_repeater = make_node(0, float("inf"), automation_id="TaskbarFrameRepeater", class_name="ItemsRepeater")
+        inf_result = self._run_repeater_reader(inf_repeater, children, tray_left=2247)
+        self.assertIsNotNone(inf_result)
+        self.assertEqual(inf_result[-1], 759)
+
+        # Repeater containing only SystemTray / invalid children returns None.
+        only_tray = [
+            make_node(2247, 2552, automation_id="SystemTrayIcon", class_name="SystemTray.NormalButton"),
+            make_node(0, 0, automation_id="Empty", class_name="ToggleButton"),
+        ]
+        self.assertIsNone(self._run_repeater_reader(repeater, only_tray, tray_left=2247))
+
+    def test_repeater_fast_path_skips_child_walk(self):
+        repeater = SimpleNamespace(
+            Current=SimpleNamespace(
+                AutomationId="TaskbarFrameRepeater",
+                ClassName="ItemsRepeater",
+                BoundingRectangle=SimpleNamespace(Left=0, Right=759),
+            )
+        )
+        result = self._run_repeater_reader(repeater, [], tray_left=2247, forbid_child_walk=True)
+        self.assertIsNotNone(result)
+        self.assertEqual(result[-1], 759)

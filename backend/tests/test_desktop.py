@@ -344,6 +344,52 @@ class DesktopUiTests(unittest.TestCase):
             self.assertEqual(watcher.poll_once(), set())
             self.assertEqual(cleared, [True])
 
+    def test_check_wakeup_guards_oserror_and_throttles_warnings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            wake = state / "desktop_wakeup"
+            wake.write_text("tab:settings", encoding="utf-8")
+            on_wakeup = MagicMock()
+            watcher = ApprovalWatcher(
+                state,
+                on_new_pending=lambda _ids: None,
+                on_all_cleared=lambda: None,
+                on_wakeup=on_wakeup,
+            )
+
+            # 1. Unlink raising OSError (e.g. PermissionError) must NOT invoke on_wakeup and throttles warnings.
+            clock = [100.0]
+            with (
+                patch("gemini_bridge.desktop_ui.time.monotonic", side_effect=lambda: clock[0]),
+                patch.object(Path, "unlink", side_effect=PermissionError("Access is denied")),
+                self.assertLogs("gemini_bridge.desktop_ui", level="WARNING") as logs,
+            ):
+                watcher._check_wakeup()
+                clock[0] = 100.35
+                watcher._check_wakeup()
+                self.assertEqual(len(logs.output), 1)
+                clock[0] = 161.0
+                watcher._check_wakeup()
+                self.assertEqual(len(logs.output), 2)
+            on_wakeup.assert_not_called()
+            self.assertTrue(wake.is_file())
+
+            # 2. Read raising OSError must also NOT invoke on_wakeup.
+            clock[0] = 300.0
+            with (
+                patch("gemini_bridge.desktop_ui.time.monotonic", side_effect=lambda: clock[0]),
+                patch.object(Path, "read_text", side_effect=PermissionError("Access is denied")),
+                self.assertLogs("gemini_bridge.desktop_ui", level="WARNING") as logs,
+            ):
+                watcher._check_wakeup()
+                self.assertEqual(len(logs.output), 1)
+            on_wakeup.assert_not_called()
+
+            # 3. Once readable and deletable, wakeup is consumed and triggers on_wakeup once.
+            watcher._check_wakeup()
+            on_wakeup.assert_called_once_with("settings")
+            self.assertFalse(wake.exists())
+
     def test_named_tunnel_requires_https_origin(self):
         with self.assertRaises(ValueError):
             with named_tunnel("fake-token", "http://127.0.0.1:47645", 47645):

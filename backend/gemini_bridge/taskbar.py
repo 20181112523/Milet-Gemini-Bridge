@@ -507,7 +507,7 @@ def taskbar_reader():
         while child is not None:
             if child.Current.AutomationId == "TaskbarFrameRepeater":
                 return child
-            if depth < 3 and not child.Current.ClassName.startswith("SystemTray."):
+            if depth < 3 and not (child.Current.ClassName or "").startswith("SystemTray."):
                 match = find_apps(child, depth + 1)
                 if match is not None:
                     return match
@@ -517,6 +517,25 @@ def taskbar_reader():
     classic_list = None
     classic_hwnd = None
     previous = None
+
+    def repeater_apps_right(repeater, tray_left):
+        rightmost = None
+        child = walker.GetFirstChild(repeater)
+        while child is not None:
+            cur = child.Current
+            cls = cur.ClassName or ""
+            if not cls.startswith("SystemTray.") and cur.AutomationId != "SystemTrayIcon":
+                br = cur.BoundingRectangle
+                if (
+                    math.isfinite(br.Left)
+                    and math.isfinite(br.Right)
+                    and br.Right > br.Left
+                    and br.Left < tray_left
+                ):
+                    if rightmost is None or br.Right > rightmost:
+                        rightmost = br.Right
+            child = walker.GetNextSibling(child)
+        return rightmost
 
     def classic_apps_right(rebar):
         nonlocal classic_list, classic_hwnd
@@ -569,8 +588,14 @@ def taskbar_reader():
         if cached is not None:
             try:
                 apps = cached.Current.BoundingRectangle.Right
+                if not math.isfinite(apps) or apps >= tray_left:
+                    # Win11 26H2 places SystemTray.* children inside TaskbarFrameRepeater,
+                    # stretching its bounding rectangle into TrayNotifyWnd.
+                    apps = repeater_apps_right(cached, tray_left)
             except Exception:
                 cached = None
+                return None
+            if apps is None:
                 return None
         else:
             # Classic taskbar has no XAML repeater; ReBarWindow32 stretches to TrayNotifyWnd,
