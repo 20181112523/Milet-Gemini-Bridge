@@ -1117,7 +1117,7 @@ function renderDesktopBar() {
   if (bar.closest(".service-card")) renderConnectionOverview(info, lifecycle, lifecycleLabel);
 }
 
-const WHATS_NEW_VERSION = "0.2.10";
+const WHATS_NEW_VERSION = "0.3.0";
 const WHATS_NEW_KEY = "gb.whatsNewSeen";
 
 function renderWhatsNewBanner(info) {
