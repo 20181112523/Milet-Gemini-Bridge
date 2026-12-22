@@ -247,6 +247,11 @@ class OwnerAuth:
                                 (authorization_code.code, int(time.time())))
             if not cursor.rowcount:
                 raise TokenError("invalid_grant")
+            # Keep a single active OAuth connection per MCP resource: re-pairing supersedes stale links.
+            db.execute(
+                "DELETE FROM records WHERE kind IN ('refresh', 'access') AND json_extract(data,'$.resource')=?",
+                (self.resource,),
+            )
             return self.issue(db, client.client_id)
 
     async def load_refresh_token(self, client, refresh_token):
