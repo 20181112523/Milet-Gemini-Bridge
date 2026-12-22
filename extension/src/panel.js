@@ -1117,7 +1117,48 @@ function renderDesktopBar() {
   if (bar.closest(".service-card")) renderConnectionOverview(info, lifecycle, lifecycleLabel);
 }
 
+const WHATS_NEW_VERSION = "0.2.10";
+const WHATS_NEW_KEY = "gb.whatsNewSeen";
+
+function renderWhatsNewBanner(info) {
+  const box = $("desktop-whats-new");
+  if (!box) return;
+  if (!IS_DESKTOP || !info) {
+    box.hidden = true;
+    return;
+  }
+  let seen = "";
+  try {
+    seen = localStorage.getItem(WHATS_NEW_KEY) || "";
+  } catch {}
+  if (seen === WHATS_NEW_VERSION) {
+    box.hidden = true;
+    return;
+  }
+  const showRelay = info?.prefs?.tunnelProvider !== "relay";
+  const showIsland = info?.islandEnabled === false;
+  if (!showRelay && !showIsland) {
+    box.hidden = true;
+    return;
+  }
+  const lines = [];
+  if (showRelay) lines.push(t("desktop.whatsNewRelay"));
+  if (showIsland) lines.push(t("desktop.whatsNewIsland"));
+  const body = $("desktop-whats-new-body");
+  if (body) {
+    body.replaceChildren();
+    lines.forEach((line, idx) => {
+      if (idx > 0) body.append(document.createElement("br"));
+      body.append(document.createTextNode(line));
+    });
+  }
+  const relayBtn = $("desktop-whats-new-relay");
+  if (relayBtn) relayBtn.hidden = !showRelay;
+  box.hidden = false;
+}
+
 function renderConnectionOverview(info, lifecycle, label) {
+  renderWhatsNewBanner(info);
   const settings = $("connection-settings");
   const editing = settings.getAttribute("aria-expanded") === "true";
   const overview = $("connection-overview");
@@ -1410,6 +1451,29 @@ function setupServiceControls(refreshService = refreshAll) {
   };
   $("desktop-mode-tunnel")?.addEventListener("click", () => selectMode("tunnel"));
   $("desktop-mode-serve")?.addEventListener("click", () => selectMode("serve"));
+  $("desktop-whats-new-dismiss")?.addEventListener("click", () => {
+    try {
+      localStorage.setItem(WHATS_NEW_KEY, WHATS_NEW_VERSION);
+    } catch {}
+    const box = $("desktop-whats-new");
+    if (box) box.hidden = true;
+  });
+  $("desktop-whats-new-relay")?.addEventListener("click", () => {
+    try {
+      localStorage.setItem(WHATS_NEW_KEY, WHATS_NEW_VERSION);
+    } catch {}
+    const box = $("desktop-whats-new");
+    if (box) box.hidden = true;
+    const settingsBtn = $("connection-settings");
+    if (settingsBtn && settingsBtn.getAttribute("aria-expanded") !== "true") {
+      settingsBtn.setAttribute("aria-expanded", "true");
+    }
+    state.desktopForm.mode = "tunnel";
+    state.desktopForm.tunnelProvider = "relay";
+    state.desktopFormDirty = true;
+    renderDesktopBar();
+    $("desktop-relay-login")?.focus();
+  });
   $("desktop-provider")?.addEventListener("change", event => {
     state.desktopForm.tunnelProvider = event.target.value;
     state.desktopFormDirty = true;
