@@ -93,7 +93,8 @@ class RevealTests(unittest.IsolatedAsyncioTestCase):
     async def test_agent_file_card_requires_matching_agent_path(self):
         output = {"path": str(self.file)}
         self.cards.publish("read_file", output, {"path": "/u/2/agent"})
-        ref = output["file_cards"][0]["fileRef"]
+        self.assertNotIn("file_cards", output)
+        ref = json.loads(output["file_card_reply"]["block"].splitlines()[2])["files"][0]["fileRef"]
         self.assertEqual(self.cards.path_for(ref, "/u/2/agent"), str(self.file))
         for other in ("/agent", "/u/1/agent", "/u/2/app/agent"):
             self.assertIsNone(self.cards.path_for(ref, other))
@@ -104,11 +105,14 @@ class RevealTests(unittest.IsolatedAsyncioTestCase):
         sibling.touch()
         output = {"results": [{"ok": True, "path": str(self.file)}, {"ok": False, "path": str(sibling)}]}
         self.cards.publish("read_project_files", output, chat)
-        (card,) = output["file_cards"]
-        self.assertEqual(card["path"], str(self.file))
+        self.assertNotIn("file_cards", output)
+        self.assertNotIn("instruction", output["file_card_reply"])
         opening, version, payload, closing = output["file_card_reply"]["block"].splitlines()
         self.assertEqual((opening, version, closing), ("```text", "GB_FILES_V1", "```"))
-        self.assertEqual(json.loads(payload), {"files": [{"label": self.file.name, "fileRef": card["fileRef"]}]})
+        parsed = json.loads(payload)
+        self.assertEqual(len(parsed["files"]), 1)
+        card = parsed["files"][0]
+        self.assertEqual(card["label"], self.file.name)
 
         async def frame(op, ref=card["fileRef"], path=chat["path"]):
             return await self.frame(op, fileRef=ref, chatPath=path)

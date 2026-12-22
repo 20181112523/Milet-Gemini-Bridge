@@ -65,23 +65,43 @@ class Job:
     started: float = field(default_factory=time.monotonic)
     stdout: bytearray = field(default_factory=bytearray)
     stderr: bytearray = field(default_factory=bytearray)
+    stdout_total: int = 0
+    stderr_total: int = 0
+    stdout_sent: int = 0
+    stderr_sent: int = 0
     done: asyncio.Event = field(default_factory=asyncio.Event)
     finished: float | None = None
     stop_reason: str | None = None
     windows_job: object | None = None
 
-    def result(self, tail_bytes=8000):
+    def _slice_stream(self, buf: bytearray, total: int, sent: int, tail_bytes: int, incremental: bool) -> tuple[str, int]:
+        if incremental:
+            unread = max(0, total - sent)
+            if unread == 0:
+                return "", total
+            take = min(unread, len(buf), tail_bytes)
+            chunk = buf[-take:] if take else b""
+            return chunk.decode("utf-8", "replace"), total
+        chunk = buf[-tail_bytes:] if tail_bytes else b""
+        return chunk.decode("utf-8", "replace"), total
+
+    def result(self, tail_bytes=8000, *, incremental=False):
         state = "running"
         if self.done.is_set():
             state = self.stop_reason or ("succeeded" if self.proc.returncode == 0 else "failed")
-        out = self.stdout[-tail_bytes:].decode("utf-8", "replace")
-        err = self.stderr[-tail_bytes:].decode("utf-8", "replace")
+        out_total = max(self.stdout_total, len(self.stdout))
+        err_total = max(self.stderr_total, len(self.stderr))
+        out, self.stdout_sent = self._slice_stream(self.stdout, out_total, self.stdout_sent, tail_bytes, incremental)
+        err, self.stderr_sent = self._slice_stream(self.stderr, err_total, self.stderr_sent, tail_bytes, incremental)
         return CommandResult(
             job_id=self.id, project=self.project, cwd=str(self.cwd), state=state,
             exit_code=self.proc.returncode if self.done.is_set() else None,
             stdout_tail=out, stderr_tail=err,
             elapsed_seconds=round((self.finished or time.monotonic()) - self.started, 3),
         )
+
+    def poll_result(self, tail_bytes=8000):
+        return self.result(tail_bytes, incremental=True)
 
 
 class CommandJobs:
@@ -160,12 +180,16 @@ class CommandJobs:
             raise
 
     async def watch(self, job):
-        async def capture(stream, buffer):
+        async def capture(stream, buffer, attr):
             while chunk := await stream.read(8192):
                 buffer.extend(chunk)
+                setattr(job, attr, getattr(job, attr) + len(chunk))
                 del buffer[:-LOG_LIMIT]
 
-        drains = asyncio.gather(capture(job.proc.stdout, job.stdout), capture(job.proc.stderr, job.stderr))
+        drains = asyncio.gather(
+            capture(job.proc.stdout, job.stdout, "stdout_total"),
+            capture(job.proc.stderr, job.stderr, "stderr_total"),
+        )
         try:
             while job.proc.returncode is None:
                 await asyncio.sleep(.05)
@@ -291,7 +315,7 @@ def register_commands(ctx):
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False))
     async def command_status(job_id: str, tail_bytes: Annotated[int, Field(ge=1, le=LOG_LIMIT)] = 8000,
                              wait_seconds: Annotated[float, Field(ge=0, le=STATUS_WAIT_MAX)] = 0) -> CommandResult:
-        """Read the last stdout and stderr, status and exit code of your command. wait_seconds (0-35) keeps this call open until the command finishes or the wait elapses; steering messages also end the wait without stopping the command. Repeat only for finite foreground jobs whose result is still needed."""
+        """Read newly arrived stdout and stderr since the previous status call, plus state and exit code. wait_seconds (0-35) keeps this call open until the command finishes or the wait elapses; steering messages also end the wait without stopping the command. Repeat only for finite foreground jobs whose result is still needed."""
         cid, _, _ = ctx.current_call()
         job = jobs.lookup(job_id, cid)
         if wait_seconds and not job.done.is_set():
@@ -302,7 +326,7 @@ def register_commands(ctx):
                         break
                     with anyio.move_on_after(0.25):
                         await job.done.wait()
-        return job.result(tail_bytes)
+        return job.poll_result(tail_bytes)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
     async def stop_command(job_id: str) -> CommandResult:

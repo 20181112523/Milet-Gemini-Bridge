@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import json
 import logging
 import os
@@ -16,7 +17,7 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.fastmcp import FastMCP
 
 from .agent_cli_adapters import approval_notice, prepare_dispatch, reply_session
-from .control_store import Problem, Store
+from .control_store import CHAT_PATH, Problem, Store
 from .files import before_publish, excluded_roots, path_bindings
 from .i18n import t
 from .permission_scope import FILES, PROJECT_TOOLS, Resolver, Scope, current_session, file_stamp, preview
@@ -28,8 +29,8 @@ executing_job = contextvars.ContextVar("bridge_executing_job", default=None)
 secret_url_subject = contextvars.ContextVar("bridge_secret_url_subject", default=None)
 _ACTIVE_APPROVAL_STATES = ("pending", "approved", "running")
 _MAX_APPROVAL_WAIT_SECONDS = 45.0
-_PROGRESS_HINT_CALLS = 4
-_PROGRESS_HINT_SECONDS = 45.0
+_PROGRESS_HINT_CALLS = 12
+_PROGRESS_HINT_SECONDS = 90.0
 _PROGRESS_HINT_EXEMPT = frozenset({
     "report_progress",
     "approval_status",
@@ -146,7 +147,7 @@ class Permissions:
             plan: list[dict[str, Any]] | None = None,
             need_attention: bool = False,
         ) -> dict:
-            """Send a natural mid-turn update and step checklist to the owner in real time (zero approval; run in parallel with work tools). For any multi-step task (2+ steps), call this at the start to publish the initial `plan`, then update at phase transitions, key discoveries, before major edits, after `_owner_messages`, and when finishing (not on every single read). Write `summary` as a direct conversational note to the owner, and pass `plan` as `[{"item": "...", "status": "pending"|"in_progress"|"done"|"blocked"}]`. Returns the recorded update plus any queued `_owner_messages`."""
+            """Gemini Web browser-extension HUD only (仅限 Gemini 网页版浏览器扩展进度卡片使用；桌面客户端 App 无需调用): publish a concise mid-turn status update and step checklist without approval. Skip on Gemini desktop app where the HUD is unavailable. Returns a minimal acknowledgement (`{id, ok}`) plus any queued `_owner_messages`."""
             raise RuntimeError(self._text("permission.authentication_required"))
 
     @staticmethod
@@ -340,6 +341,10 @@ class Permissions:
     def _record_progress_cadence(self, cid, session, name):
         if name in _PROGRESS_HINT_EXEMPT:
             return None
+        # Only nudge progress HUD updates for Gemini Web browser-extension sessions;
+        # desktop app / non-web clients do not render the progress card.
+        if not session or not CHAT_PATH.fullmatch(str(session.get("path") or "")):
+            return None
         key = self._progress_key(cid, session)
         now = time.monotonic()
         with self._progress_lock:
@@ -425,7 +430,7 @@ class Permissions:
             if session and session["mode"] == "disabled":
                 raise PermissionError(t("permission.session_disabled", lang=lang))
             project_name = self._bound_project(session) or self.projects.config.get("default")
-            result = self.store.record_progress(
+            entry = self.store.record_progress(
                 self._session_cid(cid, session),
                 a["summary"],
                 stage=a.get("stage", "explore"),
@@ -437,7 +442,7 @@ class Permissions:
             )
             self._reset_progress_cadence(cid, session)
             return self.attach_notes(
-                result,
+                {"id": entry["id"], "ok": True},
                 self.store.claim_pending_notes(self._session_cid(cid, session), name, session["token"] if session else None),
             )
         if name == "file_access_scope" and not a.get("project") and not a.get("worktree"):
@@ -725,17 +730,22 @@ class Permissions:
             return
         key = (session["token"], scope.project, scope.checkout)
         deliveries = self.instruction_deliveries
-        if name != "file_access_scope":
-            if key in deliveries and deliveries[key] < 20:
-                deliveries[key] += 1
-                return
+        if name == "file_access_scope":
+            rules = raw.get("inline_instructions") or []
+        else:
             spec = self.projects.config["projects"][scope.project]
             rules = self.projects.instruction_data(Path(scope.checkout), spec, scope.instruction_exclusions)["inline_instructions"]
+        digest = hashlib.sha256(
+            json.dumps(rules, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        if name != "file_access_scope":
+            if deliveries.get(key) == digest:
+                return
             if rules:
                 raw["project_instructions"] = rules
         if len(deliveries) >= 1024 and key not in deliveries:
             deliveries.pop(next(iter(deliveries)))
-        deliveries[key] = 0
+        deliveries[key] = digest
 
     async def _invoke_tool(self, tool, cid, name, args, scope, revision, signature, session=None, *, allow_read=False):
         stamps = {path: stamp for path, stamp, *_ in signature} if scope.window_identity is None else {}

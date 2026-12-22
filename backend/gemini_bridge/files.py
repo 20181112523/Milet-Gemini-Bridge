@@ -225,7 +225,7 @@ def add_file_tools(
         default_path = (projects.config["projects"][projects.config["default"]]["root"] if projects
                         else home if root is None or root == Path("/") else root)
         result = {"filesystem_root": str(default_path), "file_tools_relative_to": str(default_path),
-                  "tools": "Files, project editing, registered tasks, and Git. Use read_image to view project images."}
+                  "tools": "Files, project editing, registered tasks, and Git. For project images, use create_download_url or inspect locally; read_image returns MCP image content (rendering depends on client support)."}
         if projects is not None:
             result.update(projects.describe(project, worktree))
             result["filesystem_root"] = result["checkout"]
@@ -298,7 +298,7 @@ def add_file_tools(
         path: str,
         max_bytes: Annotated[int, Field(ge=1, le=MAX_IMAGE_BYTES)] = MAX_IMAGE_BYTES,
     ) -> list:
-        """View a local project image or a PNG returned by window_screenshot（查看本机图片）. Limits each call to 5 MiB."""
+        """Return MCP image content for a local project image or window_screenshot PNG（返回本机图片的 MCP 图像内容，是否可见取决于当前客户端是否支持渲染 MCP 图像；若客户端仅显示元数据 JSON，请改用 create_download_url）. Limits each call to 5 MiB."""
         permissions = getattr(mcp, "permissions", None)
         target = Path(permissions.current_call()[1].targets[0]) if permissions else get_path(path)
         return await asyncio.to_thread(

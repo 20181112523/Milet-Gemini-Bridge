@@ -36,7 +36,8 @@ from .project_tree import add_search
 
 _WINDOWS_SCREENSHOT_INSTRUCTIONS = (
     "Use list_windows to discover exact visible Windows window titles before calling window_screenshot. "
-    "window_screenshot returns file metadata. To view the capture, pass its screenshot_path directly to read_image. "
+    "window_screenshot returns file metadata. To inspect the capture, use read_image if your client renders MCP image content, "
+    "or create_download_url otherwise. "
     "Do not copy the file into the project. Do not infer image content from metadata. "
 )
 

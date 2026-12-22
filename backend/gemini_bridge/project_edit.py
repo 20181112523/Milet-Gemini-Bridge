@@ -436,7 +436,7 @@ def unified(before, after, name):
     return "".join(pieces)
 
 
-def patch_at(path, name, expected, edits, dry_run):
+def patch_at(path, name, expected, edits, dry_run, return_diff=False):
     with _writers, pin_parents(path):
         sha, before = read_text(path)
         if sha != expected:
@@ -448,8 +448,9 @@ def patch_at(path, name, expected, edits, dry_run):
             raise ValueError("Result would exceed the 8 MiB project text limit.")
         if b"\x00" in data:
             raise ValueError("A text patch cannot contain NUL bytes.")
-        diff = unified(before, after, name)
         changed = before != after
+        include_diff = bool(dry_run or return_diff)
+        diff = unified(before, after, name) if include_diff else ""
         if changed and not dry_run:
             _, mode = prepare_write_target(path, overwrite=True)
             fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".bridge-edit-")
@@ -463,8 +464,10 @@ def patch_at(path, name, expected, edits, dry_run):
             finally:
                 Path(tmp).unlink(missing_ok=True)
     result = {"path": str(path), "before_sha256": sha, "after_sha256": hashlib.sha256(data).hexdigest(),
-              "changed": changed, "written": changed and not dry_run,
-              "diff": diff[:RESPONSE_LIMIT], "diff_truncated": len(diff) > RESPONSE_LIMIT}
+              "changed": changed, "written": changed and not dry_run}
+    if include_diff:
+        result["diff"] = diff[:RESPONSE_LIMIT]
+        result["diff_truncated"] = len(diff) > RESPONSE_LIMIT
     if notes:
         result["notes"] = notes
     return result
@@ -556,18 +559,22 @@ def _publish_patches(plans):
     return bool(staged)
 
 
-def _patch_batch(projects, files, dry_run, project, worktree):
+def _patch_batch(projects, files, dry_run, project, worktree, return_diff=False):
     _, _, checkout = projects.select(project, worktree)
+    include_diff = bool(dry_run or return_diff)
     with _writers:
         paths = batch_paths(projects, checkout, (item.path for item in files))
         plans = plan_patches(paths, files, dry_run)
-        diff = "".join(unified(plan.before, plan.after, plan.path.relative_to(checkout)) for plan in plans)
+        diff = "".join(unified(plan.before, plan.after, plan.path.relative_to(checkout)) for plan in plans) if include_diff else ""
         written = not dry_run and _publish_patches(plans)
-    return {"checkout": str(checkout), "written": written,
-            "files": [{"path": str(plan.path), "before_sha256": plan.before_sha256,
-                       "after_sha256": plan.after_sha256, "changed": plan.before != plan.after,
-                       **({"notes": list(plan.notes)} if plan.notes else {})} for plan in plans],
-            "diff": diff[:RESPONSE_LIMIT], "diff_truncated": len(diff) > RESPONSE_LIMIT}
+    result = {"checkout": str(checkout), "written": written,
+              "files": [{"path": str(plan.path), "before_sha256": plan.before_sha256,
+                         "after_sha256": plan.after_sha256, "changed": plan.before != plan.after,
+                         **({"notes": list(plan.notes)} if plan.notes else {})} for plan in plans]}
+    if include_diff:
+        result["diff"] = diff[:RESPONSE_LIMIT]
+        result["diff_truncated"] = len(diff) > RESPONSE_LIMIT
+    return result
 
 
 def batch_write_data(content):
@@ -633,23 +640,25 @@ def add_edit_tools(mcp, projects):
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
     def apply_patch(path: str, expected_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")],
                     edits: Annotated[list[Edit], Field(min_length=1, max_length=24)],
-                    dry_run: bool = False, project: str | None = None, worktree: str | None = None) -> dict:
-        """Edit an existing local project file by replacing exact old_text with new_text (精准修改本机代码/项目文件，优先使用，会弹出本机 Diff 审批); all edits refer to the original. Rejects stale hashes, ambiguous or overlapping matches. Optional start_line disambiguates; dry_run previews the unified diff."""
+                    dry_run: bool = False, return_diff: bool = False,
+                    project: str | None = None, worktree: str | None = None) -> dict:
+        """Edit an existing local project file by replacing exact old_text with new_text (精准修改本机代码/项目文件，优先使用，会弹出本机 Diff 审批); all edits refer to the original. Rejects stale hashes, ambiguous or overlapping matches. Optional start_line disambiguates; dry_run previews the unified diff; set return_diff=true to include the unified diff after writing."""
         _, _, checkout = projects.select(project, worktree)
         dest = projects.path(checkout, path)
-        return patch_at(dest, str(dest.relative_to(checkout)), expected_sha256, edits, dry_run)
+        return patch_at(dest, str(dest.relative_to(checkout)), expected_sha256, edits, dry_run, return_diff=return_diff)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
     async def patch_project_files(
         files: Annotated[list[PatchFile], Field(min_length=1, max_length=8), AfterValidator(_limit_batch_edits)],
-        dry_run: bool = False, project: str | None = None, worktree: str | None = None,
+        dry_run: bool = False, return_diff: bool = False,
+        project: str | None = None, worktree: str | None = None,
     ) -> dict[str, Any]:
         """Patch 1–8 local UTF-8 files (8 MiB/file, 1–12 edits/file, 36 edits total).
-        Use expected_sha256 and exact old_text. dry_run previews only.
+        Use expected_sha256 and exact old_text. dry_run previews only; set return_diff=true to include unified diff after writing.
         Report all invalid files without writing; attempt rollback on publish failure.
         批量补丁：1–8 个本机 UTF-8 文件，每个最多 8 MiB、1–12 处修改，合计最多 36 处。
         校验失败汇总报错、不写盘；替换中途失败尽力回滚。"""
-        return await asyncio.to_thread(_patch_batch, projects, files, dry_run, project, worktree)
+        return await asyncio.to_thread(_patch_batch, projects, files, dry_run, project, worktree, return_diff=return_diff)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
     async def write_project_files(

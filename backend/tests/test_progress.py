@@ -136,8 +136,10 @@ class ProgressUpdatesTests(unittest.TestCase):
                 )
                 self.assertFalse(call_res["isError"], call_res)
                 result = call_res["structuredContent"]
-                self.assertEqual(result["stage"], "edit")
-                self.assertEqual(result["sessionPath"], "/app/live-chat")
+                self.assertTrue(result["ok"])
+                self.assertTrue(result["id"])
+                self.assertNotIn("summary", result)
+                self.assertNotIn("plan", result)
                 self.assertEqual(len(result.get("_owner_messages", [])), 1)
                 self.assertEqual(result["_owner_messages"][0]["text"], "先别改 CSS")
 
@@ -224,14 +226,14 @@ class ProgressUpdatesTests(unittest.TestCase):
                         jsonschema.validate(data, tools["list_directory"]["outputSchema"])
                     return data
 
-                # Calls 1..3: no hint yet; Call 4: cadence hint appears
-                for _ in range(3):
+                # Calls 1..11: no hint yet; Call 12: cadence hint appears (web session only)
+                for _ in range(11):
                     self.assertNotIn("_progress_hint", await list_dir())
-                fourth = await list_dir()
-                self.assertIn("_progress_hint", fourth)
-                self.assertIn("report_progress", fourth["_progress_hint"])
+                twelfth = await list_dir()
+                self.assertIn("_progress_hint", twelfth)
+                self.assertIn("report_progress", twelfth["_progress_hint"])
 
-                # Call 5: cooldown active after hint fired
+                # Call 13: cooldown active after hint fired
                 self.assertNotIn("_progress_hint", await list_dir())
 
                 # Calling report_progress resets cadence counter
@@ -241,9 +243,19 @@ class ProgressUpdatesTests(unittest.TestCase):
                     arguments={"session_token": ticket, "summary": "已汇报阶段进度"},
                 )
                 self.assertFalse(prog["isError"], prog)
-                for _ in range(3):
+                for _ in range(11):
                     self.assertNotIn("_progress_hint", await list_dir())
                 self.assertIn("_progress_hint", await list_dir())
+
+                # Non-web (desktop app) sessions without a Gemini web chat path never emit _progress_hint
+                import threading
+                from gemini_bridge.permission_engine import Permissions
+                engine = object.__new__(Permissions)
+                engine._progress_lock = threading.Lock()
+                engine._progress_cadence = {}
+                for _ in range(15):
+                    self.assertIsNone(engine._record_progress_cadence(cid, None, "list_directory"))
+                    self.assertIsNone(engine._record_progress_cadence(cid, {"token": "app-sess", "path": ""}, "list_directory"))
 
         asyncio.run(exercise())
 

@@ -107,13 +107,20 @@ class BatchProjectFileTests(unittest.IsolatedAsyncioTestCase):
             for checkout in (self.checkout, other):
                 (checkout / "AGENTS.md").write_text(checkout.name, encoding="utf-8")
                 scope = self.engine.resolver.resolve(self.cid, "read_file", {"path": str(checkout / "file")})
-                for i in range(22):
+                # First call delivers instructions; unchanged calls do not repeat
+                for i in range(25):
                     response = {}
                     self.engine._attach_instructions(response, "read_file", scope, session)
-                    if i in (0, 21):
+                    if i == 0:
                         self.assertEqual(response["project_instructions"][0]["content"], checkout.name)
                     else:
                         self.assertEqual(response, {})
+                # Once AGENTS.md changes, the very next call re-delivers the updated instructions
+                updated = checkout.name + "-v2"
+                (checkout / "AGENTS.md").write_text(updated, encoding="utf-8")
+                refreshed = {}
+                self.engine._attach_instructions(refreshed, "read_file", scope, session)
+                self.assertEqual(refreshed["project_instructions"][0]["content"], updated)
 
     def policy(self, *, read="allow", write="allow"):
         policy = dict.fromkeys(KEYS, "deny")

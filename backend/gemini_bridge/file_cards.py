@@ -12,10 +12,10 @@ from .control_store import CHAT_PATH
 
 FILE_CARD_INSTRUCTIONS = '''
 When replying in the Gemini web chat, append one file-card block after
-your normal answer if a successful local tool result contains relevant entries
-in its top-level file_cards list. Copy each fileRef verbatim from those entries;
-never invent an ID, substitute a path, or add a card for a failed tool result.
-Prefer copying file_card_reply.block directly from the tool result when its files are all relevant.
+your normal answer if a successful local tool result contains a
+file_card_reply.block entry with relevant files. Copy file_card_reply.block
+verbatim (or select a relevant subset keeping each fileRef exact); never
+invent an ID, substitute a path, or add a card for a failed tool result.
 Include at most eight distinct references, with short labels in the user's language.
 Use exactly one fenced text block, with GB_FILES_V1 on the first line and a strict
 JSON object on the remaining lines. Format example (placeholder only; never reuse it):
@@ -88,14 +88,10 @@ class FileCards:
             # Optional reply decoration must not turn a successful tool call into an error.
             log.warning("Could not persist file-card references", exc_info=True)
             return
-        result["file_cards"] = cards
         files = [{"label": (Path(card["path"]).name.strip() or "Local directory")[:120],
                   "fileRef": card["fileRef"]} for card in cards]
         payload = json.dumps({"files": files}, ensure_ascii=False, separators=(",", ":"))
         result["file_card_reply"] = {
-            "instruction": "Gemini web reply: if relevant, append this block after the answer. "
-                           "If selecting a subset, copy the corresponding fileRef values exactly. "
-                           "Omit the whole block if none are relevant. Do not retry.",
             "block": f"```text\nGB_FILES_V1\n{payload}\n```",
         }
 
