@@ -321,6 +321,48 @@ class TunnelReliabilityTests(unittest.TestCase):
             desktop_ui._monitor_tunnel(done, "https://test.example", 47645, reports.append)
         self.assertEqual(reports, [1, 0, 1, 2, 3])
 
+    def test_named_tunnel_uses_http2_protocol_and_monitor_respects_initial_delay(self):
+        fake_proc = MagicMock()
+        fake_proc.poll.return_value = None
+        fake_proc.stdout.read1.return_value = b""
+        with (
+            patch.dict(os.environ, {}, clear=False),
+            patch("gemini_bridge.cli._find_cloudflared", return_value="cloudflared"),
+            patch("gemini_bridge.cli._cleanup_stale_managed_tunnel"),
+            patch("gemini_bridge.cli._find_external_cloudflared_pids", return_value=[]),
+            patch("gemini_bridge.cli._attach_windows_kill_on_close_job"),
+            patch("gemini_bridge.cli._record_managed_tunnel"),
+            patch("subprocess.Popen", return_value=fake_proc) as popen_mock,
+        ):
+            os.environ.pop("GEMINI_BRIDGE_TUNNEL_PROTOCOL", None)
+            bridge_cli.start_named_tunnel_process("tok-123", "https://mcp.example.com", 47645)
+            argv = popen_mock.call_args.args[0]
+            self.assertIn("--protocol", argv)
+            self.assertIn("http2", argv)
+
+        waits = []
+        done = MagicMock()
+        done.is_set.return_value = False
+        done.wait.side_effect = lambda d: (waits.append(d), True)[1]
+        desktop_ui._monitor_tunnel(done, "https://test.example", 47645, lambda _: None, initial_delay=12)
+        self.assertEqual(waits, [12])
+
+    def test_restart_rebuilds_tunnel_when_health_warning_is_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl = desktop_ui.ServiceController(Path(tmp), {"tunnelProvider": "cloudflare", "noPlugins": True})
+            fake_proc = MagicMock()
+            fake_proc.poll.return_value = None
+            ctrl._tunnel_proc = fake_proc
+            ctrl._health_warning = "Public tunnel unreachable"
+            with (
+                patch.object(ctrl, "_stop_worker", return_value={"ok": True}) as stop_mock,
+                patch.object(ctrl, "start", return_value={"ok": True}) as start_mock,
+            ):
+                res = ctrl.restart()
+            self.assertTrue(res["ok"])
+            stop_mock.assert_called_once_with(keep_tunnel=False)
+            start_mock.assert_called_once()
+
     def test_cooldown_steps_and_retry_after(self):
         with tempfile.TemporaryDirectory() as tmp, patch("time.time", return_value=1000):
             for expected in (60, 300, 900, 1800, 3600, 3600):
