@@ -109,6 +109,7 @@ class ToolbarTest(TestCase):
         self.assertTrue(self.host.failed)
         self.assertFalse(self.host.ready)
         form.Hide.assert_called_once()
+        self.host.wake.set.assert_called_once()
         gui.SetWindowLong.assert_not_called()
 
     def test_dwm_preflight_fails_closed_when_registry_missing_or_env_forced(self):
@@ -451,3 +452,44 @@ class ToolbarTest(TestCase):
             self.assertEqual(
                 self.host.api.dispatch.call_args.args[0]["op"], "dashboard.get"
             )
+
+    def test_drawer_fit_sets_dwm_signature_and_handles_cursor_pos_error(self):
+        import ctypes
+        from gemini_bridge.desktop_drawer import DrawerHost
+
+        drawer = DrawerHost(Mock())
+        drawer.hwnd = 321
+        drawer.owner = "menu"
+        drawer.anchor = None
+        drawer._on_ui = lambda fn: fn()
+
+        gui = Mock()
+        gui.FindWindow.return_value = 0
+        gui.GetCursorPos.side_effect = OSError("Access denied")
+        api = Mock()
+        api.MonitorFromPoint.return_value = 1
+        api.GetMonitorInfo.return_value = {"Work": (0, 0, 1920, 1080)}
+        con = SimpleNamespace(
+            MONITOR_DEFAULTTONEAREST=2, HWND_TOPMOST=-1, SWP_NOACTIVATE=16
+        )
+        dll = Mock()
+        dll.user32.GetDpiForWindow.return_value = 96
+        dll.dwmapi.DwmSetWindowAttribute.return_value = 0
+
+        with (
+            patch.dict(
+                "sys.modules",
+                {"win32api": api, "win32con": con, "win32gui": gui},
+            ),
+            patch("ctypes.windll", dll, create=True),
+        ):
+            drawer.fit(320)
+
+        self.assertEqual(drawer.anchor, (0, 0, 0, 0))
+        gui.SetWindowPos.assert_called_once()
+        self.assertEqual(
+            dll.dwmapi.DwmSetWindowAttribute.argtypes,
+            (ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint),
+        )
+        self.assertEqual(dll.dwmapi.DwmSetWindowAttribute.restype, ctypes.c_long)
+        dll.dwmapi.DwmSetWindowAttribute.assert_called_once()

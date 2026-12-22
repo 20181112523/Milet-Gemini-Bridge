@@ -166,7 +166,15 @@ class DrawerHost:
         pref = ctypes.c_int(2)
         dwm_ok = False
         try:
-            dwm_ok = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            dwm = ctypes.windll.dwmapi
+            dwm.DwmSetWindowAttribute.argtypes = (
+                ctypes.c_void_p,
+                ctypes.c_uint,
+                ctypes.c_void_p,
+                ctypes.c_uint,
+            )
+            dwm.DwmSetWindowAttribute.restype = ctypes.c_long
+            dwm_ok = dwm.DwmSetWindowAttribute(
                 ctypes.c_void_p(hwnd), 33, ctypes.byref(pref), ctypes.sizeof(pref)
             ) == 0
         except Exception:

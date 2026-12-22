@@ -11686,7 +11686,20 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         const active = document.querySelector(
           'a[aria-current="page"], [class*="conversation"][class*="selected"], [data-test-id="conversation"].selected'
         );
-        candidate = String(active?.textContent || "").replace(/\s+/g, " ").trim();
+        if (active) {
+          const titleNode = active.querySelector('.conversation-title, [class*="title"]');
+          let raw = "";
+          if (titleNode) {
+            raw = String(titleNode.textContent || "");
+          } else {
+            const clone = active.cloneNode(true);
+            clone
+              .querySelectorAll('mat-icon, svg, button, [aria-hidden="true"], .google-symbols, .material-icons, .material-symbols-outlined')
+              .forEach((node) => node.remove());
+            raw = String(clone.textContent || "");
+          }
+          candidate = raw.replace(/\s+/g, " ").trim();
+        }
       } catch {
         candidate = "";
       }
@@ -11708,7 +11721,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const shouldSync = !curSess.name || (prev && curSess.name === prev && prev !== title);
     if (!shouldSync || prev === title) return;
     syncedSessionTitles.set(curSess.number, title);
-    Promise.resolve(transport.setSessionName(curSess.number, title)).catch(() => {});
+    Promise.resolve(transport.setSessionName(curSess.number, title)).catch(() => {
+      if (syncedSessionTitles.get(curSess.number) === title) {
+        if (prev === undefined) syncedSessionTitles.delete(curSess.number);
+        else syncedSessionTitles.set(curSess.number, prev);
+      }
+    });
   }
 
   function matchesNotificationChat(item) {

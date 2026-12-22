@@ -252,17 +252,34 @@ export function mountDrawer(service) {
 
     let currentVal = value;
     let currentOpts = options;
+    let renderedKey = null;
 
-    function closeMenu() {
+    function closeMenu(restoreFocus = false) {
+      if (menu.hidden && wrap.dataset.open !== "true") return;
       menu.hidden = true;
       wrap.dataset.open = "false";
+      delete wrap.dataset.placement;
       trigger.setAttribute("aria-expanded", "false");
       if (openDropdownClose === closeMenu) openDropdownClose = null;
+      if (restoreFocus && !trigger.disabled) trigger.focus();
+    }
+
+    function selectValue(nextValue) {
+      closeMenu(true);
+      if (nextValue !== currentVal) {
+        currentVal = nextValue;
+        syncDisplay();
+        onChange?.(nextValue);
+      }
     }
 
     function syncDisplay() {
       const active = currentOpts.find(o => o.value === currentVal) || currentOpts[0];
-      labelSpan.textContent = active ? active.label : "";
+      const nextLabel = active ? active.label : "";
+      if (labelSpan.textContent !== nextLabel) labelSpan.textContent = nextLabel;
+      const key = JSON.stringify([currentVal, currentOpts]);
+      if (key === renderedKey) return;
+      renderedKey = key;
       menu.replaceChildren();
       for (const opt of currentOpts) {
         const item = document.createElement("button");
@@ -280,27 +297,65 @@ export function mountDrawer(service) {
           ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
           : "";
         item.append(text, check);
-        item.addEventListener("click", () => {
-          closeMenu();
-          if (opt.value !== currentVal) {
-            currentVal = opt.value;
-            syncDisplay();
-            onChange?.(opt.value);
-          }
-        });
+        item.addEventListener("click", () => selectValue(opt.value));
         menu.append(item);
+      }
+    }
+
+    function openMenu(focusSelected = false) {
+      if (trigger.disabled) return;
+      closeAnyDropdown();
+      menu.hidden = false;
+      wrap.dataset.open = "true";
+      trigger.setAttribute("aria-expanded", "true");
+      const rect = trigger.getBoundingClientRect();
+      const menuHeight = menu.offsetHeight || 0;
+      const spaceBelow = window.innerHeight - rect.bottom - 10;
+      const spaceAbove = rect.top - 10;
+      wrap.dataset.placement = menuHeight > spaceBelow && spaceAbove > spaceBelow ? "top" : "bottom";
+      openDropdownClose = closeMenu;
+      if (focusSelected) {
+        const selectedBtn = menu.querySelector('.gb-cselect-option[data-selected="true"]') || menu.firstElementChild;
+        selectedBtn?.focus();
       }
     }
 
     trigger.addEventListener("click", event => {
       event.stopPropagation();
-      const willOpen = menu.hidden;
-      closeAnyDropdown();
-      if (willOpen && !trigger.disabled) {
-        menu.hidden = false;
-        wrap.dataset.open = "true";
-        trigger.setAttribute("aria-expanded", "true");
-        openDropdownClose = closeMenu;
+      if (menu.hidden) openMenu(false);
+      else closeMenu(false);
+    });
+
+    trigger.addEventListener("keydown", event => {
+      if (trigger.disabled) return;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        openMenu(true);
+      }
+    });
+
+    menu.addEventListener("keydown", event => {
+      const items = Array.from(menu.querySelectorAll(".gb-cselect-option"));
+      if (!items.length) return;
+      const idx = items.indexOf(document.activeElement);
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        items[(idx + 1 + items.length) % items.length].focus();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        items[(idx - 1 + items.length) % items.length].focus();
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        items[0].focus();
+      } else if (event.key === "End") {
+        event.preventDefault();
+        items[items.length - 1].focus();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeMenu(true);
+      } else if (event.key === "Tab") {
+        closeMenu(false);
       }
     });
 
@@ -308,27 +363,36 @@ export function mountDrawer(service) {
     syncDisplay();
     return {
       el: wrap,
-      update(nextOpts, nextVal, nextDisabled) {
+      focus() {
+        if (!trigger.disabled) trigger.focus();
+      },
+      update(nextOpts, nextVal, nextDisabled, nextAriaLabel) {
         if (nextOpts) currentOpts = nextOpts;
         if (nextVal !== undefined) currentVal = nextVal;
-        if (nextDisabled !== undefined) trigger.disabled = Boolean(nextDisabled);
+        if (nextDisabled !== undefined) {
+          const isDisabled = Boolean(nextDisabled);
+          trigger.disabled = isDisabled;
+          if (isDisabled) closeMenu(false);
+        }
+        if (nextAriaLabel) trigger.setAttribute("aria-label", nextAriaLabel);
         syncDisplay();
       },
     };
   }
 
-  // 把通道配置里的原生 #desktop-provider 也替换为同款自定义圆角下拉
+  // 把通道配置里的原生 #desktop-provider 也替换为同款自定义圆角下拉，并实时同步状态
   const nativeProvider = document.getElementById("desktop-provider");
   let providerSelectUi = null;
   function syncProviderSelectUi() {
     if (!nativeProvider) return;
     const opts = Array.from(nativeProvider.options).map(o => ({ value: o.value, label: o.textContent }));
+    const label = t("desktop.provider");
     if (!providerSelectUi) {
       nativeProvider.hidden = true;
       providerSelectUi = createCustomSelect({
         options: opts,
         value: nativeProvider.value,
-        ariaLabel: t("desktop.provider"),
+        ariaLabel: label,
         disabled: nativeProvider.disabled,
         onChange: next => {
           nativeProvider.value = next;
@@ -337,8 +401,16 @@ export function mountDrawer(service) {
       });
       providerSelectUi.el.classList.add("gb-cselect-fill");
       nativeProvider.insertAdjacentElement("afterend", providerSelectUi.el);
+      const assocLabel = document.querySelector('label[for="desktop-provider"]');
+      assocLabel?.addEventListener("click", event => {
+        event.preventDefault();
+        providerSelectUi.focus();
+      });
+      nativeProvider.addEventListener("change", syncProviderSelectUi);
+      const observer = new MutationObserver(syncProviderSelectUi);
+      observer.observe(nativeProvider, { attributes: true, attributeFilter: ["disabled"] });
     } else {
-      providerSelectUi.update(opts, nativeProvider.value, nativeProvider.disabled);
+      providerSelectUi.update(opts, nativeProvider.value, nativeProvider.disabled, label);
     }
   }
   syncProviderSelectUi();
@@ -359,7 +431,9 @@ export function mountDrawer(service) {
     return row;
   }
 
-  function renderPrefs(subTab) {
+  function renderPrefs(subTab, { preserveOpenDropdown = false } = {}) {
+    if (preserveOpenDropdown && prefs.querySelector('.gb-cselect[data-open="true"]')) return;
+    closeAnyDropdown();
     prefs.replaceChildren();
     const list = document.createElement("div");
     list.className = "drawer-pref-list";
@@ -452,7 +526,7 @@ export function mountDrawer(service) {
     service.update(info);
     syncProviderSelectUi();
     if (root.dataset.drawer === "prefs") {
-      renderPrefs(currentSubTab);
+      renderPrefs(currentSubTab, { preserveOpenDropdown: true });
     }
     fit();
   }
@@ -502,6 +576,7 @@ export function mountDrawer(service) {
   const size = new ResizeObserver(fit);
   function suspend() {
     generation++;
+    closeAnyDropdown();
     clearInterval(timer);
     size.disconnect();
     overlay?.destroy();
@@ -509,6 +584,7 @@ export function mountDrawer(service) {
   }
   function open(tab) {
     window.__bridgeTab = tab;
+    closeAnyDropdown();
     const approval = tab.startsWith("approval:");
     const isName = /^(name|session):/.test(tab);
     const isService = tab === "service" || tab === "service:channel";
@@ -542,7 +618,7 @@ export function mountDrawer(service) {
       renderPrefs(currentSubTab);
       api.getServiceCard().then(info => {
         updateNavDot(info);
-        if (root.dataset.drawer === "prefs") renderPrefs(currentSubTab);
+        if (root.dataset.drawer === "prefs") renderPrefs(currentSubTab, { preserveOpenDropdown: true });
       }).catch(() => {});
     } else {
       if (!overlay) {
@@ -563,7 +639,7 @@ export function mountDrawer(service) {
   window.__bridgeRefresh = refreshService;
   media.addEventListener("change", () => {
     overlay?.setTheme(theme());
-    if (root.dataset.drawer === "prefs") renderPrefs(currentSubTab);
+    if (root.dataset.drawer === "prefs") renderPrefs(currentSubTab, { preserveOpenDropdown: true });
   });
   window.__bridgeOpen = open;
   window.__bridgeSuspend = suspend;

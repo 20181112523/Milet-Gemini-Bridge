@@ -520,9 +520,19 @@ html[data-drawer="toolbar"], html[data-drawer="toolbar"] body { background: tran
 .gb-cselect-menu[hidden] {
   display: none !important;
 }
+.gb-cselect[data-placement="top"] .gb-cselect-menu {
+  top: auto;
+  bottom: calc(100% + 6px);
+  transform-origin: bottom right;
+}
 @keyframes gb-cselect-pop {
   from { opacity: 0; transform: translateY(-4px) scale(0.97); }
   to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.gb-cselect-option:focus-visible {
+  outline: none;
+  background: color-mix(in srgb, var(--cobalt) 18%, var(--surface-hover));
+  color: var(--ink);
 }
 .gb-cselect-option {
   appearance: none;
