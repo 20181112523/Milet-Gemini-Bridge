@@ -50,7 +50,7 @@ def capture(window):
             return None
         dpi = ctypes.windll.user32.GetDpiForWindow(ctypes.c_void_p(hwnd)) or 96
         mask = Image.new("L", (w, h))
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), round(18 * dpi / 96), fill=255)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), round(8 * dpi / 96), fill=255)
         image.putalpha(mask)
         return image.convert("RGBa")
     finally:

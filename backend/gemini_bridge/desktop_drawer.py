@@ -3,7 +3,9 @@
 import ctypes
 import json
 import logging
+import math
 import threading
+import time
 from .native_glass import Backdrop, round_window
 from .drawer_motion import animate, animations_enabled, opacity
 
@@ -39,6 +41,7 @@ class DrawerHost:
         self.backdrop = Backdrop()
         self.glass_visible = False
         self.clip = None
+        self._resize_gen = 0
 
     def _on_ui(self, callback):
         from System import Action
@@ -140,6 +143,7 @@ class DrawerHost:
                 self._finish_close()
                 return
             try:
+                self._resize_gen += 1
                 self._glass(False)
                 if self.anchor and animations_enabled():
                     animate(self.window, self.anchor, self.taskbar, False, self.origin, self.source)
@@ -151,6 +155,26 @@ class DrawerHost:
                     self.window.run_js("window.__bridgeSuspend?.()")
                 finally:
                     self._finish_close()
+
+    def _apply_rect(self, hwnd, rect, scale):
+        import win32con as c
+        import win32gui as gui
+
+        gui.SetWindowPos(hwnd, c.HWND_TOPMOST, *rect, c.SWP_NOACTIVATE)
+        # Prefer Windows 11 native anti-aliased DWM rounded corners (DWMWCP_ROUND=2);
+        # fall back to GDI region clipping only if DWM corner preference is unsupported (Win10).
+        pref = ctypes.c_int(2)
+        dwm_ok = False
+        try:
+            dwm_ok = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(hwnd), 33, ctypes.byref(pref), ctypes.sizeof(pref)
+            ) == 0
+        except Exception:
+            dwm_ok = False
+        if not dwm_ok:
+            clip = (rect[2], rect[3], round(10 * scale))
+            if clip != self.clip and round_window(hwnd, *clip):
+                self.clip = clip
 
     def fit(self, height):
         import win32api
@@ -182,24 +206,58 @@ class DrawerHost:
             pad = round(8 * scale)
             x = min(max(anchor[2] - w, work[0] + pad), work[2] - pad - w)
             rect = x, min(max(anchor[3] - h, work[1] + pad), work[3] - pad - h), w, h
-        def position():
-            gui.SetWindowPos(hwnd, c.HWND_TOPMOST, *rect, c.SWP_NOACTIVATE)
-            # Prefer Windows 11 native anti-aliased DWM rounded corners (DWMWCP_ROUND=2);
-            # fall back to GDI region clipping only if DWM corner preference is unsupported (Win10).
-            pref = ctypes.c_int(2)
-            dwm_ok = False
-            try:
-                dwm_ok = ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                    ctypes.c_void_p(hwnd), 33, ctypes.byref(pref), ctypes.sizeof(pref)
-                ) == 0
-            except Exception:
-                dwm_ok = False
-            if not dwm_ok:
-                clip = (rect[2], rect[3], round(10 * scale))
-                if clip != self.clip and round_window(hwnd, *clip):
-                    self.clip = clip
 
-        self._on_ui(position)
+        can_animate = (
+            self.glass_visible
+            and animations_enabled()
+            and gui.IsWindowVisible(hwnd)
+        )
+        if can_animate:
+            cx, cy, cr, cb = gui.GetWindowRect(hwnd)
+            start = (cx, cy, cr - cx, cb - cy)
+            if max(abs(a - b) for a, b in zip(start, rect)) >= 4:
+                self._resize_gen += 1
+                gen = self._resize_gen
+
+                def glide():
+                    dur = 0.18
+                    t0 = time.perf_counter()
+                    radius = round(8 * scale)
+                    inset = math.ceil(radius * (1 - math.sqrt(0.5))) + 1
+                    while True:
+                        if gen != self._resize_gen or self.owner is None or not self.glass_visible:
+                            return
+                        t = min(1.0, (time.perf_counter() - t0) / dur)
+                        p = 1.0 - (1.0 - t) ** 3
+                        cur = tuple(round(s + (e - s) * p) for s, e in zip(start, rect))
+
+                        def step(box=cur, done=(t >= 1.0)):
+                            if gen != self._resize_gen or self.owner is None:
+                                return
+                            self._apply_rect(hwnd, box, scale)
+                            bhwnd = self.backdrop.hwnd
+                            if bhwnd and gui.IsWindow(bhwnd):
+                                bx, by, bw, bh = box[0] + inset, box[1] + inset, box[2] - 2 * inset, box[3] - 2 * inset
+                                if bw > 0 and bh > 0:
+                                    gui.SetWindowPos(bhwnd, hwnd, bx, by, bw, bh, c.SWP_NOACTIVATE)
+                                    if done:
+                                        round_window(bhwnd, bw, bh, max(0, radius - inset))
+
+                        try:
+                            self._on_ui(step)
+                        except Exception:
+                            return
+                        if t >= 1.0:
+                            if gen == self._resize_gen and self.glass_visible:
+                                self._glass(True)
+                            return
+                        time.sleep(1 / 60)
+
+                threading.Thread(target=glide, daemon=True).start()
+                return
+
+        self._resize_gen += 1
+        self._on_ui(lambda: self._apply_rect(hwnd, rect, scale))
         if self.glass_visible:
             self._glass(True)
 
