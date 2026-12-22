@@ -230,6 +230,11 @@ class ToolbarHost:
                 form.Hide()
             except Exception:
                 pass
+        if self.wake:
+            try:
+                self.wake.set()
+            except Exception:
+                pass
         if exc:
             log.exception(reason)
         else:
