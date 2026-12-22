@@ -173,4 +173,10 @@ if __name__ == "__main__":
     handle = win32job.OpenJobObject(win32job.JOB_OBJECT_ASSIGN_PROCESS, False, sys.argv[1])
     win32job.AssignProcessToJobObject(handle, win32api.GetCurrentProcess())
     handle.Close()
-    sys.exit(subprocess.call(sys.argv[2:], stdin=subprocess.DEVNULL))
+    sys.exit(
+        subprocess.call(
+            sys.argv[2:],
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    )

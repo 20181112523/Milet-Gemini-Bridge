@@ -66,7 +66,10 @@ class TaskRuns:
                     if os.name == "nt":
                         from .windows_jobs import contained
                         job, argv = contained(argv)
-                        options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+                        options = {
+                            "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
+                            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                        }
                     proc = subprocess.Popen(argv, cwd=cwd, env=runtime.env, stdin=subprocess.DEVNULL,
                                             stdout=output, stderr=subprocess.STDOUT, **options)
                     proc.windows_job = job

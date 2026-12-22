@@ -117,7 +117,10 @@ class CommandJobs:
                 if os.name == "nt":
                     from . import windows_jobs
                     handle, argv = windows_jobs.powershell_job(command)
-                    options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+                    options = {
+                        "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
+                        | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    }
                     env = windows_jobs.environment()
                 env.update(reply_env)
                 # Register the spawned process even if cancellation arrives during startup.
