@@ -282,7 +282,7 @@ export default Object.freeze({
   "desktop.relayUrlAria": "Relay server URL",
   "desktop.relayTokenPlaceholder": "Relay token (filled after sign-in, or paste gbr_...)",
   "desktop.relayTokenAria": "Relay token",
-  "desktop.relayGoogleLogin": "Sign in with Google",
+  "desktop.relayGoogleLogin": "Get",
   "desktop.relayUrlRequired": "Please enter the relay server URL first",
   "desktop.relayLoginOpened": "Browser opened — finish Google sign-in to connect automatically",
   "desktop.funnelNote": "Sign in to the Tailscale app. Starting Funnel exposes MCP over public HTTPS. Keep your private URL secret.",

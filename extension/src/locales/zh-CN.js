@@ -282,7 +282,7 @@ export default Object.freeze({
   "desktop.relayUrlAria": "中转服务器地址",
   "desktop.relayTokenPlaceholder": "中转密钥（登录自动填入，或手动粘贴 gbr_...）",
   "desktop.relayTokenAria": "中转密钥",
-  "desktop.relayGoogleLogin": "Google 登录获取",
+  "desktop.relayGoogleLogin": "获取",
   "desktop.relayUrlRequired": "请先填写中转服务器地址",
   "desktop.relayLoginOpened": "已打开浏览器，完成 Google 登录后将自动连接",
   "desktop.funnelNote": "请在 Tailscale 客户端登录。启动后，Funnel 会通过公网 HTTPS 提供本机 MCP 服务。请勿分享私密网址。",

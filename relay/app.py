@@ -274,15 +274,21 @@ def create_app(config: RelayConfig | None = None, store: RelayStore | None = Non
 
         body = f"""
         <h1>Gemini Bridge 免费固定中转</h1>
-        <p>使用 Google 账号一键登录，获取一个<strong>永久固定</strong>的 MCP HTTPS 地址，告别临时隧道每次重启失效。</p>
+        <p>登录 Google 账号即可免费获得一个<strong>永久固定</strong>的 MCP HTTPS 地址，告别临时隧道每次重启失效。</p>
+        <div style="background:#0d1017;border:1px solid #262d3f;border-radius:10px;padding:12px 14px;margin:12px 0 18px;font-size:12.5px;line-height:1.65;color:#b2bac9;">
+          <div style="color:#eef1f7;font-weight:600;margin-bottom:6px;">为什么需要登录 &amp; 使用条款摘要</div>
+          <div>• <strong>仅用于防滥用</strong>：验证真实用户并为您绑定固定子域名，防止脚本刷量占用公共中转带宽。</div>
+          <div>• <strong>不收集隐私内容</strong>：仅读取 Google 唯一 ID 与邮箱；<strong>绝不记录、不存储、不分析</strong>任何 MCP 请求、对话记录或本地代码。</div>
+          <div>• <strong>合理使用与免责</strong>：仅限 Gemini Bridge 正常个人 MCP 使用，禁止用于通用代理或脚本刷量；违规账号将被封禁。如需零第三方经手，可随时切回 Cloudflare / Tailscale 或自行部署开源 <code>relay/</code> 服务。</div>
+        </div>
         <form method="post" action="/auth/google">
           {hidden_inputs}
           {turnstile_html}
-          <button class="btn" type="submit">使用 Google 账号登录</button>
+          <button class="btn" type="submit">同意条款并使用 Google 账号登录</button>
         </form>
         <div class="foot">
-          <a href="/privacy">隐私政策</a>
-          <a href="/terms">服务条款</a>
+          <a href="/privacy">完整隐私政策</a>
+          <a href="/terms">完整服务条款</a>
         </div>
         """
         return _page_shell("Gemini Bridge Relay", body)
