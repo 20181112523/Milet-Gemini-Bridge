@@ -310,22 +310,31 @@ def _health_ready(base, *, local=False):
     # Never send the private MCP path, owner nonce or a real tool request.
     import httpx
 
-    try:
-        with httpx.stream("GET", base + "/healthz", timeout=5 if local else 12, trust_env=not local,
-                          follow_redirects=False, headers={"Cache-Control": "no-cache"}) as response:
-            if response.status_code != 200:
-                return False
-            body = bytearray()
-            for chunk in response.iter_bytes():
-                body.extend(chunk)
-                if len(body) > 16:
+    def _probe(trust_env):
+        try:
+            with httpx.stream("GET", base + "/healthz", timeout=5 if local else 12, trust_env=trust_env,
+                              follow_redirects=False, headers={"Cache-Control": "no-cache"}) as response:
+                if response.status_code != 200:
                     return False
-            return body.strip() == b"ready"
-    except (httpx.HTTPError, OSError, ValueError):
-        return False
+                body = bytearray()
+                for chunk in response.iter_bytes():
+                    body.extend(chunk)
+                    if len(body) > 16:
+                        return False
+                return body.strip() == b"ready"
+        except (httpx.HTTPError, OSError, ValueError):
+            return False
+
+    if local:
+        return _probe(False)
+    if _probe(True):
+        return True
+    # System proxies can stall or drop Cloudflare probes even when the tunnel is healthy;
+    # re-verify once via a direct connection before counting a failure.
+    return _probe(False)
 
 
-def _monitor_tunnel(done, origin, port, report, *, initial_delay=5):
+def _monitor_tunnel(done, origin, port, report, *, initial_delay=5, max_failures=3):
     failures = 0
     delay = initial_delay
     while not done.wait(delay):
@@ -341,7 +350,7 @@ def _monitor_tunnel(done, origin, port, report, *, initial_delay=5):
         if done.is_set():
             return
         report(failures)
-        if failures >= 3:
+        if failures >= max_failures:
             return
 
 
@@ -694,6 +703,8 @@ class ServiceController:
             first_endpoint = first_endpoint or digest
             done, failed = threading.Event(), threading.Event()
 
+            failure_threshold = 5 if token else 3
+
             def report(failures):
                 nonlocal delay
                 with self._lock:
@@ -701,7 +712,7 @@ class ServiceController:
                         return
                     if failures:
                         self._health_warning = t("desktop.tunnel_unreachable", directory=self.directory)
-                        if failures >= 3:
+                        if failures >= failure_threshold:
                             failed.set()
                         return
                     delay = RETRY_DELAY
@@ -714,7 +725,7 @@ class ServiceController:
                     if not console:
                         self._record_endpoint(digest, first_endpoint)
 
-            monitor_kwargs = {"initial_delay": 12} if token else {}
+            monitor_kwargs = {"initial_delay": 12, "max_failures": failure_threshold} if token else {}
             threading.Thread(
                 target=_monitor_tunnel,
                 daemon=True,
