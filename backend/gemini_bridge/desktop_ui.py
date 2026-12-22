@@ -1771,8 +1771,17 @@ def run_desktop_companion(
     try:
         if island:
             from .taskbar import TaskbarButton, service_issue
-            taskbar = drawer.taskbar = TaskbarButton(taskbar_menu, show_window,
-                lambda rect: drawer.request("service", rect, "taskbar", True))
+            taskbar = drawer.taskbar = TaskbarButton(
+                taskbar_menu,
+                show_window,
+                lambda rect: drawer.request(
+                    "service",
+                    rect,
+                    "taskbar",
+                    True,
+                    origin=(lambda pt=taskbar.click_origin: pt or taskbar.dot_center),
+                ),
+            )
             taskbar.on_outside_press = drawer.outside_press
             taskbar.notifications = NotificationStack(
                 lambda tab, source: drawer.request(tab, source.rect, "notification", source=source),

@@ -609,6 +609,7 @@ class TaskbarButton:
         self.toggle_settings = toggle_settings
         self.pinned = False
         self.dot_center = None
+        self.click_origin = None
         self.notifications = None
         self.on_outside_press = None
         self.handoff = None
@@ -662,7 +663,13 @@ class TaskbarButton:
                 self.wait_for_leave = True
                 if msg == c.WM_LBUTTONUP and self.toggle_settings:
                     self.handoff = self.peek.snapshot
-                    self.toggle_settings(gui.GetWindowRect(hwnd))
+                    rect = gui.GetWindowRect(hwnd)
+                    point = cursor_pos(gui)
+                    if point is None:
+                        mx, my = ctypes.c_short(lp & 0xFFFF).value, ctypes.c_short(lp >> 16).value
+                        point = (rect[0] + mx, rect[1] + my)
+                    self.click_origin = point
+                    self.toggle_settings(rect)
                 else:
                     self.handoff = None
                     self.popup(hwnd)
