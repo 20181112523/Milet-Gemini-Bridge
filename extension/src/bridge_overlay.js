@@ -10443,6 +10443,19 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               renderAll();
             });
             adv.append(el("div", {}, [el("span", { class: "gb-select-wrap" }, [connSel])]));
+
+            const current = dash.connections.find(c => c.id === state.selectedConnectionId);
+            if (current && transport.setConnectionName) {
+              const form = connectionNameForm(current, tr, transport.setConnectionName, () => {
+                state.nameDrafts.delete(current.id);
+                return refreshAll(false);
+              });
+              const input = form.querySelector("input");
+              input.setAttribute("data-field", "connection-name");
+              input.value = state.nameDrafts.get(current.id) ?? "";
+              input.addEventListener("input", () => state.nameDrafts.set(current.id, input.value));
+              adv.append(el("div", { text: tr("connection.label") }), form);
+            }
           }
 
           if (curSessForHeader?.number && transport.setSessionName) {
@@ -10458,18 +10471,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             input.value = state.nameDrafts.get(number) ?? "";
             input.addEventListener("input", () => state.nameDrafts.set(number, input.value));
             adv.append(el("div", { text: title }), form);
-          }
-          const current = dash.connections.find(c => c.id === state.selectedConnectionId);
-          if (current && transport.setConnectionName) {
-            const form = connectionNameForm(current, tr, transport.setConnectionName, () => {
-              state.nameDrafts.delete(current.id);
-              return refreshAll(false);
-            });
-            const input = form.querySelector("input");
-            input.setAttribute("data-field", "connection-name");
-            input.value = state.nameDrafts.get(current.id) ?? "";
-            input.addEventListener("input", () => state.nameDrafts.set(current.id, input.value));
-            adv.append(el("div", { text: tr("connection.label") }), form);
           }
 
           const setField = (k, v) => {
@@ -11659,6 +11660,44 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       .trim();
     if (!raw || /^gemini$/i.test(raw)) return tr("overlay.notifyDoneDefaultChat");
     return raw.length > 48 ? raw.slice(0, 47) + "…" : raw;
+  }
+
+  const syncedSessionTitles = new Map();
+
+  function detectGeminiSessionTitle() {
+    const fromDoc = String(document.title ?? "")
+      .replace(/\s*[-–|]\s*Google Gemini$/i, "")
+      .replace(/\s*[-–|]\s*Gemini$/i, "")
+      .trim();
+    let candidate = fromDoc;
+    if (!candidate || /^(google\s+)?gemini$/i.test(candidate)) {
+      try {
+        const active = document.querySelector(
+          'a[aria-current="page"], [class*="conversation"][class*="selected"], [data-test-id="conversation"].selected'
+        );
+        candidate = String(active?.textContent || "").replace(/\s+/g, " ").trim();
+      } catch {
+        candidate = "";
+      }
+    }
+    if (!candidate || /^(google\s+)?gemini$|^新对话$|^开启对话$|^new chat$/i.test(candidate)) {
+      return "";
+    }
+    return candidate.length > 32 ? candidate.slice(0, 32).trim() : candidate;
+  }
+
+  function maybeAutoSyncSessionTitle(dash) {
+    if (desktop || toolbarOnly || typeof transport.setSessionName !== "function") return;
+    const curSess = currentChatSession(dash);
+    if (!curSess?.number) return;
+    const title = detectGeminiSessionTitle();
+    if (!title) return;
+    const prev = syncedSessionTitles.get(curSess.number);
+    // Sync when unnamed, or when Gemini's title changed after our previous auto-sync.
+    const shouldSync = !curSess.name || (prev && curSess.name === prev && prev !== title);
+    if (!shouldSync || prev === title) return;
+    syncedSessionTitles.set(curSess.number, title);
+    Promise.resolve(transport.setSessionName(curSess.number, title)).catch(() => {});
   }
 
   function matchesNotificationChat(item) {
@@ -13921,6 +13960,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (toolbarOnly && dash.service?.state === "ready" && dash.connections?.length) readDesktopConnector();
       // 等待审批、活动列表时工具栏可能已可点击；先同步连接，避免激活途中从空 ID 切到默认连接。
       syncPolicySelection(resetDraft);
+      maybeAutoSyncSessionTitle(dash);
       if (dash.driveRootsLocked || dash.driveRootsAllowed) {
         state.driveRootsConfirm = false;
         if (state.workspaceAddForm?.drivePrompt) {
