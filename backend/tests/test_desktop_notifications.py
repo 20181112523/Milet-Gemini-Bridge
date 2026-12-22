@@ -41,33 +41,28 @@ class NoticesTest(unittest.TestCase):
         notice, = requests(set(), set(), None, None, True, recovered="event", url_change="new")
         self.assertIn("更换", notice.title)
 
-    def test_only_first_connection_needs_naming(self):
+    def test_only_first_connection_shows_connected_notice(self):
         names = {"private-id": "浏览器\n一", "another-id": "浏览器二"}
         stack = NotificationStack(Mock())
         stack.snapshot = requests({"pair"}, {"request"}, None, None, True, names)
         pair, approval, name = stack.visible()
-        self.assertEqual(name.tab, "name:private-id")
+        self.assertEqual(name.tab, "")
         self.assertNotIn("private-id", repr(name))
         self.assertEqual(name.description, "浏览器 一")
-        self.assertIn("跳过", name.action)
+        self.assertEqual(name.title, "连接成功")
         stack.dismiss(name)
         self.assertEqual(stack.visible(), [pair, approval])
         stack.open_tab.assert_not_called()
         names.pop("private-id")
         stack.snapshot = requests(set(), set(), None, None, False, names)
         (second,) = stack.visible()
-        self.assertEqual(second.tab, "name:another-id")
-        self.assertIn("skip", second.action)
+        self.assertEqual(second.tab, "")
+        self.assertEqual(second.title, "Connected to Gemini")
 
-    def test_session_prompt_uses_public_number_and_advances_on_dismiss(self):
+    def test_session_naming_prompts_are_not_shown(self):
         stack = NotificationStack(Mock())
         stack.snapshot = requests(set(), set(), None, None, True, sessions={21: "Work", 22: "Work"})
-        first, = stack.visible()
-        self.assertEqual(first.tab, "session:21")
-        self.assertIn("编号 21 第一次连接", first.title)
-        stack.dismiss(first)
-        second, = stack.visible()
-        self.assertEqual(second.tab, "session:22")
+        self.assertEqual(stack.visible(), [])
 
     def test_only_selected_approval_is_attributed(self):
         item = {"id": "one", "source": "家里\u202e电脑", "command": "private"}
@@ -106,10 +101,7 @@ class NoticesTest(unittest.TestCase):
             with patch("win32gui.GetCursorPos", return_value=point):
                 for msg in (c.WM_LBUTTONDOWN, c.WM_LBUTTONUP):
                     stack.message(1, msg, 0, 0)
-            if point[0] == 334:
-                stack.open_tab.assert_not_called()
-            else:
-                stack.open_tab.assert_called_once_with("name:id", ANY)
+            stack.open_tab.assert_not_called()
             self.assertFalse(stack.visible())
 
     def test_pending_pairing_is_private_current_and_expires(self):
@@ -183,3 +175,42 @@ class NoticesTest(unittest.TestCase):
         stack.open_tab.assert_called_once_with("approval:b", ANY)
         self.assertEqual(stack.open_tab.call_args.args[1].rect, (12, 12, 360, 136))
         self.assertFalse(stack.visible())
+
+    def test_card_hit_none_and_update_survives_cursor_access_denied(self):
+        import types
+
+        class FakeWinError(Exception):
+            pass
+
+        notice = requests({"a"}, set(), None, None, True)[0]
+        card = Card(1, notice, 0, 1)
+        self.assertIsNone(card.hit(None))
+
+        fake_gui = types.ModuleType("win32gui")
+        fake_gui.error = FakeWinError
+        fake_gui.FindWindow = lambda *_: 1
+        fake_gui.GetCursorPos = Mock(side_effect=FakeWinError(5, "GetCursorPos", "Access is denied."))
+        fake_gui.ShowWindow = Mock()
+        fake_gui.SetWindowPos = Mock()
+
+        fake_api = types.ModuleType("win32api")
+        fake_api.MonitorFromPoint = lambda *_: 1
+        fake_api.GetMonitorInfo = lambda *_: {"Work": (0, 0, 1920, 1040)}
+
+        fake_con = types.ModuleType("win32con")
+        fake_con.SW_SHOWNOACTIVATE = 4
+        fake_con.SWP_NOSIZE = 1
+        fake_con.SWP_NOACTIVATE = 16
+        fake_con.SWP_NOZORDER = 4
+
+        stack = NotificationStack(Mock())
+        stack.snapshot = (notice,)
+        stack.cards[notice.kind] = card
+        with (
+            patch.dict(sys.modules, {"win32gui": fake_gui, "win32api": fake_api, "win32con": fake_con}),
+            patch("gemini_bridge.desktop_notifications.render", return_value=Mock()),
+            patch("gemini_bridge.desktop_notifications.paint_layer") as paint,
+            patch.object(card.backdrop, "show"),
+        ):
+            stack.update(0.016, False)
+        paint.assert_called_once()

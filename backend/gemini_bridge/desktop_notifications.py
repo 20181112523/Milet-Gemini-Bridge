@@ -8,7 +8,7 @@ import time
 import threading
 import unicodedata
 
-from .desktop_island import paint_layer
+from .desktop_island import cursor_pos, paint_layer
 from .native_glass import Backdrop
 from .island_view import DARK, LIGHT, PAD, K, _font, box, shell, text
 
@@ -96,27 +96,16 @@ def requests(links, approvals, item, activity, zh, names=None, sessions=None, ur
                 "approval:" + (item["id"] if item else ""),
             )
         )
-    for number, connection in (sessions or {}).items():
-        result.append(
-            Notice(
-                "session",
-                frozenset((str(number),)),
-                f"编号 {number} 第一次连接！" if zh else f"First request from chat #{number}",
-                "要给它起个名字吗？ · " + _label(connection) if zh else "Name this chat? · " + _label(connection),
-                "起名或跳过" if zh else "Choose a name or skip",
-                f"session:{number}",
-            )
-        )
     if names:
         cid, original = next(iter(names.items()))
         result.append(
             Notice(
                 "name",
                 frozenset((cid,)),
-                "连接成功，要起个名字吗？" if zh else "Connected! Give it a name?",
-                _label(original) or ("新连接" if zh else "New connection"),
-                "起名或跳过" if zh else "Choose a name or skip",
-                "name:" + cid,
+                "连接成功" if zh else "Connected to Gemini",
+                _label(original) or ("已就绪，可以直接在 Gemini 中使用" if zh else "Ready to use in Gemini"),
+                "知道了" if zh else "Got it",
+                "",
             )
         )
     return tuple(result)
@@ -255,7 +244,11 @@ class NotificationStack:
             return 3
         if msg in (c.WM_LBUTTONDOWN, c.WM_LBUTTONUP, c.WM_NCHITTEST):
             card = next((v for v in self.cards.values() if v.hwnd == hwnd), None)
-            hit = card.hit(gui.GetCursorPos()) if card else None
+            point = cursor_pos(gui)
+            if point is None and card:
+                mx, my = ctypes.c_short(lp & 0xFFFF).value, ctypes.c_short(lp >> 16).value
+                point = (mx, my) if msg == c.WM_NCHITTEST else (card.pos[0] + mx, card.pos[1] + my)
+            hit = card.hit(point) if card else None
             if msg == c.WM_NCHITTEST:
                 return c.HTCLIENT if hit else c.HTTRANSPARENT
             if msg == c.WM_LBUTTONDOWN:
@@ -264,7 +257,7 @@ class NotificationStack:
                 pressed, self.pressed = self.pressed, None
                 if hit and pressed == (hwnd, hit, card.notice) and card.notice in self.visible():
                     self.dismiss(card.notice)
-                    if hit == "open":
+                    if hit == "open" and card.notice.tab:
                         # Freeze the actual slot, including DPI and any in-flight movement.
                         frame = card.frame or render(card.notice, card.scale, True, hit)
                         card.transfer = Transfer(frame.convert("RGBa"), card.pos, card.scale)
@@ -289,7 +282,7 @@ class NotificationStack:
             self.layout = work, scale, desktop_theme()
             self.next_layout = now + 0.75
         work, scale, light = self.layout
-        pointer = gui.GetCursorPos()
+        pointer = cursor_pos(gui)
         for n in shown:
             if n.kind not in self.cards:
                 self.cards[n.kind] = Card(self.create(), n, len(self.cards))
@@ -357,6 +350,8 @@ class Card:
     transfer: Transfer | None = None
 
     def hit(self, point):
+        if point is None:
+            return None
         x, y = ((a - b) / self.scale - PAD for a, b in zip(point, self.pos))
         if self.progress < 0.7 or not (0 <= x <= WIDTH and 0 <= y <= HEIGHT):
             return None

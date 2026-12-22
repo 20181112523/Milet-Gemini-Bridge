@@ -2944,6 +2944,47 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   gap: 8px;
   flex-wrap: wrap;
 }
+.gb-setup-primary-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.gb-setup-pair-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gb-setup-pair-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink);
+  font-size: 12px;
+  outline: none;
+}
+.gb-setup-pair-input:focus {
+  border-color: var(--cobalt);
+}
+.gb-setup-advanced {
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+  padding: 7px 10px;
+}
+.gb-setup-advanced > summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  user-select: none;
+}
+.gb-setup-advanced[open] > summary {
+  margin-bottom: 8px;
+}
 
 .gb-setup-reload {
   display: flex;
@@ -6525,13 +6566,25 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   function openOrToggleDrawer(tab) {
     if (toolbarOnly) return transport.openTab(tab);
     state.confirmDesktopAuth = null;
-    if (desktop && tab === "setup") {
-      transport.openService?.();
+    if (
+      !desktop &&
+      tab === "setup" &&
+      state.dashboard?.capabilities?.desktopDrawer &&
+      typeof transport.openDesktopTab === "function"
+    ) {
+      if (state.drawerTab) closeDrawerWithSmoothIsland();
+      Promise.resolve(transport.openDesktopTab("setup")).catch(() => {});
       return;
     }
     if (state.drawerTab === tab) {
       closeDrawerWithSmoothIsland();
       return;
+    }
+    if (tab === "setup") {
+      const dash = state.dashboard;
+      state.autoExitSetupOnPair = Boolean(
+        dash?.service?.state === "ready" && (dash?.connections?.length ?? 0) === 0
+      );
     }
     state.drawerTab = tab;
     // 每次打开设置卡片一律默认显示摘要！
@@ -8793,6 +8846,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function renderApprovalCard() {
+    if (!desktop && !transport.reviewOnly && state.dashboard?.capabilities?.desktopDrawer) {
+      state.lastAnimatedApprovalId = null;
+      return null;
+    }
     const queue = activeApprovals();
     if (desktop && state.noticeApprovalId) {
       const index = queue.findIndex(item => item.id === state.noticeApprovalId);
@@ -9386,9 +9443,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function renderSetupGuideContent() {
-    if (desktop) {
-      return el("div", { class: "gb-empty", text: state.transportError || tr("overlay.barOffline") });
-    }
     if (isExtensionContextInvalidated(state.transportError)) {
       const reloadBtn = el(
         "button",
@@ -9426,12 +9480,123 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const win = isWindowsPlatform();
     const step1Cmd = formatInstallCommand({ isWindows: win, extId: isChromium ? extId : "" });
     const sampleProj = sampleProjectPath(win);
+    const canStartTunnel = typeof transport.startTunnel === "function";
+    const canLaunchShared =
+      !canStartTunnel &&
+      typeof transport.launchDesktop === "function" &&
+      Boolean(dash?.capabilities?.launchDesktop);
+    const canApproveInline = typeof transport.approveLink === "function";
 
-    let steps;
+    const buildStartTunnelButton = () => {
+      const startBtn = el("button", {
+        type: "button",
+        class: "gb-btn-primary",
+        "data-action": "start-tunnel",
+        text: tr("overlay.setupStartTunnelBtn"),
+      });
+      startBtn.addEventListener("click", async () => {
+        if (startBtn.disabled) return;
+        startBtn.disabled = true;
+        startBtn.textContent = tr("overlay.setupStartingTunnel");
+        try {
+          const res = canStartTunnel
+            ? await transport.startTunnel()
+            : await transport.launchDesktop();
+          if (res && res.ok === false) throw new Error(res.error || "Failed");
+          if (res && res.error) throw new Error(res.error);
+          // Poll briefly until the shared background service + public tunnel comes online.
+          for (let i = 0; i < 12 && !destroyed; i++) {
+            await new Promise((r) => setTimeout(r, 1200));
+            await refreshAll(true, false);
+            const origin = state.dashboard?.service?.origin || "";
+            if (state.dashboard?.service?.state === "ready" && /^https:\/\//i.test(origin)) {
+              break;
+            }
+          }
+        } catch (err) {
+          showToast(err?.message || String(err), "error");
+        } finally {
+          startBtn.disabled = false;
+          startBtn.textContent = tr("overlay.setupStartTunnelBtn");
+        }
+      });
+      const rowChildren = [startBtn];
+      if (typeof transport.openService === "function") {
+        const svcBtn = el("button", {
+          type: "button",
+          class: "gb-btn-ghost",
+          text: tr("overlay.setupOpenServiceBtn"),
+        });
+        svcBtn.addEventListener("click", () => transport.openService());
+        rowChildren.push(svcBtn);
+      }
+      return el("div", { class: "gb-setup-primary-row" }, rowChildren);
+    };
+
+    const copyTextSafe = async (value) => {
+      if (typeof transport.copyText === "function") {
+        try {
+          await transport.copyText(value);
+          return true;
+        } catch {}
+      }
+      try {
+        await navigator.clipboard.writeText(value);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const renderStepNode = (s) => {
+      const children = [
+        el("div", { class: "gb-setup-head" }, [
+          el("span", { class: "gb-setup-num", text: s.num }),
+          el("span", { class: "gb-setup-title", text: s.title }),
+        ]),
+      ];
+      if (s.cmd) {
+        const copyBtn = el("button", { type: "button", class: "gb-copy-btn", text: tr("overlay.copy") });
+        copyBtn.addEventListener("click", async () => {
+          if (await copyTextSafe(s.cmd)) {
+            copyBtn.textContent = tr("overlay.copied");
+            setTimeout(() => {
+              copyBtn.textContent = tr("overlay.copy");
+            }, 1600);
+          } else {
+            showToast(tr("overlay.copyManual"), "error");
+          }
+        });
+        const actionChildren = [copyBtn];
+        if (s.actionLink?.href) {
+          actionChildren.push(
+            el("a", {
+              class: "gb-setup-link",
+              href: s.actionLink.href,
+              target: "_blank",
+              rel: "noopener noreferrer",
+              text: s.actionLink.label,
+            })
+          );
+        }
+        children.push(
+          el("div", { class: "gb-setup-cmd-row" }, [
+            el("code", { class: "gb-setup-cmd", text: s.cmd }),
+            el("div", { class: "gb-setup-actions" }, actionChildren),
+          ])
+        );
+      }
+      if (s.extraNode) children.push(s.extraNode);
+      return el("div", { class: "gb-setup-step" }, children);
+    };
+
+    let steps = [];
+    let advancedSteps = [];
+    let primaryNode = null;
     let introText;
     let statusHint;
 
-    if (needsPair) {
+    if (svcReady) {
       const origin = dash?.service?.origin || "";
       const hasPublicOrigin = /^https:\/\//i.test(origin);
       introText = hasPublicOrigin
@@ -9440,51 +9605,118 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       statusHint = hasPublicOrigin
         ? tr("overlay.setupReadyStatus")
         : tr("overlay.setupLocalOnlyStatus");
-      steps = hasPublicOrigin
-        ? [
-            {
-              num: "1",
-              title: tr("overlay.setupStepCopyMcp"),
-              cmd: `${origin.replace(/\/$/, "")}/mcp`,
-              actionLink: {
-                href: GEMINI_CONNECTED_APPS_URL,
-                label: tr("overlay.setupOpenConnectedApps"),
-              },
+      if (hasPublicOrigin) {
+        let pairExtra = null;
+        if (canApproveInline) {
+          const input = el("input", {
+            type: "text",
+            class: "gb-setup-pair-input",
+            placeholder: tr("overlay.setupPairCodePlaceholder"),
+            "aria-label": tr("overlay.setupPairCodePlaceholder"),
+          });
+          const approveBtn = el("button", {
+            type: "button",
+            class: "gb-btn-primary",
+            text: tr("overlay.setupPairApproveBtn"),
+          });
+          const submitPair = async () => {
+            const raw = input.value.trim();
+            if (!raw || approveBtn.disabled) return;
+            approveBtn.disabled = true;
+            approveBtn.textContent = tr("overlay.setupPairApproving");
+            try {
+              const res = await transport.approveLink(raw);
+              if (res && res.ok === false) throw new Error(res.error || "Failed");
+              input.value = "";
+              showToast(tr("overlay.setupPairApproved"), "ok");
+              await refreshAll(true, false);
+            } catch (err) {
+              showToast(err?.message || String(err), "error");
+            } finally {
+              approveBtn.disabled = false;
+              approveBtn.textContent = tr("overlay.setupPairApproveBtn");
+            }
+          };
+          approveBtn.addEventListener("click", submitPair);
+          input.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              submitPair();
+            }
+          });
+          pairExtra = el("div", { class: "gb-setup-pair-row" }, [input, approveBtn]);
+        }
+        steps = [
+          {
+            num: "1",
+            title: tr("overlay.setupStepCopyMcp"),
+            cmd: `${origin.replace(/\/$/, "")}/mcp`,
+            actionLink: {
+              href: GEMINI_CONNECTED_APPS_URL,
+              label: tr("overlay.setupOpenConnectedApps"),
             },
-            {
-              num: "2",
-              title: tr("overlay.setupStepPairCode"),
-              cmd: tr("overlay.setupCmdApprove"),
-            },
-          ]
-        : [
-            {
-              num: "1",
-              title: tr("overlay.setupStepTunnelA"),
-              cmd: "gemini-bridge tunnel",
-            },
-            {
-              num: "2",
-              title: tr("overlay.setupStepReverseProxyB"),
-              cmd: tr("overlay.setupCmdServeOrigin"),
-            },
-            {
-              num: "3",
-              title: tr("overlay.setupStepPairCode"),
-              cmd: tr("overlay.setupCmdApprove"),
-            },
+          },
+          {
+            num: "2",
+            title: canApproveInline ? tr("overlay.setupPairDesktopHint") : tr("overlay.setupStepPairCode"),
+            extraNode: pairExtra,
+          },
+        ];
+        if (!canApproveInline) {
+          advancedSteps = [
+            { num: "CLI", title: tr("overlay.setupStepPairCode"), cmd: tr("overlay.setupCmdApprove") },
           ];
+        }
+      } else if (canStartTunnel || canLaunchShared) {
+        primaryNode = buildStartTunnelButton();
+        if (canLaunchShared) {
+          advancedSteps = [
+            { num: "1", title: tr("overlay.setupStepTunnelA"), cmd: "gemini-bridge tunnel" },
+            { num: "B", title: tr("overlay.setupStepReverseProxyB"), cmd: tr("overlay.setupCmdServeOrigin") },
+          ];
+        }
+      } else {
+        steps = [
+          {
+            num: "1",
+            title: tr("overlay.setupStepTunnelA"),
+            cmd: "gemini-bridge tunnel",
+          },
+        ];
+        advancedSteps = [
+          {
+            num: "B",
+            title: tr("overlay.setupStepReverseProxyB"),
+            cmd: tr("overlay.setupCmdServeOrigin"),
+          },
+          {
+            num: "CLI",
+            title: tr("overlay.setupStepPairCode"),
+            cmd: tr("overlay.setupCmdApprove"),
+          },
+        ];
+      }
     } else if (isOfflineOnly) {
-      introText =
-        tr("overlay.setupOfflineDesc");
+      introText = tr("overlay.setupOfflineDesc");
       statusHint = tr("overlay.setupOfflineStatus");
-      steps = [
-        { num: "1", title: tr("overlay.setupOfflineStep1"), cmd: "gemini-bridge tunnel" },
-        { num: "2", title: tr("overlay.setupOfflineStep2"), cmd: "gemini-bridge serve" },
-      ];
+      if (canStartTunnel || canLaunchShared) {
+        primaryNode = buildStartTunnelButton();
+        if (canLaunchShared) {
+          advancedSteps = [
+            { num: "1", title: tr("overlay.setupOfflineStep1"), cmd: "gemini-bridge tunnel" },
+            { num: "2", title: tr("overlay.setupOfflineStep2"), cmd: "gemini-bridge serve" },
+          ];
+        }
+      } else {
+        steps = [
+          { num: "1", title: tr("overlay.setupOfflineStep1"), cmd: "gemini-bridge tunnel" },
+        ];
+        advancedSteps = [
+          { num: "2", title: tr("overlay.setupOfflineStep2"), cmd: "gemini-bridge serve" },
+        ];
+      }
     } else {
-      introText =
-        tr("overlay.setupNotInstalledDesc");
+      introText = tr("overlay.setupNotInstalledDesc");
       statusHint = state.transportError || tr("overlay.setupNotInstalledStatus");
       steps = [
         { num: "1", title: tr("overlay.setupNotInstalledStep1"), cmd: step1Cmd },
@@ -9500,46 +9732,64 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }),
     ]);
 
-    const list = el("div", { class: "gb-setup-list" });
-    for (const s of steps) {
-      const copyBtn = el("button", { type: "button", class: "gb-copy-btn", text: tr("overlay.copy") });
-      copyBtn.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(s.cmd);
-          copyBtn.textContent = tr("overlay.copied");
-          setTimeout(() => {
-            copyBtn.textContent = tr("overlay.copy");
-          }, 1600);
-        } catch {
-          showToast(tr("overlay.copyManual"), "error");
+    if (primaryNode) wrap.append(primaryNode);
+
+    if (steps.length > 0) {
+      const list = el("div", { class: "gb-setup-list" });
+      for (const s of steps) list.append(renderStepNode(s));
+      wrap.append(list);
+    }
+
+    if (svcReady) {
+      const nameInput = el("input", {
+        type: "text",
+        class: "gb-setup-pair-input",
+        value: state.connectorNameDraft,
+        placeholder: tr("overlay.connNamePlaceholder", { name: defaultConnectorName }),
+        "aria-label": tr("overlay.connNameAria"),
+        "data-field": "setup-connector-name",
+      });
+      nameInput.addEventListener("input", () => {
+        state.connectorNameDraft = nameInput.value;
+      });
+      const saveName = () => {
+        const next = normalizeConnectorName(nameInput.value);
+        setConnectorName(next);
+        showToast(tr("overlay.connNameSaved", { name: effectiveConnectorName() }), "ok");
+        renderAll();
+      };
+      nameInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          saveName();
         }
       });
-      const actionChildren = [copyBtn];
-      if (s.actionLink?.href) {
-        actionChildren.push(
-          el("a", {
-            class: "gb-setup-link",
-            href: s.actionLink.href,
-            target: "_blank",
-            rel: "noopener noreferrer",
-            text: s.actionLink.label,
-          })
-        );
-      }
-      list.append(
+      const nameSaveBtn = el("button", {
+        type: "button",
+        class: "gb-btn-ghost",
+        text: tr("overlay.save"),
+      });
+      nameSaveBtn.addEventListener("click", saveName);
+      wrap.append(
         el("div", { class: "gb-setup-step" }, [
           el("div", { class: "gb-setup-head" }, [
-            el("span", { class: "gb-setup-num", text: s.num }),
-            el("span", { class: "gb-setup-title", text: s.title }),
+            el("span", { class: "gb-setup-title", text: tr("overlay.connNameBoxTitle") }),
           ]),
-          el("div", { class: "gb-setup-cmd-row" }, [
-            el("code", { class: "gb-setup-cmd", text: s.cmd }),
-            el("div", { class: "gb-setup-actions" }, actionChildren),
-          ]),
+          el("div", { class: "gb-setup-pair-row" }, [nameInput, nameSaveBtn]),
         ])
       );
     }
-    wrap.append(list);
+
+    if (advancedSteps.length > 0) {
+      const advList = el("div", { class: "gb-setup-list" });
+      for (const s of advancedSteps) advList.append(renderStepNode(s));
+      wrap.append(
+        el("details", { class: "gb-setup-advanced" }, [
+          el("summary", { text: tr("overlay.setupAdvancedSummary") }),
+          advList,
+        ])
+      );
+    }
 
     const retryBtn = el("button", {
       type: "button",
@@ -9619,8 +9869,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       svcReady &&
       state.dashboard?.enforcement === "active" &&
       (state.dashboard?.connections?.length ?? 0) === 0;
-    // 若原先打开着安装/配对引导抽屉，重新检测后已在线且已配对，则自动无缝切到权限设置
-    if (state.drawerTab === "setup" && svcReady && !needsPair) {
+    // 仅在首次未配对打开引导抽屉、且配对刚完成时自动切到权限设置；用户主动重开配对页或重连配对时不得踢回设置
+    if (state.drawerTab === "setup" && svcReady && !needsPair && state.autoExitSetupOnPair) {
+      state.autoExitSetupOnPair = false;
       state.drawerTab = "settings";
     }
     const isSetup = state.drawerTab === "setup";
@@ -9857,6 +10108,39 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     const headActions = [];
     if (isSettings && svcReady && !needsPair) {
+      if (desktop && typeof transport.openService === "function") {
+        const svcBackBtn = el(
+          "button",
+          {
+            type: "button",
+            class: "gb-mini-btn",
+            "data-action": "open-service-drawer",
+            title: tr("overlay.setupOpenServiceBtn"),
+            "aria-label": tr("overlay.setupOpenServiceBtn"),
+          },
+          [svgIcon("cloud", 14)]
+        );
+        svcBackBtn.addEventListener("click", () => transport.openService());
+        headActions.push(svcBackBtn);
+      }
+
+      const repairBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "gb-mini-btn",
+          "data-action": "open-setup-drawer",
+          title: tr("overlay.repairMcp"),
+          "aria-label": tr("overlay.repairMcp"),
+        },
+        [svgIcon("terminal", 14)]
+      );
+      repairBtn.addEventListener("click", () => {
+        state.autoExitSetupOnPair = false;
+        openOrToggleDrawer("setup");
+      });
+      headActions.push(repairBtn);
+
       const recordsSwitchBtn = el(
         "button",
         {
@@ -11753,7 +12037,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           "data-action": "open-setup",
           "data-active": String(state.drawerTab === "setup"),
         },
-        [svgIcon("terminal", 12), el("span", { text: needsPair ? tr(toolbarOnly ? "desktop.waiting" : "overlay.barPairGemini") : tr("overlay.barConnectLocal") })]
+        [svgIcon("terminal", 12), el("span", { text: needsPair ? tr("overlay.barPairGemini") : tr("overlay.barConnectLocal") })]
       );
       guideBtn.addEventListener("click", () => openOrToggleDrawer("setup"));
       midExtras.push(el("span", { class: "gb-bar-sep", "aria-hidden": "true" }), guideBtn);
@@ -11770,6 +12054,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         if (toolbarOnly) {
           const pending = active.find(item => item.status === "pending");
           return transport.openTab(pending ? `approval:${pending.id}` : "records");
+        }
+        if (
+          !desktop &&
+          state.dashboard?.capabilities?.desktopDrawer &&
+          typeof transport.openDesktopTab === "function"
+        ) {
+          const pending = active.find(item => item.status === "pending");
+          Promise.resolve(transport.openDesktopTab(pending ? `approval:${pending.id}` : "records")).catch(() => {});
+          return;
         }
         state.cardMinimized = !state.cardMinimized;
         renderAll();

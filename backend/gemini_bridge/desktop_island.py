@@ -30,6 +30,22 @@ DEFAULT_ANCHOR = (0.5, 0.055)
 compact_bar = lru_cache(maxsize=96)(render_bar)
 
 
+def cursor_pos(gui=None):
+    """Return the cursor position, or None when the desktop denies access (e.g. RDP/UAC)."""
+    if gui is None:
+        import win32gui as gui
+    error = getattr(gui, "error", None)
+    errors = (
+        (error, OSError)
+        if isinstance(error, type) and issubclass(error, BaseException)
+        else (OSError,)
+    )
+    try:
+        return gui.GetCursorPos()
+    except errors:
+        return None
+
+
 def approach(value, goal, elapsed, duration):
     # Reversible, time-based motion; no jumps if the pointer changes direction.
     step = elapsed / duration
@@ -291,7 +307,7 @@ class DesktopIsland:
         self.checked = None
         self.dot_center = None
         self.anchor = DEFAULT_ANCHOR
-        self.enabled = True
+        self.enabled = bool(demo)
         self.native_island = False
         if not demo:
             try:
@@ -299,13 +315,13 @@ class DesktopIsland:
                 x, y = prefs.get("anchor", self.anchor)
                 if 0 <= x <= 1 and 0 <= y <= 1:
                     self.anchor = (x, y)
-                self.enabled = prefs.get("enabled", True) is True
+                self.enabled = prefs.get("enabled", False) is True
                 self.native_island = prefs.get("nativeIsland", False) is True
             except (ValueError, TypeError, AttributeError, OSError):
                 log.warning("Cannot read island preferences")
         self.stopped = threading.Event()
         self.ready = False
-        self.state = (False, True, None, 0)
+        self.state = (False, True, None, 0, True)
         self.last_id = None
         self.hover = self.down = self.drag = None
         self.geometry = self.frame = None
@@ -346,12 +362,17 @@ class DesktopIsland:
     def stop(self):
         self.stopped.set()
 
-    def update(self, online, lang, item=None, count=0):
-        self.state = (online, lang == "zh-CN", item, count)
+    def update(self, online, lang, item=None, count=0, connected=True):
+        self.state = (online, lang == "zh-CN", item, count, bool(connected))
 
     def action(self, key):
-        tab = "settings" if key in ("toggle", "permissions") else key
-        if tab not in ("activity", "notes", "settings") or self.demo or not self.geometry:
+        online, _, _, count, connected = self.state
+        needs_pair = online and not connected and not count and not self.demo
+        if key == "toggle" and (needs_pair or not online):
+            tab = "setup"
+        else:
+            tab = "settings" if key in ("toggle", "permissions") else key
+        if tab not in ("activity", "notes", "settings", "setup") or self.demo or not self.geometry:
             return
         (x, y), scale = self.geometry
         pad = round(PAD * scale)
@@ -393,7 +414,7 @@ class DesktopIsland:
         return (left, top, left + w, top + h), scale
 
     def hit(self, point):
-        if not self.geometry or self.image is None or not getattr(self, "bar_width", 0):
+        if point is None or not self.geometry or self.image is None or not getattr(self, "bar_width", 0):
             return None
         (x, y), _ = self.geometry
         u = (point[0] - x) * (self.bar_width + 2 * PAD) / self.image.width - PAD
@@ -428,21 +449,29 @@ class DesktopIsland:
             return 0
         if msg not in (c.WM_LBUTTONDOWN, c.WM_LBUTTONUP, c.WM_MOUSEMOVE):
             return gui.DefWindowProc(hwnd, msg, wp, lp)
-        point = gui.GetCursorPos()
+        point = cursor_pos(gui)
+        if point is None and self.geometry:
+            (gx, gy), _ = self.geometry
+            point = (
+                gx + ctypes.c_short(lp & 0xFFFF).value,
+                gy + ctypes.c_short(lp >> 16).value,
+            )
         key = self.hit(point)
         if msg == c.WM_LBUTTONDOWN:
-            self.down = (key, self.last_id, point, self.anchor)
-            gui.SetCapture(hwnd)
+            if point is not None:
+                self.down = (key, self.last_id, point, self.anchor)
+                gui.SetCapture(hwnd)
         elif msg == c.WM_MOUSEMOVE and self.down and self.down[0] == "toggle" and wp & c.MK_LBUTTON:
-            _, _, (x, y), (ax, ay) = self.down
-            dx, dy = point[0] - x, point[1] - y
-            if self.drag or abs(dx) + abs(dy) > 5:
-                left, top, right, bottom = self.rect
-                self.drag = True
-                self.anchor = (
-                    max(0, min(1, ax + dx / max(1, right - left))),
-                    max(0, min(1, ay + dy / max(1, bottom - top))),
-                )
+            if point is not None:
+                _, _, (x, y), (ax, ay) = self.down
+                dx, dy = point[0] - x, point[1] - y
+                if self.drag or abs(dx) + abs(dy) > 5:
+                    left, top, right, bottom = self.rect
+                    self.drag = True
+                    self.anchor = (
+                        max(0, min(1, ax + dx / max(1, right - left))),
+                        max(0, min(1, ay + dy / max(1, bottom - top))),
+                    )
         elif msg == c.WM_LBUTTONUP and self.down:
             pressed, identity, _, _ = self.down
             dragged = self.drag
@@ -588,7 +617,8 @@ class DesktopIsland:
             return
         self.departure = None
         rect, scale = target
-        online, zh, item, count = self.state
+        online, zh, item, count, connected = self.state
+        needs_pair = online and not connected and not count and not self.demo
         identity = item and item["id"]
         now = time.monotonic()
         if rect != self.window_rect:
@@ -623,7 +653,7 @@ class DesktopIsland:
         if self.last_id != identity:
             self.last_id = identity
             self.down = None
-        self.hover = self.hit(gui.GetCursorPos())
+        self.hover = self.hit(cursor_pos(gui))
         if self.hover in ("toggle", "permissions"):
             self.hover_until = now + 0.24
         elapsed = (
@@ -663,7 +693,7 @@ class DesktopIsland:
         else:
             y = max(home_y - 10 * scale, y)
         wide = float(
-            bool(count or now < self.hover_until or self.drawer_handle()) and right - left >= WIDE * scale
+            bool(count or needs_pair or now < self.hover_until or self.drawer_handle()) and right - left >= WIDE * scale
         )
         self.reveal = approach(self.reveal, wide, elapsed, 0.34 if wide else 0.30)
         center = (left + (right - left) * self.anchor[0]) / scale
@@ -717,6 +747,7 @@ class DesktopIsland:
                 high,
                 stretch,
                 direction,
+                needs_pair,
             )
         if bar_key != self.bar_key:
             if expansion:

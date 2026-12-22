@@ -1,0 +1,14 @@
+# Wildcard HTTPS requires DNS-01 (e.g., Cloudflare DNS plugin for Caddy) OR
+# placing Caddy behind Cloudflare Proxied wildcard DNS with an Origin Certificate.
+#
+# Option 1 (easiest): Put your domain on Cloudflare DNS, issue a free 15-year
+# Cloudflare Origin Certificate for `relay.example.com` and `*.relay.example.com`,
+# save as ./certs/origin.pem & ./certs/origin.key, and uncomment `tls /certs/origin.pem /certs/origin.key`.
+#
+# Option 2 (direct Let's Encrypt wildcard): Build Caddy with `caddy-dns/cloudflare`
+# and set `tls { dns cloudflare {env.CF_API_TOKEN} }`.
+
+{$RELAY_BASE_DOMAIN}, *.{$RELAY_BASE_DOMAIN} {
+    # tls /certs/origin.pem /certs/origin.key
+    reverse_proxy relay:8080
+}

@@ -759,7 +759,7 @@ def run(directory, args, *, mode=None, on_ready=None, stop_event=None, external_
 
             def publish(url):
                 write_json(runtime, {
-                    "port": port, "origin": url, "nonce": nonce,
+                    "port": port, "origin": url, "nonce": nonce, "pid": os.getpid(),
                     "authMode": auth_mode, "mcpPath": mcp_path,
                 })
                 if on_ready is not None:
@@ -951,13 +951,31 @@ def main(argv=None):
 
             register(directory, args.chrome_id)
         elif args.command == "desktop":
-            from .desktop_ui import run_desktop_companion
+            if sys.platform == "win32" and os.environ.get("GEMINI_BRIDGE_HEADLESS") != "1":
+                args.mode = None
+                args.auth = None
+                args.origin = None
+                args.tunnel_token = None
+                args.port = None
+                args.no_plugins = False
+                args.plugin = None
+                args.enable_power = False
+                args.approval_wait = None
+                args.tunnel_provider = None
+                args.no_autostart = False
+                prior = signal.signal(signal.SIGTERM, terminate)
+                try:
+                    run_app(directory, args)
+                finally:
+                    signal.signal(signal.SIGTERM, prior)
+            else:
+                from .desktop_ui import run_desktop_companion
 
-            run_desktop_companion(
-                directory,
-                use_tray=not args.no_tray,
-                start_hidden=args.start_hidden,
-            )
+                run_desktop_companion(
+                    directory,
+                    use_tray=not args.no_tray,
+                    start_hidden=args.start_hidden,
+                )
         elif args.command == "app":
             prior = signal.signal(signal.SIGTERM, terminate)
             try:
@@ -967,7 +985,13 @@ def main(argv=None):
         elif args.command in ("serve", "tunnel"):
             prior = signal.signal(signal.SIGTERM, terminate)
             try:
-                if args.command == "tunnel":
+                if args.command == "tunnel" and sys.platform == "win32" and os.environ.get("GEMINI_BRIDGE_HEADLESS") != "1":
+                    args.mode = "tunnel"
+                    args.no_autostart = False
+                    args.no_tray = False
+                    args.start_hidden = False
+                    run_app(directory, args)
+                elif args.command == "tunnel":
                     from .desktop_ui import ServiceController
 
                     def announce(url, service, path, auth):

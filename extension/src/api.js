@@ -215,6 +215,8 @@ export const setSessionName = (number, name) => request("session.name", { number
 export const setConnectionName = (cid, name) => request("connections.name", { cid, name });
 export const getServiceCard = async () => (await waitForDesktopApi()).service_card();
 export const setDesktopSecretUrl = (enabled) => request("prefs.setDesktopSecretUrl", { enabled });
+export const launchDesktop = () => request("desktop.launch");
+export const openDesktopTab = (tab) => request("desktop.openTab", { tab });
 export const setLanguage = (lang) =>
   request("prefs.setLanguage", { lang: String(lang ?? "auto") });
 
@@ -255,6 +257,11 @@ export async function setAlwaysOnTop(enabled) {
 export async function openTailscale() {
   const api = await waitForDesktopApi();
   return api.open_tailscale();
+}
+
+export async function startRelayLogin(relayUrl) {
+  const api = await waitForDesktopApi();
+  return api.start_relay_login(String(relayUrl || ""));
 }
 
 export async function openSkillFolder() {

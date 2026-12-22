@@ -150,6 +150,41 @@ class DesktopDrawerTest(unittest.TestCase):
             self.assertIs(motion.capture_ready(Mock(), True), frame)
         self.assertEqual(capture.call_count, 4)
 
+    def test_fit_survives_cursor_access_denied_when_taskbar_hidden(self):
+        import sys
+        import types
+
+        class FakeWinError(Exception):
+            pass
+
+        fake_gui = types.ModuleType("win32gui")
+        fake_gui.error = FakeWinError
+        fake_gui.FindWindow = lambda *_: 0
+        fake_gui.IsWindowVisible = lambda *_: False
+        fake_gui.GetCursorPos = Mock(side_effect=FakeWinError(5, "GetCursorPos", "Access is denied."))
+        fake_gui.SetWindowPos = Mock()
+
+        fake_api = types.ModuleType("win32api")
+        fake_api.MonitorFromPoint = lambda *_: 1
+        fake_api.GetMonitorInfo = lambda *_: {"Work": (0, 0, 1920, 1040)}
+
+        fake_con = types.ModuleType("win32con")
+        fake_con.MONITOR_DEFAULTTONEAREST = 2
+        fake_con.HWND_TOPMOST = -1
+        fake_con.SWP_NOACTIVATE = 16
+
+        host = DrawerHost(Mock())
+        host.hwnd = 10
+        host.owner = "taskbar"
+        host._on_ui = lambda fn: fn()
+        with (
+            patch.dict(sys.modules, {"win32gui": fake_gui, "win32api": fake_api, "win32con": fake_con}),
+            patch("gemini_bridge.desktop_drawer.round_window", return_value=True),
+        ):
+            host.fit(320)
+        self.assertEqual(host.anchor, (0, 0, 0, 0))
+        fake_gui.SetWindowPos.assert_called_once()
+
     @patch.object(motion.time, "sleep")
     @patch.object(motion.time, "perf_counter", side_effect=[0, 1])
     def test_blank_capture_has_a_deadline(self, clock, sleep):

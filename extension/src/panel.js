@@ -16,6 +16,7 @@ import {
   listApprovals,
   openSkillFolder,
   openTailscale,
+  startRelayLogin,
   pickFolderAndAdd,
   removeWorkspace,
   restartDesktopService,
@@ -869,22 +870,30 @@ function syncDesktopFormFromInfo(info, force = false) {
     authMode: info.prefs.authMode === "secret-url" ? "secret-url" : "oauth",
     origin: info.prefs.origin || "",
     tunnelToken: info.prefs.tunnelToken || "",
-    tunnelProvider: info.prefs.tunnelProvider === "tailscale" ? "tailscale" : "cloudflare",
+    tunnelProvider: ["tailscale", "relay"].includes(info.prefs.tunnelProvider) ? info.prefs.tunnelProvider : "cloudflare",
+    relayUrl: info.prefs.relayUrl || "",
+    relayToken: info.prefs.relayToken || "",
     port: info.prefs.port ? String(info.prefs.port) : "",
   };
   state.desktopFormInitialized = true;
   state.desktopFormDirty = false;
   const originEl = $("desktop-origin-input");
   const tokenEl = $("desktop-token-input");
+  const relayUrlEl = $("desktop-relay-url");
+  const relayTokenEl = $("desktop-relay-token");
   const portEl = $("desktop-port-input");
   if (originEl && document.activeElement !== originEl) originEl.value = state.desktopForm.origin;
   if (tokenEl && document.activeElement !== tokenEl) tokenEl.value = state.desktopForm.tunnelToken;
+  if (relayUrlEl && document.activeElement !== relayUrlEl) relayUrlEl.value = state.desktopForm.relayUrl;
+  if (relayTokenEl && document.activeElement !== relayTokenEl) relayTokenEl.value = state.desktopForm.relayToken;
   if (portEl && document.activeElement !== portEl) portEl.value = state.desktopForm.port;
 }
 
 function readDesktopFormConfig() {
   const origin = ($("desktop-origin-input")?.value ?? state.desktopForm.origin ?? "").trim();
   const tunnelToken = ($("desktop-token-input")?.value ?? state.desktopForm.tunnelToken ?? "").trim();
+  const relayUrl = ($("desktop-relay-url")?.value ?? state.desktopForm.relayUrl ?? "").trim();
+  const relayToken = ($("desktop-relay-token")?.value ?? state.desktopForm.relayToken ?? "").trim();
   const portText = ($("desktop-port-input")?.value ?? state.desktopForm.port ?? "").trim();
   const portNum = portText ? Number.parseInt(portText, 10) : null;
   return {
@@ -893,6 +902,8 @@ function readDesktopFormConfig() {
     authMode: state.desktopForm.authMode,
     origin,
     tunnelToken,
+    relayUrl,
+    relayToken,
     port: Number.isFinite(portNum) ? portNum : null,
   };
 }
@@ -980,12 +991,15 @@ function renderDesktopBar() {
   if (provider) {
     const tunnel = state.desktopForm.mode === "tunnel";
     const funnel = tunnel && state.desktopForm.tunnelProvider === "tailscale";
+    const relay = tunnel && state.desktopForm.tunnelProvider === "relay";
     provider.value = state.desktopForm.tunnelProvider;
     provider.disabled = state.desktopServiceBusy;
     $("desktop-provider-row").hidden = !tunnel;
+    const relayRow = $("desktop-relay-row");
+    if (relayRow) relayRow.hidden = !relay;
     $("desktop-tailscale-note").hidden = !funnel;
-    $("desktop-origin-input").hidden = funnel;
-    $("desktop-token-input").hidden = !tunnel || funnel;
+    $("desktop-origin-input").hidden = funnel || relay;
+    $("desktop-token-input").hidden = !tunnel || funnel || relay;
     const action = $("desktop-tailscale-open");
     action.hidden = !funnel || !info?.tailscaleAction;
     action.textContent = t(info?.tailscaleAction === "install" ? "desktop.funnelInstall" : "desktop.funnelAuthorize");
@@ -1114,7 +1128,12 @@ function renderConnectionOverview(info, lifecycle, label) {
   const ready = running && Boolean(info.mcpEndpoint);
   const canPair = ready && info.authMode === "oauth";
   const pending = canPair && info.pendingLinks > 0;
-  const provider = info?.prefs?.tunnelProvider === "tailscale" ? "Tailscale Funnel" : "Cloudflare";
+  const provider =
+    info?.prefs?.tunnelProvider === "tailscale"
+      ? "Tailscale Funnel"
+      : info?.prefs?.tunnelProvider === "relay"
+        ? t("desktop.relayProvider")
+        : "Cloudflare";
   const warning = info?.tunnelWarning || info?.startupError || "";
   const connected = ready && info.connected;
   const action = info?.tailscaleAction;
@@ -1395,6 +1414,27 @@ function setupServiceControls(refreshService = refreshAll) {
     state.desktopForm.tunnelProvider = event.target.value;
     state.desktopFormDirty = true;
     renderDesktopBar();
+  });
+  $("desktop-relay-url")?.addEventListener("input", () => {
+    state.desktopFormDirty = true;
+  });
+  $("desktop-relay-token")?.addEventListener("input", () => {
+    state.desktopFormDirty = true;
+  });
+  $("desktop-relay-login")?.addEventListener("click", async () => {
+    const url = ($("desktop-relay-url")?.value || "").trim();
+    if (!url) {
+      showToast(t("desktop.relayUrlRequired"), "error");
+      $("desktop-relay-url")?.focus();
+      return;
+    }
+    try {
+      const res = await startRelayLogin(url);
+      if (res && res.ok === false) throw new Error(res.error || "Failed");
+      showToast(t("desktop.relayLoginOpened"), "ok");
+    } catch (err) {
+      showToast(err?.message || String(err), "error");
+    }
   });
   $("desktop-tailscale-open")?.addEventListener("click", async () => {
     if (!await openTailscale().catch(() => false)) showToast(t("desktop.funnelOpenFailed"), "error");

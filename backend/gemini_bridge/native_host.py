@@ -88,6 +88,13 @@ def dashboard(directory, store, instance, service, chat_path=None):
         capabilities["ownerNoteScopes"] = True
         capabilities["progressUpdates"] = True
     capabilities["uiLanguage"] = True
+    capabilities["launchDesktop"] = True
+    if sys.platform == "win32":
+        from .desktop_ui import SingleInstanceGuard
+
+        capabilities["desktopDrawer"] = SingleInstanceGuard.is_running(directory)
+    else:
+        capabilities["desktopDrawer"] = False
     # Only expose the preference. The endpoint, URL secret and tunnel token stay local.
     if sys.platform == "win32":
         prefs = read_json(directory / "desktop_prefs.json", {})
@@ -146,6 +153,8 @@ def dispatch(request, directory=None):
             "prefs.setDesktopSecretUrl": {"enabled"},
             "notify.send": {"title", "message"},
             "access.setDriveRoots": {"allowed"},
+            "desktop.launch": set(),
+            "desktop.openTab": {"tab"},
         }
         op = request.get("op")
         if not isinstance(op, str) or op not in fields:
@@ -169,6 +178,22 @@ def dispatch(request, directory=None):
         if op == "notify.send":
             return {"v": 1, "ok": True, "data": _send_desktop_notification(request["title"], request["message"])}
         instance, service = health(directory)
+        if op == "desktop.launch":
+            if instance and str(service.get("origin") or "").lower().startswith("https://"):
+                return {"v": 1, "ok": True, "data": {"launched": False, "alreadyRunning": True}}
+            return {"v": 1, "ok": True, "data": _launch_desktop_app(directory)}
+        if op == "desktop.openTab":
+            tab = request.get("tab")
+            if not isinstance(tab, str) or not tab or len(tab) > 128:
+                return error("invalid_request", t("native.invalid_fields", directory=directory))
+            if sys.platform != "win32":
+                return {"v": 1, "ok": True, "data": {"opened": False}}
+            from .desktop_ui import SingleInstanceGuard
+
+            if not SingleInstanceGuard.is_running(directory):
+                return {"v": 1, "ok": True, "data": {"opened": False}}
+            SingleInstanceGuard(directory).signal_existing(tab=tab)
+            return {"v": 1, "ok": True, "data": {"opened": True, "tab": tab}}
         path = directory / "control.sqlite3"
         store = Store(path, note_instance=instance) if instance and path.is_file() else None
         if op == "dashboard.get":
@@ -293,6 +318,41 @@ def _send_desktop_notification(title, message):
     except (OSError, subprocess.SubprocessError):
         return {"sent": False, "backend": "osascript_failed"}
     return {"sent": True, "backend": "osascript"}
+
+
+def _launch_desktop_app(directory):
+    import os
+    from pathlib import Path
+
+    exe = Path(sys.executable)
+    if sys.platform == "win32" and exe.name.lower() == "python.exe":
+        pythonw = exe.with_name("pythonw.exe")
+        if pythonw.is_file():
+            exe = pythonw
+    cmd = [str(exe), "-m", "gemini_bridge", "app", "--mode", "tunnel", "--start-hidden"]
+    env = os.environ.copy()
+    if directory is not None:
+        env["GEMINI_BRIDGE_STATE_DIR"] = str(directory)
+    kwargs = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+        "env": env,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen(cmd, **kwargs)
+    except OSError as exc:
+        return {"launched": False, "alreadyRunning": False, "error": str(exc)}
+    return {"launched": True, "alreadyRunning": False}
 
 
 def error(code, message):

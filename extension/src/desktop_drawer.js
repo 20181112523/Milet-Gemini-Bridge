@@ -70,12 +70,20 @@ export function mountDrawer(service) {
     setDesktopSecretUrl: api.setDesktopSecretUrl,
     revealPath: api.revealPath,
     cancelNote: api.cancelNote,
-    openService: () => open("setup"),
+    startTunnel: () => api.restartDesktopService({ mode: "tunnel" }),
+    approveLink: code => api.approveLink(code),
+    copyText: text => api.copyDesktopText(text),
+    openService: () => open("service"),
     closeDrawer,
   };
   const follow = document.getElementById("desktop-follow");
   const close = document.getElementById("desktop-close");
+  const openPerms = document.getElementById("desktop-open-permissions");
   close.addEventListener("click", closeDrawer);
+  if (openPerms) {
+    openPerms.hidden = false;
+    openPerms.addEventListener("click", () => open("settings"));
+  }
   follow.addEventListener("change", async () => {
     follow.checked = await window.pywebview.api.set_island_enabled(follow.checked);
   });
@@ -143,7 +151,7 @@ export function mountDrawer(service) {
   function open(tab) {
     window.__bridgeTab = tab;
     const approval = tab.startsWith("approval:");
-    const management = tab === "service" || tab === "setup";
+    const management = tab === "service";
     const mode = /^(name|session):/.test(tab) ? "name" : management ? "service" : approval ? "review" : "island";
     if (mode !== root.dataset.drawer) suspend();
     root.dataset.drawer = mode;
@@ -155,16 +163,16 @@ export function mountDrawer(service) {
       size.observe(service.section);
       clearInterval(timer);
       timer = setInterval(refreshService, 1500);
-      refreshService().then(() => {
-        if (window.__bridgeTab === "setup") document.getElementById("desktop-pair-input").focus();
-      });
+      refreshService();
     } else {
       if (!overlay) {
         overlay = mountGeminiBridgeOverlay({ transport: { ...desktopTransport(), ...transport, reviewOnly: approval }, theme: theme() });
         document.querySelectorAll("[data-gemini-bridge-host]").forEach(node => size.observe(node));
       }
-      overlay.openDrawer(tab === "activity" ? "records" : tab === "notes" ? "notes" : "settings",
-        approval ? tab.slice("approval:".length) : null);
+      overlay.openDrawer(
+        tab === "setup" ? "setup" : tab === "activity" ? "records" : tab === "notes" ? "notes" : "settings",
+        approval ? tab.slice("approval:".length) : null
+      );
     }
     document.scrollingElement.scrollTop = 0;
   }

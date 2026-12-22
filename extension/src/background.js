@@ -21,6 +21,8 @@ import {
   setSessionName,
   setConnectionName,
   setDesktopSecretUrl,
+  launchDesktop,
+  openDesktopTab,
   setLanguage,
   setSessionMode,
   setSessionProject,
@@ -347,6 +349,10 @@ async function handleOperation(message, sender) {
       return setConnectionName(message.cid, message.name);
     case "prefs.setDesktopSecretUrl":
       return setDesktopSecretUrl(message.enabled);
+    case "desktop.launch":
+      return launchDesktop();
+    case "desktop.openTab":
+      return openDesktopTab(message.tab);
     case "prefs.setLanguage":
       return setLanguage(message.lang);
     case "access.setDriveRoots":
