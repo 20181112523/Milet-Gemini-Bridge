@@ -184,9 +184,20 @@ class DrawerHost:
             rect = x, min(max(anchor[3] - h, work[1] + pad), work[3] - pad - h), w, h
         def position():
             gui.SetWindowPos(hwnd, c.HWND_TOPMOST, *rect, c.SWP_NOACTIVATE)
-            clip = (rect[2], rect[3], round(18 * scale))
-            if clip != self.clip and round_window(hwnd, *clip):
-                self.clip = clip
+            # Prefer Windows 11 native anti-aliased DWM rounded corners (DWMWCP_ROUND=2);
+            # fall back to GDI region clipping only if DWM corner preference is unsupported (Win10).
+            pref = ctypes.c_int(2)
+            dwm_ok = False
+            try:
+                dwm_ok = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    ctypes.c_void_p(hwnd), 33, ctypes.byref(pref), ctypes.sizeof(pref)
+                ) == 0
+            except Exception:
+                dwm_ok = False
+            if not dwm_ok:
+                clip = (rect[2], rect[3], round(10 * scale))
+                if clip != self.clip and round_window(hwnd, *clip):
+                    self.clip = clip
 
         self._on_ui(position)
         if self.glass_visible:
