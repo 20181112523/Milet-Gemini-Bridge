@@ -8,7 +8,7 @@ import os
 import threading
 import time
 
-from .desktop_island import load_automation, paint_layer
+from .desktop_island import cursor_pos, load_automation, paint_layer
 from .native_glass import Backdrop
 from .island_motion import motion
 from .island_view import DARK, LIGHT, PAD, box, shell, text
@@ -741,7 +741,9 @@ class TaskbarButton:
                     down = bool(user.GetAsyncKeyState(c.VK_LBUTTON) & 0x8000)
                     if down and not mouse_down:
                         try:
-                            self.on_outside_press(gui.GetCursorPos())
+                            point = cursor_pos(gui)
+                            if point is not None:
+                                self.on_outside_press(point)
                         except gui.error:
                             log.debug("Window disappeared during outside click", exc_info=True)
                     mouse_down = down
@@ -761,7 +763,7 @@ class TaskbarButton:
                         visible = not (left <= x and t <= y and r >= x2 and b >= y2)
                     visible = visible and self.monitor[1] <= pos[1] <= self.monitor[3] - size[1]
                 if visible:
-                    mx, my = gui.GetCursorPos()
+                    pointer = cursor_pos(gui)
                     activity = self.activity
                     online, count = self.state
                     details = activity or (self.issue if not count else None)
@@ -775,8 +777,10 @@ class TaskbarButton:
                         label, status = ("等待连接" if zh else "Waiting"), "waiting"
                         content = (label, status, *content[2:])
                     available = max(0, (pos[0] - apps) / scale - 6) if size[0] > size[1] else 0
-                    hover = (
-                        pos[0] - reveal * scale <= mx < pos[0] + size[0] and pos[1] <= my < pos[1] + size[1]
+                    hover = bool(
+                        pointer
+                        and pos[0] - reveal * scale <= pointer[0] < pos[0] + size[0]
+                        and pos[1] <= pointer[1] < pos[1] + size[1]
                     )
                     idle = not details and not count and not self.pinned and not self.peek.progress
                     target = float(hover and idle and enabled.value)
@@ -844,7 +848,7 @@ class TaskbarButton:
                             (online, count),
                             zh,
                             details,
-                            (mx, my),
+                            pointer,
                         )
                     if frame != (key, pos):
                         if not (status or outgoing or hover or self.pinned or amount or delta) and glow == 1:

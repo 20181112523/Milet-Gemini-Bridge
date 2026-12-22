@@ -668,9 +668,39 @@ class Store(NoteRouting):
 
     def sync_links(self, instance, links):
         with self.tx() as db:
+            prev_cids = [
+                r[0] for r in db.execute("SELECT cid FROM current_links WHERE instance=?", (instance,)).fetchall()
+            ]
             db.execute("DELETE FROM current_links WHERE instance=?", (instance,))
             db.executemany("INSERT OR REPLACE INTO connections VALUES (?,?)", links.items())
             db.executemany("INSERT INTO current_links VALUES (?,?)", ((instance, cid) for cid in links))
+            # When re-pairing replaces a single previous connection, carry over its project policies seamlessly.
+            if len(links) == 1:
+                new_cid = next(iter(links))
+                has_policy = db.execute("SELECT 1 FROM policies WHERE cid=? LIMIT 1", (new_cid,)).fetchone()
+                if not has_policy:
+                    old_candidates = [c for c in prev_cids if c != new_cid]
+                    if not old_candidates:
+                        old_candidates = [
+                            r[0]
+                            for r in db.execute(
+                                "SELECT DISTINCT cid FROM policies WHERE cid<>? ORDER BY rowid DESC LIMIT 1",
+                                (new_cid,),
+                            ).fetchall()
+                        ]
+                    for old_cid in old_candidates:
+                        rows = db.execute(
+                            "SELECT project, revision, data FROM policies WHERE cid=?", (old_cid,)
+                        ).fetchall()
+                        if rows:
+                            for project, revision, data in rows:
+                                parsed = json.loads(data)
+                                parsed["connectionId"] = new_cid
+                                db.execute(
+                                    "INSERT OR IGNORE INTO policies(cid, project, revision, data) VALUES (?,?,?,?)",
+                                    (new_cid, project, revision, json.dumps(parsed, ensure_ascii=False)),
+                                )
+                            break
 
     def _validated_name(self, name):
         if not isinstance(name, str) or any(unicodedata.category(ch) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for ch in name):

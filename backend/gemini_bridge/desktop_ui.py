@@ -225,6 +225,8 @@ DEFAULT_DESKTOP_PREFS = {
     "origin": "",
     "tunnelToken": "",
     "tunnelProvider": "cloudflare",
+    "relayUrl": "https://relay.gemini-bridge.bar",
+    "relayToken": "",
     "port": None,
 }
 
@@ -236,6 +238,10 @@ def sanitize_desktop_prefs(raw: dict | None) -> dict:
     auth_mode = src.get("authMode") if src.get("authMode") in ("oauth", "secret-url") else "oauth"
     origin = str(src.get("origin") or "").strip()
     tunnel_token = str(src.get("tunnelToken") or "").strip()
+    relay_url = str(src.get("relayUrl") or "").strip() or "https://relay.gemini-bridge.bar"
+    relay_token = str(src.get("relayToken") or "").strip()
+    provider_raw = src.get("tunnelProvider")
+    provider = provider_raw if provider_raw in ("cloudflare", "tailscale", "relay") else "cloudflare"
     port_raw = src.get("port")
     port = None
     if port_raw not in (None, ""):
@@ -250,7 +256,9 @@ def sanitize_desktop_prefs(raw: dict | None) -> dict:
         "authMode": auth_mode,
         "origin": origin,
         "tunnelToken": tunnel_token,
-        "tunnelProvider": "tailscale" if src.get("tunnelProvider") == "tailscale" else "cloudflare",
+        "tunnelProvider": provider,
+        "relayUrl": relay_url,
+        "relayToken": relay_token,
         "port": port,
     }
 
@@ -504,6 +512,8 @@ class ServiceController:
                 enable_power=self._enable_power,
                 approval_wait=approval_wait,
                 tunnel_provider=tunnel_provider,
+                relay_url=prefs.get("relayUrl") or None,
+                relay_token=prefs.get("relayToken") or None,
             )
 
             def on_ready(origin, service, mcp_path="/mcp", auth_mode="oauth"):
@@ -534,6 +544,19 @@ class ServiceController:
                                               on_ready=on_ready, stop_event=stop_event)
                 except BaseException as exc:
                     if self._lifecycle != "stopping" and not isinstance(exc, KeyboardInterrupt):
+                        # If another healthy instance already holds bridge.lock, attach cleanly instead of failing.
+                        from .native_host import health as probe_health
+
+                        live_origin, _ = probe_health(self.directory)
+                        if live_origin and "instance lock" in str(exc).lower():
+                            rt = read_json(self.directory / "runtime.json", {})
+                            with self._lock:
+                                self._origin = live_origin
+                                self._mcp_path = rt.get("mcpPath") or "/mcp"
+                                self._active_auth = rt.get("authMode") or self._active_auth
+                                self._lifecycle = "running"
+                                self._error = ""
+                            return
                         log_startup_failure(self.directory, exc)
                         with self._lock:
                             self._error = str(exc)
@@ -542,12 +565,12 @@ class ServiceController:
                     if self._lifecycle != "stopping":
                         stop_tunnel_process(self._detach_tunnel())
                     with self._lock:
-                        if self._lifecycle != "error":
+                        if self._lifecycle not in ("error", "running"):
                             self._lifecycle = "stopped"
-                        self._origin = self._mcp_path = self._health_warning = ""
-                        self._retry_until = 0
-                        self._tailscale_link = ""
-                        self._service = None
+                            self._origin = self._mcp_path = self._health_warning = ""
+                            self._retry_until = 0
+                            self._tailscale_link = ""
+                            self._service = None
 
             self._worker = threading.Thread(target=worker, daemon=True)
             self._worker.start()
@@ -567,9 +590,12 @@ class ServiceController:
         fixed = args.origin or os.environ.get("GEMINI_BRIDGE_ORIGIN") or ""
         provider = args.tunnel_provider or os.environ.get("GEMINI_BRIDGE_TUNNEL_PROVIDER") or "cloudflare"
         tailscale = provider == "tailscale"
-        if tailscale:
+        relay = provider == "relay"
+        relay_url = getattr(args, "relay_url", None) or os.environ.get("GEMINI_BRIDGE_RELAY_URL") or ""
+        relay_token = getattr(args, "relay_token", None) or os.environ.get("GEMINI_BRIDGE_RELAY_TOKEN") or ""
+        if tailscale or relay:
             token = fixed = ""
-        quick = not tailscale and not token
+        quick = not tailscale and not relay and not token
         cooldown = QuickTunnelCooldown(self.directory) if quick else None
         delay = RETRY_DELAY
         first_endpoint = None
@@ -581,7 +607,7 @@ class ServiceController:
 
         def target(port):
             nonlocal key
-            key = (port, token, fixed if token else "", provider)
+            key = (port, token, fixed if token else "", provider, relay_url if relay else "")
             if self._tunnel_proc is not None and self._tunnel_key != key:
                 cli.stop_tunnel_process(self._detach_tunnel())
             return self._tunnel_origin or f"http://127.0.0.1:{port}"
@@ -630,7 +656,11 @@ class ServiceController:
                 self._health_warning = t("desktop.tailscale_starting" if tailscale else "desktop.tunnel_reconnecting",
                                          directory=self.directory)
                 try:
-                    if tailscale:
+                    if relay:
+                        from .relay_client import start_relay_tunnel
+
+                        url, proc = start_relay_tunnel(relay_url, relay_token, key[0], stop_event=stop)
+                    elif tailscale:
                         from .tailscale_funnel import start as start_funnel
 
                         url, proc = start_funnel(key[0], stop, self.directory, tailscale_status)
@@ -941,6 +971,30 @@ class DesktopBridgeApi:
             return False
         return webbrowser.open(link)
 
+    def start_relay_login(self, relay_url: str) -> dict:
+        from .relay_client import start_relay_browser_login
+
+        if self._controller is None:
+            return {"ok": False, "error": t("desktop.standalone_mode", directory=self.directory)}
+        url = str(relay_url or "").strip()
+        if not url:
+            return {"ok": False, "error": "Relay URL is required."}
+
+        def _save_and_connect(base, token, _origin, _slug):
+            prefs = load_desktop_prefs(self.directory)
+            prefs.update(
+                {
+                    "mode": "tunnel",
+                    "tunnelProvider": "relay",
+                    "relayUrl": base,
+                    "relayToken": token,
+                }
+            )
+            save_desktop_prefs(self.directory, prefs)
+            self._controller.restart(prefs)
+
+        return start_relay_browser_login(url, _save_and_connect)
+
     def start_service(self, config: dict | None = None) -> dict:
         if self._controller is None:
             return {"ok": False, "error": t("desktop.standalone_mode", directory=self.directory)}
@@ -1185,10 +1239,28 @@ class SingleInstanceGuard:
         self.acquired = True
         return True
 
-    def signal_existing(self) -> None:
+    @classmethod
+    def is_running(cls, directory: Path) -> bool:
+        if sys.platform != "win32":
+            return False
+        import ctypes
+        import hashlib
+
+        tag = hashlib.sha256(str(directory.resolve()).lower().encode("utf-8")).hexdigest()[:16]
+        mutex_name = f"Local\\GeminiBridgeDesktopApp_{tag}"
+        kernel32 = _win32_kernel32()
+        SYNCHRONIZE = 0x00100000
+        handle = kernel32.OpenMutexW(SYNCHRONIZE, False, mutex_name)
+        if handle:
+            kernel32.CloseHandle(handle)
+            return True
+        return False
+
+    def signal_existing(self, tab: str | None = None) -> None:
         try:
             self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            self.wakeup_file.write_text(str(time.time()), encoding="utf-8")
+            payload = f"tab:{tab}" if tab else str(time.time())
+            self.wakeup_file.write_text(payload, encoding="utf-8")
         except OSError:
             pass
 
@@ -1269,11 +1341,17 @@ class ApprovalWatcher:
             return
         wake = self.directory / "desktop_wakeup"
         if wake.is_file():
+            raw = ""
             try:
+                raw = wake.read_text(encoding="utf-8").strip()
                 wake.unlink(missing_ok=True)
             except OSError:
                 pass
-            self.on_wakeup()
+            tab = raw[4:] if raw.startswith("tab:") and len(raw) > 4 else None
+            try:
+                self.on_wakeup(tab)
+            except TypeError:
+                self.on_wakeup()
 
     def _loop(self) -> None:
         while not self._stop.wait(self.interval):
@@ -1564,7 +1642,7 @@ def run_desktop_companion(
         taskbar.connected = online and activity.connected
         project = read_json(directory / "projects.json", {}).get("default") or ""
         island.chat_info = (project, (taskbar.activity or {}).get("label", ""))
-        island.update(online, lang, item, len(pending))
+        island.update(online, lang, item, len(pending), connected=taskbar.connected)
         links = set()
         if online and runtime.get("authMode", "oauth") == "oauth":
             try:
@@ -1585,7 +1663,11 @@ def run_desktop_companion(
         directory,
         on_new_pending=pending_arrived,
         on_all_cleared=clear_temp_top,
-        on_wakeup=lambda: show_window(focus_approvals=False, force_top=False),
+        on_wakeup=lambda tab=None: show_window(
+            focus_approvals=bool(tab and tab.startswith("approval:")),
+            force_top=False,
+            tab=tab,
+        ),
         on_tick=tick,
         interval=0.35 if island else 0.8,
     )
@@ -1714,7 +1796,12 @@ def run_desktop_companion(
         )
         api.attach_window(window)
         if toolbar:
-            toolbar.create(webview, assets.index_url)
+            from .desktop_toolbar import dwm_transparency_available
+
+            if island and island.enabled and not island.native_island and dwm_transparency_available():
+                toolbar.create(webview, assets.index_url)
+            else:
+                toolbar.failed = True
 
         window.events.closing += on_closing
         window.events.loaded += on_page_ready

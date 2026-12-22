@@ -297,3 +297,82 @@ class TaskbarTest(unittest.TestCase):
             self.assertIsNotNone(restarted)
             self.assertEqual(restarted[-1], 340)
             self.assertEqual(from_handle_calls.count(tl_hwnd), 3)
+
+    def test_taskbar_run_survives_cursor_access_denied(self):
+        class FakeWinError(Exception):
+            pass
+
+        button = TaskbarButton(Mock(), Mock())
+        button.pinned = True
+        button.on_outside_press = Mock()
+
+        fake_gui = types.ModuleType("win32gui")
+        fake_gui.error = FakeWinError
+        fake_gui.WNDCLASS = lambda: SimpleNamespace()
+        fake_gui.LoadCursor = lambda *_: 1
+        fake_gui.RegisterClass = lambda *_: 1
+        fake_gui.CreateWindowEx = lambda *_: 101
+        fake_gui.DestroyWindow = Mock()
+        fake_gui.UnregisterClass = Mock()
+        fake_gui.PumpWaitingMessages = lambda: 0
+        fake_gui.GetForegroundWindow = lambda: 0
+        fake_gui.IsWindow = lambda hwnd: hwnd == 10
+        fake_gui.GetWindowRect = lambda hwnd: (0, 1040, 1920, 1080)
+        fake_gui.GetCursorPos = Mock(side_effect=FakeWinError(5, "GetCursorPos", "Access is denied."))
+        fake_gui.IsWindowVisible = lambda _hwnd: True
+        fake_gui.WindowFromPoint = lambda _pt: 101
+        fake_gui.GetAncestor = lambda hwnd, _flag: hwnd
+        fake_gui.SetWindowPos = Mock()
+        fake_gui.ShowWindow = Mock()
+
+        fake_api = types.ModuleType("win32api")
+        fake_api.GetModuleHandle = lambda *_: 1
+
+        fake_con = types.ModuleType("win32con")
+        fake_con.IDC_HAND = 32649
+        fake_con.WS_EX_LAYERED = 0x80000
+        fake_con.WS_EX_TOOLWINDOW = 0x80
+        fake_con.WS_EX_TOPMOST = 0x8
+        fake_con.WS_POPUP = 0x80000000
+        fake_con.SS_NOTIFY = 0x100
+        fake_con.VK_LBUTTON = 0x01
+        fake_con.HWND_TOPMOST = -1
+        fake_con.SWP_NOACTIVATE = 0x10
+        fake_con.SWP_NOSIZE = 0x1
+        fake_con.SWP_SHOWWINDOW = 0x40
+        fake_con.SW_HIDE = 0
+        fake_con.QS_ALLINPUT = 0x04FF
+
+        def stop_on_wait(*_):
+            button.stopped.set()
+            return 0
+
+        fake_user32 = SimpleNamespace(
+            SetThreadDpiAwarenessContext=lambda *_: 0,
+            SystemParametersInfoW=lambda *_: 1,
+            GetAsyncKeyState=lambda *_: 0x8000,
+            IsZoomed=lambda *_: 0,
+            MsgWaitForMultipleObjects=stop_on_wait,
+        )
+        fake_dwmapi = SimpleNamespace(DwmFlush=lambda: 1)
+        fake_ctypes = SimpleNamespace(
+            c_void_p=lambda v: v,
+            c_int=lambda v: SimpleNamespace(value=v),
+            byref=lambda v: v,
+            windll=SimpleNamespace(user32=fake_user32, dwmapi=fake_dwmapi),
+        )
+
+        layout = (10, (0, 1040, 1920, 1080), (0, 0, 1920, 1080), ((1600, 1046), (76, 28)), 1.0, True, 400)
+        with (
+            patch.dict(sys.modules, {"win32gui": fake_gui, "win32api": fake_api, "win32con": fake_con}),
+            patch("gemini_bridge.taskbar.ctypes", fake_ctypes),
+            patch("gemini_bridge.taskbar.taskbar_reader", return_value=lambda: layout),
+            patch("gemini_bridge.taskbar.draw_chip", return_value=Mock()),
+            patch("gemini_bridge.taskbar.idle_frame", return_value=Mock()),
+            patch("gemini_bridge.taskbar.paint_layer") as paint,
+        ):
+            button.run()
+
+        paint.assert_called_once()
+        button.fallback.assert_not_called()
+        button.on_outside_press.assert_not_called()

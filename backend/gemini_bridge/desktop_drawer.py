@@ -163,10 +163,14 @@ class DrawerHost:
         hwnd = self.hwnd
         anchor = self.anchor
         if anchor is None:
+            from .desktop_island import cursor_pos
+
             bar = gui.FindWindow(None, "Gemini Bridge Taskbar")
-            anchor = (
-                gui.GetWindowRect(bar) if bar and gui.IsWindowVisible(bar) else (*gui.GetCursorPos(),) * 2
-            )
+            if bar and gui.IsWindowVisible(bar):
+                anchor = gui.GetWindowRect(bar)
+            else:
+                point = cursor_pos(gui) or (0, 0)
+                anchor = (*point,) * 2
             self.anchor = anchor
         monitor = win32api.MonitorFromPoint((anchor[0], anchor[1]), c.MONITOR_DEFAULTTONEAREST)
         work = win32api.GetMonitorInfo(monitor)["Work"]

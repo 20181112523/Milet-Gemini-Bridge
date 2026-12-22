@@ -12,6 +12,7 @@ from gemini_bridge.desktop_island import (
     Shuttle,
     approach,
     composer_dock,
+    cursor_pos,
     sidebar_inset,
 )
 from gemini_bridge.island_view import HEADER, bar_origin, box, contour, placement, render_bar
@@ -337,11 +338,12 @@ class IslandTest(unittest.TestCase):
     def test_preferences_survive_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
             island = DesktopIsland(Path(tmp), None)
+            self.assertFalse(island.enabled)
             island.anchor = (0.7, 0.4)
             island.toggle()
             second = DesktopIsland(Path(tmp), None)
             self.assertEqual(second.anchor, (0.7, 0.4))
-            self.assertFalse(second.enabled)
+            self.assertTrue(second.enabled)
 
     def test_native_control_only_opens_the_shared_drawer(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -355,3 +357,70 @@ class IslandTest(unittest.TestCase):
             open_drawer.assert_not_called()
             island.action("toggle")
             open_drawer.assert_called_once_with(tab="settings", anchor=(124, 224, 348, 292))
+
+            open_drawer.reset_mock()
+            island.update(True, "zh-CN", None, 0, connected=False)
+            island.action("toggle")
+            open_drawer.assert_called_once_with(tab="setup", anchor=(124, 224, 348, 292))
+            img = render_bar(1, 1.0, True, True, False, 0, False, needs_pair=True)
+            self.assertGreater(img.width, 200)
+
+    def test_cursor_pos_access_denied_keeps_native_island_alive_and_clickable(self):
+        import types
+
+        class FakeWinError(Exception):
+            pass
+
+        fake_gui = types.ModuleType("win32gui")
+        fake_gui.error = FakeWinError
+        fake_gui.GetCursorPos = Mock(side_effect=FakeWinError(5, "GetCursorPos", "Access is denied."))
+        fake_gui.GetWindowLong = Mock(return_value=8)
+        fake_gui.SetWindowPos = Mock()
+        fake_gui.SetCapture = Mock()
+        fake_gui.GetCapture = Mock(return_value=10)
+        fake_gui.ReleaseCapture = Mock()
+        fake_gui.DefWindowProc = Mock(return_value=0)
+
+        fake_con = types.ModuleType("win32con")
+        fake_con.GWL_EXSTYLE = -20
+        fake_con.WS_EX_TOPMOST = 8
+        fake_con.HWND_TOPMOST = -1
+        fake_con.SWP_NOACTIVATE = 0x0010
+        fake_con.SWP_NOSIZE = 0x0001
+        fake_con.SWP_SHOWWINDOW = 0x0040
+        fake_con.WM_MOUSEACTIVATE = 0x0021
+        fake_con.WM_NCHITTEST = 0x0084
+        fake_con.WM_CAPTURECHANGED = 0x0215
+        fake_con.WM_RBUTTONUP = 0x0205
+        fake_con.WM_LBUTTONDOWN = 0x0201
+        fake_con.WM_LBUTTONUP = 0x0202
+        fake_con.WM_MOUSEMOVE = 0x0200
+        fake_con.MK_LBUTTON = 0x0001
+
+        self.assertIsNone(cursor_pos(fake_gui))
+        self.assertIsNone(cursor_pos(Mock(GetCursorPos=Mock(side_effect=OSError("Access denied")))))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            open_drawer = Mock()
+            island = DesktopIsland(Path(tmp), open_drawer)
+            island.hwnd = 10
+            island.checked = (42, 7)
+            island.layout_target = (42, 7, 1)
+            island.theme_check = 1e9
+            island.motion = False
+            self.assertIsNone(island.hit(None))
+
+            with (
+                patch.dict(sys.modules, {"win32gui": fake_gui, "win32con": fake_con}),
+                patch("gemini_bridge.desktop_island.paint_layer") as paint,
+            ):
+                island.refresh(((0, 0, 1200, 800), 1))
+                self.assertIsNone(island.hover)
+                self.assertIsNotNone(island.geometry)
+                paint.assert_called_once()
+
+                # Clicking should still work via lParam fallback when GetCursorPos is denied.
+                lp = (30 << 16) | 30
+                island.message(10, fake_con.WM_LBUTTONDOWN, fake_con.MK_LBUTTON, lp)
+                island.message(10, fake_con.WM_LBUTTONUP, 0, lp)
+                open_drawer.assert_called_once()

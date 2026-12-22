@@ -59,10 +59,20 @@
           <span id="desktop-collapse-pending" class="desktop-collapse-pending" hidden>0</span>
         </button>
         <div class="desktop-collapse-actions">
+          <button type="button" class="desktop-link-btn" id="desktop-open-permissions" hidden data-i18n="nav.permissions">权限</button>
           <button type="button" class="desktop-link-btn" id="connection-settings" hidden aria-expanded="false" aria-controls="desktop-bar-body"></button>
           <button id="desktop-quick-copy" class="desktop-chip-btn desktop-quick-copy" type="button" hidden title="复制 MCP 网址" data-i18n="desktop.quickCopy" data-i18n-title="desktop.quickCopyTitle">复制网址</button>
           <button type="button" class="desktop-chip-btn" id="desktop-close">×</button>
           <span id="desktop-bar-toggle-label" class="desktop-collapse-hint" aria-hidden="true" data-i18n="desktop.collapse">收起</span>
+        </div>
+      </div>
+
+      <div id="desktop-whats-new" class="desktop-note" hidden style="margin-bottom:10px;padding:10px 12px;border-radius:10px;border:1px solid var(--border-strong);background:var(--bg-elev);">
+        <div id="desktop-whats-new-title" style="font-weight:600;margin-bottom:4px;" data-i18n="desktop.whatsNewTitle">更新提示</div>
+        <div id="desktop-whats-new-body" style="line-height:1.55;margin-bottom:8px;"></div>
+        <div class="desktop-row" style="gap:8px;">
+          <button type="button" id="desktop-whats-new-relay" class="desktop-btn primary" hidden data-i18n="desktop.whatsNewTryRelay">去切换固定中转</button>
+          <button type="button" id="desktop-whats-new-dismiss" class="desktop-link-btn" data-i18n="desktop.whatsNewDismiss">知道了</button>
         </div>
       </div>
 
@@ -93,8 +103,16 @@
           <label for="desktop-provider" data-i18n="desktop.provider">公网隧道</label>
           <select id="desktop-provider" class="desktop-input">
             <option value="cloudflare">Cloudflare</option>
+            <option value="relay" data-i18n="desktop.relayProvider">固定中转（Relay）</option>
             <option value="tailscale">Tailscale Funnel</option>
           </select>
+        </div>
+        <div id="desktop-relay-row" class="desktop-adv-grid" hidden>
+          <div class="desktop-row">
+            <input id="desktop-relay-url" class="desktop-input" type="text" placeholder="中转服务器地址（如 https://relay.example.com）" aria-label="中转服务器地址" data-i18n-placeholder="desktop.relayUrlPlaceholder" data-i18n-aria-label="desktop.relayUrlAria">
+            <button id="desktop-relay-login" class="desktop-btn primary" type="button" data-i18n="desktop.relayGoogleLogin">获取</button>
+          </div>
+          <input id="desktop-relay-token" class="desktop-input" type="password" placeholder="中转密钥（登录自动填入，或手动粘贴 gbr_...）" aria-label="中转密钥" data-i18n-placeholder="desktop.relayTokenPlaceholder" data-i18n-aria-label="desktop.relayTokenAria">
         </div>
         <div id="desktop-tailscale-note" class="desktop-note" hidden>
           <span data-i18n="desktop.funnelNote">请在 Tailscale 客户端登录。启动后，Funnel 会通过公网 HTTPS 提供本机 MCP 服务。</span>

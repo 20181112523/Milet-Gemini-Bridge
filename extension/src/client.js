@@ -186,6 +186,11 @@ export async function openTailscale() {
   return IS_DESKTOP && realApi.openTailscale();
 }
 
+export async function startRelayLogin(relayUrl) {
+  if (!IS_DESKTOP) return { ok: false, error: "仅独立桌面伴侣支持此操作" };
+  return realApi.startRelayLogin(relayUrl);
+}
+
 export async function openSkillFolder() {
   if (!IS_DESKTOP) return { ok: false };
   return realApi.openSkillFolder();

@@ -201,7 +201,20 @@ def bar_origin(position, size, reveal, stretch, direction):
     return position[0] + round(size[0] * u), position[1] + round(size[1] / 2)
 
 
-def render_bar(scale, reveal, online, zh, demo, count, light, phase=None, high=False, stretch=0, direction=1):
+def render_bar(
+    scale,
+    reveal,
+    online,
+    zh,
+    demo,
+    count,
+    light,
+    phase=None,
+    high=False,
+    stretch=0,
+    direction=1,
+    needs_pair=False,
+):
     from PIL import Image, ImageDraw
 
     ink, sec, _, _, _, blue, ok, warn, danger, _, _ = LIGHT if light else DARK
@@ -215,24 +228,38 @@ def render_bar(scale, reveal, online, zh, demo, count, light, phase=None, high=F
         extra = Image.new("RGBA", im.size)
         layer = ImageDraw.Draw(extra)
         x = offset + base - WIDE
-        dot = (danger if high else blue) if count else ok if online else warn
-        layer.ellipse(box(dot_x - 3, 14, dot_x + 3, 20), fill=dot)
-        label = (
-            (f"{count} 待审批" if zh else f"{count} pending")
-            if count
-            else (
-                ("预览" if zh else "Demo")
-                if demo
-                else ("在线" if zh else "Online")
-                if online
-                else ("离线" if zh else "Offline")
+        if needs_pair and not count and not demo:
+            layer.ellipse(box(dot_x - 3, 14, dot_x + 3, 20), fill=warn)
+            layer.line(box(x + 124, 11, x + 124, 23), fill=sec, width=2)
+            pill_bg = "#eaf1ff" if light else "#172344"
+            pill_fg = "#275bd6" if light else "#9cc0ff"
+            layer.rounded_rectangle(
+                box(x + 131, 6, x + 216, 28),
+                11 * K,
+                fill=pill_bg,
+                outline=blue,
+                width=K,
             )
-        )
-        text(layer, x + 124, 16, label, 11.5, sec, True, limit=58)
-        layer.line(box(x + 186, 10, x + 186, 24), fill=sec, width=2)
-        for row, knob in [(13, 204), (20, 198)]:
-            layer.line(box(x + 194, row, x + 208, row), fill=sec, width=4)
-            layer.ellipse(box(x + knob - 2, row - 2, x + knob + 2, row + 2), fill=sec)
+            text(layer, x + 173.5, 16.5, "配对 Gemini" if zh else "Pair Gemini", 11, pill_fg, True, center=True)
+        else:
+            dot = (danger if high else blue) if count else ok if online else warn
+            layer.ellipse(box(dot_x - 3, 14, dot_x + 3, 20), fill=dot)
+            label = (
+                (f"{count} 待审批" if zh else f"{count} pending")
+                if count
+                else (
+                    ("预览" if zh else "Demo")
+                    if demo
+                    else ("在线" if zh else "Online")
+                    if online
+                    else ("离线" if zh else "Offline")
+                )
+            )
+            text(layer, x + 124, 16, label, 11.5, sec, True, limit=58)
+            layer.line(box(x + 186, 10, x + 186, 24), fill=sec, width=2)
+            for row, knob in [(13, 204), (20, 198)]:
+                layer.line(box(x + 194, row, x + 208, row), fill=sec, width=4)
+                layer.ellipse(box(x + knob - 2, row - 2, x + knob + 2, row + 2), fill=sec)
         extra.paste((0, 0, 0, 0), (0, 0, round((PAD + offset + 106) * K), extra.height))
         im = Image.blend(im, Image.alpha_composite(im, extra), min(1, (reveal - 0.45) / 0.55))
     return im.resize(
