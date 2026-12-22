@@ -62,14 +62,14 @@ class DrawerHost:
                 x, y, right, bottom = gui.GetWindowRect(self.hwnd)
                 dpi = ctypes.windll.user32.GetDpiForWindow(ctypes.c_void_p(self.hwnd)) or 96
                 self.backdrop.show(
-                    self.hwnd, (x, y), (right - x, bottom - y), 0, round(18 * dpi / 96), desktop_theme()
+                    self.hwnd, (x, y), (right - x, bottom - y), 0, round(8 * dpi / 96), desktop_theme()
                 )
 
             # Win32 requires the creating thread to destroy the blur window.
             self._on_ui(update)
         except Exception:
             log.exception("Could not update drawer backdrop")
-        opacity(self.window, 0.91 if enabled and self.backdrop.hwnd else 1.0)
+        opacity(self.window, 0.88 if enabled and self.backdrop.hwnd else 1.0)
 
     def request(self, tab="settings", anchor=None, owner="menu", toggle=False, origin=None, source=None):
         with self.lock:

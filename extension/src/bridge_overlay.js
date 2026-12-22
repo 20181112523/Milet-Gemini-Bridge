@@ -6115,6 +6115,27 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   topStyle.textContent = OVERLAY_CSS;
   const bottomStyle = document.createElement("style");
   bottomStyle.textContent = OVERLAY_CSS;
+  if (desktop && !toolbarOnly) {
+    topStyle.textContent += `
+      .gb-drawer, .gb-approval, .gb-approval-ring, .gb-approval-body {
+        border-radius: 0 !important;
+        box-shadow: none !important;
+      }
+      .gb-drawer {
+        border: 0 !important;
+        background: transparent !important;
+      }
+      .gb-approval {
+        padding: 0 !important;
+      }
+      .gb-approval-halo, .gb-approval-ring {
+        display: none !important;
+      }
+      .gb-approval-body {
+        background: transparent !important;
+      }
+    `;
+  }
   if (toolbarOnly) {
     bottomHost.style.visibility = "hidden";
     bottomStyle.textContent += `
