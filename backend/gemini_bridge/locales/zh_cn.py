@@ -204,6 +204,7 @@ MESSAGES = {
     "permission.approval_stale": "目标或权限已变化，须重新请求。",
     "permission.approval_too_large": "操作超出审批队列大小限制，请使用传输链接。",
     "permission.authentication_required": "需要已完成身份验证的连接。",
+    "permission.concurrent_mutation_warning": "检测到同会话并发写入/执行，已临时转为本机审批以防后台双路冲突",
     "permission.connection_expired": "连接已过期或被撤销，请重新连接 Gemini Bridge。",
     "permission.connection_revoked": "连接已被撤销。",
     "permission.execution_failed": "已批准的操作执行失败。",

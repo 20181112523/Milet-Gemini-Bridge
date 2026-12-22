@@ -204,6 +204,7 @@ MESSAGES = {
     "permission.approval_stale": "The target or permissions changed. Submit a new request.",
     "permission.approval_too_large": "Operation is too large for the approval queue; use a transfer link.",
     "permission.authentication_required": "An authenticated connection is required.",
+    "permission.concurrent_mutation_warning": "Concurrent write/command detected in this session; requiring approval to prevent shadow dual-run conflicts",
     "permission.connection_expired": "Connection expired or revoked. Reconnect Gemini Bridge.",
     "permission.connection_revoked": "Connection revoked.",
     "permission.execution_failed": "The approved operation failed during execution.",

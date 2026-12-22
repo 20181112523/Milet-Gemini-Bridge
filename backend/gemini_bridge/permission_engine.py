@@ -1,6 +1,7 @@
 """MCP authorization and single-use execution. Owner decisions are local Native Messaging only."""
 
 import asyncio
+from collections import deque
 import contextlib
 import contextvars
 import hashlib
@@ -39,6 +40,9 @@ _PROGRESS_HINT_EXEMPT = frozenset({
     "task_status",
     "power_status",
 })
+_NON_MUTATING_PERMISSIONS = frozenset({"read", "screen"})
+_READ_ONLY_STATUS_TOOLS = frozenset({"command_status", "task_status", "power_status"})
+_MAX_CONCURRENCY_DIAGNOSTICS = 50
 
 
 def resolve_approval_wait_seconds(explicit: float | None = None) -> float:
@@ -63,6 +67,7 @@ class ProtectedMCP(FastMCP):
                 "id": {"type": "string"},
                 "status": {"const": "pending"},
                 "next": {"type": "string"},
+                "reason": {"type": "string"},
             },
         }
         messages = {"type": "array", "items": {"type": "object", "properties": {
@@ -124,6 +129,10 @@ class Permissions:
         self.background_jobs = set()
         self._progress_cadence = {}
         self._progress_lock = threading.Lock()
+        self._mutation_lock = threading.Lock()
+        self._inflight_mutations = {}
+        self._mutation_seq = 0
+        self._concurrency_events = deque(maxlen=_MAX_CONCURRENCY_DIAGNOSTICS)
         self.links = None
         self.sync_links()
         self.store.register_catalog(self.instance, dict(projects.config, plugins=plugins.metadata, capabilities=plugins.capabilities),
@@ -276,6 +285,119 @@ class Permissions:
     @staticmethod
     def _session_cid(cid, session):
         return session["cid"] if session else cid
+
+    @staticmethod
+    def _is_mutating_permissions(permissions) -> bool:
+        return any(perm not in _NON_MUTATING_PERMISSIONS for perm in (permissions or ()))
+
+    @classmethod
+    def _is_mutating_call(cls, scope, name=None) -> bool:
+        if name in _READ_ONLY_STATUS_TOOLS:
+            return False
+        return cls._is_mutating_permissions(getattr(scope, "permissions", ()))
+
+    def _mutation_session_key(self, cid, session):
+        if not isinstance(session, dict):
+            return None
+        token = session.get("token")
+        if not isinstance(token, str) or not token:
+            return None
+        return (self._session_cid(cid, session), token)
+
+    def _active_mutating_approval_tools(self, db, cid, session) -> list[str]:
+        token = session.get("token") if isinstance(session, dict) else None
+        if not isinstance(token, str) or not token:
+            return []
+        self.store.expire(db)
+        now = time.time()
+        rows = db.execute(
+            "SELECT id, instance, cid, action, snapshot, session_token, status, expires FROM approvals "
+            "WHERE instance=? AND status IN ('pending','approved','running') "
+            "AND (status='running' OR expires>?) "
+            "AND (session_token=? OR (session_token IS NULL AND snapshot LIKE ?))",
+            (self.instance, now, token, f"%{token}%"),
+        ).fetchall()
+        tools = []
+        for row in rows:
+            row_token = row["session_token"]
+            snap = None
+            if row["snapshot"]:
+                try:
+                    snap = json.loads(row["snapshot"])
+                except ValueError:
+                    snap = None
+            if row_token is None and isinstance(snap, dict) and isinstance(snap.get("session"), dict):
+                row_token = snap["session"].get("token")
+            if row_token != token:
+                continue
+            if not self.store.approval_accessible(db, row, cid, session=session):
+                continue
+            if row["action"] in _READ_ONLY_STATUS_TOOLS:
+                continue
+            if isinstance(snap, dict) and "permissions" in snap:
+                if not self._is_mutating_permissions(snap.get("permissions")):
+                    continue
+            tools.append(row["action"])
+        return tools
+
+    def _enter_mutation_guard(self, db, cid, name, scope, session):
+        """Atomically check for same-session overlapping mutations and claim an in-flight slot."""
+        session_key = self._mutation_session_key(cid, session)
+        if session_key is None or not self._is_mutating_call(scope, name):
+            return None, None, [], False
+        pending_tools = self._active_mutating_approval_tools(db, cid, session)
+        with self._mutation_lock:
+            inflight = self._inflight_mutations.get(session_key)
+            inflight_tools = list(inflight.values()) if inflight else []
+            self._mutation_seq += 1
+            slot_id = self._mutation_seq
+            if inflight is None:
+                self._inflight_mutations[session_key] = {slot_id: name}
+            else:
+                inflight[slot_id] = name
+        overlap_tools = sorted(set(inflight_tools) | set(pending_tools))
+        return session_key, slot_id, overlap_tools, bool(pending_tools)
+
+    def _leave_mutation_guard(self, session_key, slot_id):
+        if session_key is None or slot_id is None:
+            return
+        with self._mutation_lock:
+            inflight = self._inflight_mutations.get(session_key)
+            if inflight is not None:
+                inflight.pop(slot_id, None)
+                if not inflight:
+                    self._inflight_mutations.pop(session_key, None)
+
+    def _record_concurrency_diagnostic(self, name, overlap_tools, *, escalated, pending_approval):
+        now = time.time()
+        entry = {
+            "timestamp": now,
+            "tool": name,
+            "active_tools": list(overlap_tools),
+            "escalated": bool(escalated),
+            "pending_approval": bool(pending_approval),
+        }
+        with self._mutation_lock:
+            self._concurrency_events.appendleft(entry)
+        logger.warning(
+            "Same-session concurrent mutation detected: tool=%s active_tools=%s escalated=%s pending_approval=%s timestamp=%.3f",
+            name,
+            ",".join(overlap_tools),
+            escalated,
+            pending_approval,
+            now,
+        )
+        trace = getattr(self, "connection_trace", None) or getattr(self, "trace", None)
+        if trace is not None and hasattr(trace, "record"):
+            trace.record(
+                f"{time.strftime('%H:%M:%S', time.localtime(now))} CONCURRENCY {name} "
+                f"overlap={','.join(overlap_tools)} escalated={escalated}"
+            )
+
+    def concurrency_diagnostics(self) -> list[dict[str, Any]]:
+        """Return recent redacted same-session concurrent mutation diagnostics."""
+        with self._mutation_lock:
+            return [dict(item) for item in self._concurrency_events]
 
     def _bound_project(self, session):
         project = session.get("project") if isinstance(session, dict) else None
@@ -475,111 +597,147 @@ class Permissions:
                     str(exc)[:800],
                 )
             raise
-        with self.store.tx() as db:
-            revision, policy = self.store.policy(db, cid, scope.project)
-            cur_sess = self.store.resolve_chat_session(db, cid, session["token"]) if session else None
-            if session and cur_sess is None:
-                raise PermissionError(t("permission.session_expired", lang=lang))
-            if session and cur_sess.get("project") != session.get("project"):
-                raise PermissionError(t("permission.session_changed_retry", lang=lang))
-            session = cur_sess
-            project_mode = scope.mode(policy)
-            mode, session_deny_reason = self.effective_mode(
-                project_mode, scope, session["mode"] if session else None, lang=lang
-            )
-            if mode == "deny":
-                summary = session_deny_reason or self._activity_summary(name, a, scope, lang=lang)
-                self.store.event(db, None, cid, scope.project, name, "denied", summary)
-        if mode == "deny":
-            raise PermissionError(session_deny_reason or t("permission.project_action_denied", lang=lang))
-        if mode == "ask":
-            if len(json.dumps(a)) > 4 * 1024 * 1024:
-                raise ValueError(t("permission.approval_too_large", lang=lang))
-            allow_hints = policy.get("read") == "allow"
-            signature, diff = await asyncio.to_thread(
-                preview, name, a, scope, lang=lang, allow_hints=allow_hints
-            )
-            with self.store.tx() as db:
-                if self.store.policy(db, cid, scope.project)[0] != revision:
-                    raise PermissionError(t("permission.policy_changed_retry", lang=lang))
-                if session:
-                    fresh_sess = self.store.resolve_chat_session(db, cid, session["token"])
-                    if not fresh_sess or fresh_sess["revision"] != session["revision"]:
-                        raise PermissionError(t("permission.session_changed_retry", lang=lang))
-                if interrupted := self.owner_interruption(db, cid, tool, scope, session):
-                    return interrupted
-                snap_payload = {"signature": signature, "permissions": scope.permissions}
-                if session:
-                    snap_payload["session"] = {"token": session["token"], "revision": session["revision"]}
-                    if name == "run_command":
-                        snap_payload["replyNotice"] = approval_notice(a["command"], lang=lang)
-                aid = self.store.enqueue(
-                    db,
-                    self.instance,
-                    cid,
-                    scope.project,
-                    name,
-                    scope.targets,
-                    scope.impact,
-                    diff,
-                    a,
-                    snap_payload,
-                    revision,
-                    project_asks=project_mode == "ask",
-                    display_impact=scope.localized_impact(lang=lang),
-                    lang=lang,
-                )
-                notes = self.store.claim_notes(
-                    db, self._session_cid(cid, session), name, time.time(), session["token"] if session else None
-                )
-            wait_seconds = resolve_approval_wait_seconds(self.approval_wait)
-            final_row = await self._wait_for_approval(cid, aid, wait_seconds, session=session)
-            if final_row and final_row["status"] not in _ACTIVE_APPROVAL_STATES:
-                lang = self.store.language()
-                extra_notes = self.store.claim_pending_notes(
-                    self._session_cid(cid, session), name, session["token"] if session else None
-                )
-                combined_notes = [*(notes or []), *(extra_notes or [])]
-                error_type = PermissionError
-                if final_row["result"]:
-                    with self.store.read_tx() as db:
-                        policy_match = self.store.policy(db, final_row["cid"], final_row["project"])[0] == final_row["revision"]
-                    if policy_match:
-                        original = types.CallToolResult.model_validate_json(final_row["result"])
-                        return self.attach_notes(original, combined_notes)
-                    err_msg = t("permission.project_permissions_changed", lang=lang)
-                elif final_row["status"] == "denied":
-                    err_msg = t("permission.owner_denied", lang=lang)
-                elif final_row["status"] == "failed":
-                    err_msg = t("permission.execution_failed", lang=lang)
-                    error_type = RuntimeError
-                else:
-                    status = t(f"activity.status.{final_row['status']}", lang=lang)
-                    err_msg = t("permission.approval_closed", lang=lang, status=status)
-                if combined_notes:
-                    err_result = types.CallToolResult(
-                        isError=True, content=[types.TextContent(type="text", text=err_msg)]
-                    )
-                    return self.attach_notes(err_result, combined_notes)
-                raise error_type(err_msg)
-            receipt = {"id": aid, "status": "pending", "next": self._text("permission.approval_next")}
-            if notes:
-                receipt["_owner_messages"] = notes
-            return types.CallToolResult(
-                content=[types.TextContent(type="text", text=json.dumps(receipt, ensure_ascii=False))],
-                structuredContent=receipt,
-            )
+        mutation_key = None
+        mutation_slot = None
+        concurrent_tools = []
+        escalated_from_allow = False
+        concurrency_warning = None
         try:
-            result = await self.execute(cid, name, a, scope, revision, session=session)
-        except Exception as exc:
             with self.store.tx() as db:
-                self.store.event(db, None, cid, scope.project, name, "failed", str(exc)[:800])
-            raise
-        with self.store.tx() as db:
-            state, log = self.describe(result)
-            summary = self._activity_summary(name, a, scope, lang=self.store.language())
-            self.store.event(db, None, cid, scope.project, name, state, summary, log)
-        return result
+                revision, policy = self.store.policy(db, cid, scope.project)
+                cur_sess = self.store.resolve_chat_session(db, cid, session["token"]) if session else None
+                if session and cur_sess is None:
+                    raise PermissionError(t("permission.session_expired", lang=lang))
+                if session and cur_sess.get("project") != session.get("project"):
+                    raise PermissionError(t("permission.session_changed_retry", lang=lang))
+                session = cur_sess
+                project_mode = scope.mode(policy)
+                mode, session_deny_reason = self.effective_mode(
+                    project_mode, scope, session["mode"] if session else None, lang=lang
+                )
+                if mode == "deny":
+                    summary = session_deny_reason or self._activity_summary(name, a, scope, lang=lang)
+                    self.store.event(db, None, cid, scope.project, name, "denied", summary)
+                else:
+                    mutation_key, mutation_slot, concurrent_tools, had_pending = self._enter_mutation_guard(
+                        db, cid, name, scope, session
+                    )
+                    if concurrent_tools:
+                        if mode == "allow":
+                            mode = "ask"
+                            escalated_from_allow = True
+                        concurrency_warning = t("permission.concurrent_mutation_warning", lang=lang)
+                        self._record_concurrency_diagnostic(
+                            name,
+                            concurrent_tools,
+                            escalated=escalated_from_allow,
+                            pending_approval=had_pending,
+                        )
+            if mode == "deny":
+                raise PermissionError(session_deny_reason or t("permission.project_action_denied", lang=lang))
+            if mode == "ask":
+                if len(json.dumps(a)) > 4 * 1024 * 1024:
+                    raise ValueError(t("permission.approval_too_large", lang=lang))
+                allow_hints = policy.get("read") == "allow"
+                signature, diff = await asyncio.to_thread(
+                    preview, name, a, scope, lang=lang, allow_hints=allow_hints
+                )
+                with self.store.tx() as db:
+                    if self.store.policy(db, cid, scope.project)[0] != revision:
+                        raise PermissionError(t("permission.policy_changed_retry", lang=lang))
+                    if session:
+                        fresh_sess = self.store.resolve_chat_session(db, cid, session["token"])
+                        if not fresh_sess or fresh_sess["revision"] != session["revision"]:
+                            raise PermissionError(t("permission.session_changed_retry", lang=lang))
+                    if interrupted := self.owner_interruption(db, cid, tool, scope, session):
+                        return interrupted
+                    snap_payload = {"signature": signature, "permissions": scope.permissions}
+                    if session:
+                        snap_payload["session"] = {"token": session["token"], "revision": session["revision"]}
+                        if name == "run_command":
+                            snap_payload["replyNotice"] = approval_notice(a["command"], lang=lang)
+                    if concurrency_warning:
+                        snap_payload["concurrencyWarning"] = concurrency_warning
+                        snap_payload["concurrentTools"] = list(concurrent_tools)
+                        if escalated_from_allow:
+                            snap_payload["concurrentEscalation"] = True
+                    base_impact = scope.localized_impact(lang=lang)
+                    display_impact = (
+                        f"{concurrency_warning} · {base_impact}"[:1800]
+                        if concurrency_warning
+                        else base_impact
+                    )
+                    aid = self.store.enqueue(
+                        db,
+                        self.instance,
+                        cid,
+                        scope.project,
+                        name,
+                        scope.targets,
+                        scope.impact,
+                        diff,
+                        a,
+                        snap_payload,
+                        revision,
+                        project_asks=project_mode == "ask",
+                        display_impact=display_impact,
+                        lang=lang,
+                    )
+                    notes = self.store.claim_notes(
+                        db, self._session_cid(cid, session), name, time.time(), session["token"] if session else None
+                    )
+                wait_seconds = resolve_approval_wait_seconds(self.approval_wait)
+                final_row = await self._wait_for_approval(cid, aid, wait_seconds, session=session)
+                if final_row and final_row["status"] not in _ACTIVE_APPROVAL_STATES:
+                    lang = self.store.language()
+                    extra_notes = self.store.claim_pending_notes(
+                        self._session_cid(cid, session), name, session["token"] if session else None
+                    )
+                    combined_notes = [*(notes or []), *(extra_notes or [])]
+                    error_type = PermissionError
+                    if final_row["result"]:
+                        with self.store.read_tx() as db:
+                            policy_match = self.store.policy(db, final_row["cid"], final_row["project"])[0] == final_row["revision"]
+                        if policy_match:
+                            original = types.CallToolResult.model_validate_json(final_row["result"])
+                            return self.attach_notes(original, combined_notes)
+                        err_msg = t("permission.project_permissions_changed", lang=lang)
+                    elif final_row["status"] == "denied":
+                        err_msg = t("permission.owner_denied", lang=lang)
+                    elif final_row["status"] == "failed":
+                        err_msg = t("permission.execution_failed", lang=lang)
+                        error_type = RuntimeError
+                    else:
+                        status = t(f"activity.status.{final_row['status']}", lang=lang)
+                        err_msg = t("permission.approval_closed", lang=lang, status=status)
+                    if combined_notes:
+                        err_result = types.CallToolResult(
+                            isError=True, content=[types.TextContent(type="text", text=err_msg)]
+                        )
+                        return self.attach_notes(err_result, combined_notes)
+                    raise error_type(err_msg)
+                receipt = {"id": aid, "status": "pending", "next": self._text("permission.approval_next")}
+                if concurrency_warning:
+                    receipt["reason"] = concurrency_warning
+                if notes:
+                    receipt["_owner_messages"] = notes
+                return types.CallToolResult(
+                    content=[types.TextContent(type="text", text=json.dumps(receipt, ensure_ascii=False))],
+                    structuredContent=receipt,
+                )
+            try:
+                result = await self.execute(cid, name, a, scope, revision, session=session)
+            except Exception as exc:
+                with self.store.tx() as db:
+                    self.store.event(db, None, cid, scope.project, name, "failed", str(exc)[:800])
+                raise
+            with self.store.tx() as db:
+                state, log = self.describe(result)
+                summary = self._activity_summary(name, a, scope, lang=self.store.language())
+                self.store.event(db, None, cid, scope.project, name, state, summary, log)
+            return result
+        finally:
+            self._leave_mutation_guard(mutation_key, mutation_slot)
 
     @staticmethod
     def describe(result):
@@ -905,7 +1063,7 @@ class Permissions:
                 decision = None
                 if isinstance(snapshot, dict):
                     decision = snapshot.get("decision")
-                    if decision in ("allow_all", "allow_similar"):
+                    if decision in ("allow_all", "allow_similar") or snapshot.get("concurrentEscalation"):
                         expected_mode = "allow"
                     expected_permissions = tuple(snapshot["permissions"])
                     expected_signature = snapshot["signature"]
