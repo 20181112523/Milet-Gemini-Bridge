@@ -1,11 +1,14 @@
 from contextlib import closing, contextmanager
 import hashlib
 import json
+import os
 import re
 import secrets
 import sqlite3
 import time
 from urllib.parse import urlsplit
+
+from .settings import read_json
 
 from mcp.server.auth.provider import (
     AccessToken, AuthorizationCode, AuthorizationParams, AuthorizeError,
@@ -240,6 +243,20 @@ class OwnerAuth:
         self.put(db, "access", at.token, client_id, 1800, at.model_dump_json())
         return OAuthToken(access_token=access, refresh_token=refresh, expires_in=1800, scope=SCOPE)
 
+    def _multi_connections_enabled(self, db) -> bool:
+        env_val = os.environ.get("GEMINI_BRIDGE_MULTI_CONNECTIONS")
+        if env_val is not None:
+            return env_val.strip().lower() in {"1", "true", "yes", "on"}
+        local_cfg = read_json(self.database.parent / "local_settings.json", {})
+        if isinstance(local_cfg, dict) and isinstance(local_cfg.get("multi_connections"), bool):
+            return local_cfg["multi_connections"]
+        # Preserve multi-connection automatically for existing users who already have >= 2 active links.
+        row = db.execute(
+            "SELECT COUNT(*) FROM records WHERE kind='refresh' AND expiry>? AND json_extract(data,'$.resource')=?",
+            (time.time(), self.resource),
+        ).fetchone()
+        return bool(row and row[0] >= 2)
+
     async def exchange_authorization_code(self, client, authorization_code):
         with self.tx() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -247,11 +264,12 @@ class OwnerAuth:
                                 (authorization_code.code, int(time.time())))
             if not cursor.rowcount:
                 raise TokenError("invalid_grant")
-            # Keep a single active OAuth connection per MCP resource: re-pairing supersedes stale links.
-            db.execute(
-                "DELETE FROM records WHERE kind IN ('refresh', 'access') AND json_extract(data,'$.resource')=?",
-                (self.resource,),
-            )
+            # Keep a single active OAuth connection by default; preserve multi-connection if opted in or already >= 2 active links.
+            if not self._multi_connections_enabled(db):
+                db.execute(
+                    "DELETE FROM records WHERE kind IN ('refresh', 'access') AND json_extract(data,'$.resource')=?",
+                    (self.resource,),
+                )
             return self.issue(db, client.client_id)
 
     async def load_refresh_token(self, client, refresh_token):
