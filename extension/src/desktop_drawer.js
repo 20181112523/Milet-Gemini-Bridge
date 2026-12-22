@@ -210,6 +210,139 @@ export function mountDrawer(service) {
     navDot.title = connected ? t("desktop.connected") : ready ? t("desktop.geminiWaiting") : t("desktop.stopped");
   }
 
+  let openDropdownClose = null;
+  function closeAnyDropdown() {
+    if (openDropdownClose) {
+      const fn = openDropdownClose;
+      openDropdownClose = null;
+      fn();
+    }
+  }
+  document.addEventListener("pointerdown", event => {
+    if (openDropdownClose && !event.target.closest?.(".gb-cselect")) closeAnyDropdown();
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && openDropdownClose) {
+      event.stopPropagation();
+      closeAnyDropdown();
+    }
+  });
+
+  function createCustomSelect({ options, value, ariaLabel, onChange, disabled = false }) {
+    const wrap = document.createElement("div");
+    wrap.className = "gb-cselect";
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "gb-cselect-trigger";
+    trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-expanded", "false");
+    if (ariaLabel) trigger.setAttribute("aria-label", ariaLabel);
+    trigger.disabled = Boolean(disabled);
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "gb-cselect-label";
+    const caret = document.createElement("span");
+    caret.className = "gb-cselect-caret";
+    caret.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+    trigger.append(labelSpan, caret);
+
+    const menu = document.createElement("div");
+    menu.className = "gb-cselect-menu";
+    menu.setAttribute("role", "listbox");
+    menu.hidden = true;
+
+    let currentVal = value;
+    let currentOpts = options;
+
+    function closeMenu() {
+      menu.hidden = true;
+      wrap.dataset.open = "false";
+      trigger.setAttribute("aria-expanded", "false");
+      if (openDropdownClose === closeMenu) openDropdownClose = null;
+    }
+
+    function syncDisplay() {
+      const active = currentOpts.find(o => o.value === currentVal) || currentOpts[0];
+      labelSpan.textContent = active ? active.label : "";
+      menu.replaceChildren();
+      for (const opt of currentOpts) {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = "gb-cselect-option";
+        item.setAttribute("role", "option");
+        const selected = opt.value === currentVal;
+        item.setAttribute("aria-selected", String(selected));
+        item.dataset.selected = String(selected);
+        const text = document.createElement("span");
+        text.textContent = opt.label;
+        const check = document.createElement("span");
+        check.className = "gb-cselect-check";
+        check.innerHTML = selected
+          ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
+          : "";
+        item.append(text, check);
+        item.addEventListener("click", () => {
+          closeMenu();
+          if (opt.value !== currentVal) {
+            currentVal = opt.value;
+            syncDisplay();
+            onChange?.(opt.value);
+          }
+        });
+        menu.append(item);
+      }
+    }
+
+    trigger.addEventListener("click", event => {
+      event.stopPropagation();
+      const willOpen = menu.hidden;
+      closeAnyDropdown();
+      if (willOpen && !trigger.disabled) {
+        menu.hidden = false;
+        wrap.dataset.open = "true";
+        trigger.setAttribute("aria-expanded", "true");
+        openDropdownClose = closeMenu;
+      }
+    });
+
+    wrap.append(trigger, menu);
+    syncDisplay();
+    return {
+      el: wrap,
+      update(nextOpts, nextVal, nextDisabled) {
+        if (nextOpts) currentOpts = nextOpts;
+        if (nextVal !== undefined) currentVal = nextVal;
+        if (nextDisabled !== undefined) trigger.disabled = Boolean(nextDisabled);
+        syncDisplay();
+      },
+    };
+  }
+
+  // 把通道配置里的原生 #desktop-provider 也替换为同款自定义圆角下拉
+  const nativeProvider = document.getElementById("desktop-provider");
+  let providerSelectUi = null;
+  function syncProviderSelectUi() {
+    if (!nativeProvider) return;
+    const opts = Array.from(nativeProvider.options).map(o => ({ value: o.value, label: o.textContent }));
+    if (!providerSelectUi) {
+      nativeProvider.hidden = true;
+      providerSelectUi = createCustomSelect({
+        options: opts,
+        value: nativeProvider.value,
+        ariaLabel: t("desktop.provider"),
+        disabled: nativeProvider.disabled,
+        onChange: next => {
+          nativeProvider.value = next;
+          nativeProvider.dispatchEvent(new Event("change", { bubbles: true }));
+        },
+      });
+      providerSelectUi.el.classList.add("gb-cselect-fill");
+      nativeProvider.insertAdjacentElement("afterend", providerSelectUi.el);
+    } else {
+      providerSelectUi.update(opts, nativeProvider.value, nativeProvider.disabled);
+    }
+  }
+  syncProviderSelectUi();
+
   function makePrefRow(titleText, descText, control) {
     const row = document.createElement("div");
     row.className = "drawer-pref-row";
@@ -253,29 +386,28 @@ export function mountDrawer(service) {
       skillBtn.addEventListener("click", () => api.openSkillFolder().catch(() => {}));
       list.append(makePrefRow(t("drawerNav.skillFolderTitle"), t("drawerNav.skillFolderDesc"), skillBtn));
     } else {
-      const langSel = document.createElement("select");
-      langSel.className = "desktop-input drawer-pref-select";
-      langSel.setAttribute("aria-label", t("lang.toggleAria"));
       const curLang = getLangPref();
-      for (const opt of LANG_OPTIONS) {
-        const o = document.createElement("option");
-        o.value = opt.code;
-        o.textContent = opt.labelKey ? t(opt.labelKey) : opt.label;
-        if (opt.code === curLang) o.selected = true;
-        langSel.append(o);
-      }
-      langSel.addEventListener("change", async () => {
-        const next = langSel.value;
-        setLangPref(next);
-        try {
-          await api.setLanguage(next);
-        } catch {}
-        applyDomI18n();
-        renderNav();
-        renderPrefs(currentSubTab);
-        fit();
+      const langOpts = LANG_OPTIONS.map(opt => ({
+        value: opt.code,
+        label: opt.labelKey ? t(opt.labelKey) : opt.label,
+      }));
+      const langDropdown = createCustomSelect({
+        options: langOpts,
+        value: curLang,
+        ariaLabel: t("lang.toggleAria"),
+        onChange: async next => {
+          setLangPref(next);
+          try {
+            await api.setLanguage(next);
+          } catch {}
+          applyDomI18n();
+          syncProviderSelectUi();
+          renderNav();
+          renderPrefs(currentSubTab);
+          fit();
+        },
       });
-      list.append(makePrefRow(t("drawerNav.langTitle"), t("drawerNav.langDesc"), langSel));
+      list.append(makePrefRow(t("drawerNav.langTitle"), t("drawerNav.langDesc"), langDropdown.el));
 
       const islandLabel = document.createElement("label");
       islandLabel.className = "drawer-pref-switch";
@@ -318,6 +450,7 @@ export function mountDrawer(service) {
     follow.parentElement.hidden = info.islandEnabled == null;
     follow.checked = Boolean(info.islandEnabled);
     service.update(info);
+    syncProviderSelectUi();
     if (root.dataset.drawer === "prefs") {
       renderPrefs(currentSubTab);
     }
@@ -399,6 +532,7 @@ export function mountDrawer(service) {
       nameConnection(tab, ++generation);
     } else if (mode === "service") {
       service.expand(tab === "service:channel");
+      syncProviderSelectUi();
       size.observe(service.section);
       clearInterval(timer);
       timer = setInterval(refreshService, 1500);
