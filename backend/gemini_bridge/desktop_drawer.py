@@ -3,9 +3,7 @@
 import ctypes
 import json
 import logging
-import math
 import threading
-import time
 from .native_glass import Backdrop, round_window
 from .drawer_motion import animate, animations_enabled, opacity
 
@@ -217,63 +215,11 @@ class DrawerHost:
             x = min(max(anchor[2] - w, work[0] + pad), work[2] - pad - w)
             rect = x, min(max(anchor[3] - h, work[1] + pad), work[3] - pad - h), w, h
 
-        # 已经停在目标位置且前端重复上报同一高度时直接忽略，避免逐帧重启缩放动画
-        if self._target_rect == rect and gui.IsWindowVisible(hwnd):
-            cx, cy, cr, cb = gui.GetWindowRect(hwnd)
-            if max(abs(a - b) for a, b in zip((cx, cy, cr - cx, cb - cy), rect)) < 4:
-                return
-
-        can_animate = (
-            self.glass_visible
-            and animations_enabled()
-            and gui.IsWindowVisible(hwnd)
-        )
-        self._target_rect = rect
-        if can_animate:
-            cx, cy, cr, cb = gui.GetWindowRect(hwnd)
-            start = (cx, cy, cr - cx, cb - cy)
-            if max(abs(a - b) for a, b in zip(start, rect)) >= 4:
-                self._resize_gen += 1
-                gen = self._resize_gen
-
-                def glide():
-                    dur = 0.18
-                    t0 = time.perf_counter()
-                    radius = round(8 * scale)
-                    inset = math.ceil(radius * (1 - math.sqrt(0.5))) + 1
-                    while True:
-                        if gen != self._resize_gen or self.owner is None or not self.glass_visible:
-                            return
-                        t = min(1.0, (time.perf_counter() - t0) / dur)
-                        p = 1.0 - (1.0 - t) ** 3
-                        cur = tuple(round(s + (e - s) * p) for s, e in zip(start, rect))
-
-                        def step(box=cur, done=(t >= 1.0)):
-                            if gen != self._resize_gen or self.owner is None:
-                                return
-                            self._apply_rect(hwnd, box, scale)
-                            bhwnd = self.backdrop.hwnd
-                            if bhwnd and gui.IsWindow(bhwnd):
-                                bx, by, bw, bh = box[0] + inset, box[1] + inset, box[2] - 2 * inset, box[3] - 2 * inset
-                                if bw > 0 and bh > 0:
-                                    gui.SetWindowPos(bhwnd, hwnd, bx, by, bw, bh, c.SWP_NOACTIVATE)
-                                    if done:
-                                        round_window(bhwnd, bw, bh, max(0, radius - inset))
-
-                        try:
-                            self._on_ui(step)
-                        except Exception:
-                            return
-                        if t >= 1.0:
-                            if gen == self._resize_gen and self.glass_visible:
-                                self._glass(True)
-                            return
-                        time.sleep(1 / 60)
-
-                threading.Thread(target=glide, daemon=True).start()
-                return
+        if self._target_rect == rect:
+            return
 
         self._resize_gen += 1
+        self._target_rect = rect
         self._on_ui(lambda: self._apply_rect(hwnd, rect, scale))
         if self.glass_visible:
             self._glass(True)
@@ -294,7 +240,6 @@ class DrawerHost:
                 # thread so its resource callbacks can acquire the GIL at startup.
                 self._on_ui(lambda: opacity(self.window, 0.0 if opening else 1.0))
                 self.window.run_js(f"window.__bridgeTab={tab};window.__bridgeOpen?.(window.__bridgeTab)")
-                self.fit(self.height)
                 self.window.show()
                 self.window.restore()
                 if opening and self.anchor:

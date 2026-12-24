@@ -164,40 +164,62 @@ export function mountDrawer(service) {
     return { primary: "permissions", sub: "settings" };
   }
 
+  const primaryButtons = [];
   function renderNav() {
     navClose.setAttribute("aria-label", t("overlay.close"));
-    primaryTabs.replaceChildren();
-    for (const group of NAV_MENU) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "drawer-nav-tab";
-      btn.setAttribute("role", "tab");
-      btn.setAttribute("aria-selected", String(group.id === currentPrimary));
-      btn.dataset.active = String(group.id === currentPrimary);
-      btn.textContent = t(group.labelKey);
-      btn.addEventListener("click", () => {
-        if (group.id === currentPrimary) return;
-        open(group.defaultTab);
-      });
-      primaryTabs.append(btn);
+    if (primaryTabs.childElementCount !== NAV_MENU.length) {
+      primaryTabs.replaceChildren();
+      primaryButtons.length = 0;
+      for (const group of NAV_MENU) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "drawer-nav-tab";
+        btn.setAttribute("role", "tab");
+        btn.addEventListener("click", () => {
+          if (group.id === currentPrimary) return;
+          open(group.defaultTab);
+        });
+        primaryTabs.append(btn);
+        primaryButtons.push(btn);
+      }
     }
+    NAV_MENU.forEach((group, i) => {
+      const btn = primaryButtons[i];
+      const active = group.id === currentPrimary;
+      btn.setAttribute("aria-selected", String(active));
+      btn.dataset.active = String(active);
+      btn.textContent = t(group.labelKey);
+    });
 
     const activeGroup = NAV_MENU.find(g => g.id === currentPrimary) || NAV_MENU[0];
-    navSub.replaceChildren();
-    for (const sub of activeGroup.subs) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "drawer-sub-tab";
-      btn.setAttribute("role", "tab");
-      btn.setAttribute("aria-selected", String(sub.tab === currentSubTab));
-      btn.dataset.active = String(sub.tab === currentSubTab);
-      btn.textContent = t(sub.labelKey);
-      btn.addEventListener("click", () => {
-        if (sub.tab === currentSubTab && window.__bridgeTab === sub.tab) return;
-        open(sub.tab);
+    const subButtons = [...navSub.children];
+    if (subButtons.length !== activeGroup.subs.length) {
+      navSub.replaceChildren();
+      subButtons.length = 0;
+      activeGroup.subs.forEach((_sub, i) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "drawer-sub-tab";
+        btn.setAttribute("role", "tab");
+        btn.dataset.subIndex = String(i);
+        btn.addEventListener("click", () => {
+          const subs = (NAV_MENU.find(g => g.id === currentPrimary) || NAV_MENU[0]).subs;
+          const sub = subs[Number(btn.dataset.subIndex)];
+          if (!sub) return;
+          if (sub.tab === currentSubTab && window.__bridgeTab === sub.tab) return;
+          open(sub.tab);
+        });
+        navSub.append(btn);
+        subButtons.push(btn);
       });
-      navSub.append(btn);
     }
+    activeGroup.subs.forEach((sub, i) => {
+      const btn = subButtons[i];
+      const active = sub.tab === currentSubTab;
+      btn.setAttribute("aria-selected", String(active));
+      btn.dataset.active = String(active);
+      btn.textContent = t(sub.labelKey);
+    });
   }
 
   function updateNavDot(info) {
@@ -564,28 +586,34 @@ export function mountDrawer(service) {
   }
   let lastFitHeight = 0;
   let fitFrame = 0;
-  function fit() {
-    if (!window.pywebview?.api || fitFrame) return;
-    // 合并同一帧内的多次尺寸回调，避免 ResizeObserver ↔ fit_drawer 反馈抖动
-    fitFrame = requestAnimationFrame(() => {
-      fitFrame = 0;
-      if (!window.pywebview?.api) return;
-      const mode = root.dataset.drawer;
-      const navH = nav.hidden ? 0 : nav.offsetHeight;
-      const contentH = mode === "name" ? naming.offsetHeight
-        : mode === "service" ? service.section.offsetHeight
-        : mode === "prefs" ? prefs.offsetHeight
-        : document.querySelector('[data-gemini-bridge-host="top"]')?.offsetHeight || 0;
-      const height = Math.round(navH + contentH);
-      // 高度未发生实质变化时不重复调整原生窗口
-      if (!height || Math.abs(height - lastFitHeight) < 2) return;
-      lastFitHeight = height;
-      try {
-        window.pywebview.api.fit_drawer(height)?.catch?.(() => {});
-      } catch {}
-    });
+  function applyFit() {
+    fitFrame = 0;
+    if (!window.pywebview?.api) return;
+    const mode = root.dataset.drawer;
+    const navH = nav.hidden ? 0 : nav.offsetHeight;
+    const contentH = mode === "name" ? naming.offsetHeight
+      : mode === "service" ? service.section.offsetHeight
+      : mode === "prefs" ? prefs.offsetHeight
+      : document.querySelector('[data-gemini-bridge-host="top"]')?.offsetHeight || 0;
+    const height = Math.round(navH + contentH);
+    // 高度未发生实质变化时不重复调整原生窗口
+    if (!height || Math.abs(height - lastFitHeight) < 2) return;
+    lastFitHeight = height;
+    try {
+      window.pywebview.api.fit_drawer(height)?.catch?.(() => {});
+    } catch {}
   }
-  const size = new ResizeObserver(fit);
+  function fit(immediate = false) {
+    if (!window.pywebview?.api) return;
+    // 合并同一帧内的多次尺寸回调
+    if (immediate) {
+      if (fitFrame) cancelAnimationFrame(fitFrame);
+      applyFit();
+    } else if (!fitFrame) {
+      fitFrame = requestAnimationFrame(applyFit);
+    }
+  }
+  const size = new ResizeObserver(() => fit());
   function suspend() {
     generation++;
     closeAnyDropdown();
@@ -649,7 +677,7 @@ export function mountDrawer(service) {
       }
     }
     document.scrollingElement.scrollTop = 0;
-    fit();
+    fit(true);
   }
   window.__bridgeRefresh = refreshService;
   media.addEventListener("change", () => {
