@@ -16,7 +16,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
+      # This fork uses a SHA-256 Git repository; Actions runners default to SHA-1.
       - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256
 
       - uses: actions/setup-python@v5
         with:
