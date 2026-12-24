@@ -6284,7 +6284,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   bottomRoot.addEventListener("mouseenter", onIslandMouseEnter);
   bottomRoot.addEventListener("mouseleave", onIslandMouseLeave);
 
-  const DEFAULT_REPO_URL = "https://github.com/Sword-New-New/Gemini-Bridge";
+  const DEFAULT_REPO_URL = "https://github.com/20181112523/Milet-Gemini-Bridge";
   const DEFAULT_RELEASES_URL = `${DEFAULT_REPO_URL}/releases/latest`;
   const DISMISSED_UPDATE_KEY = "gemini_bridge_dismissed_update_v1";
 

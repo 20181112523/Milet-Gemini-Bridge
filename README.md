@@ -10,7 +10,7 @@ Zero port-forwarding and zero VPS required: works out of the box with a free **C
 
 ## Paste to Your Local Agent to Install
 
-> Please install the latest official release of https://github.com/Sword-New-New/Gemini-Bridge using its one-click bootstrap script (`scripts/bootstrap.ps1` on Windows, `scripts/bootstrap.sh` on Linux/macOS). Do not ask me to copy a Chrome Extension ID—v0.2.0+ uses a fixed pre-registered ID. Let me pick a test folder and guide me through pairing with Gemini. Set read permissions to allow and write permissions to ask for the test project. Finally, verify with a new file: confirm it does not exist before approval, and can be read back with the expected content only after I click "Allow once". I will handle login and authorization confirmations myself.
+> Please install the latest official release of https://github.com/20181112523/Milet-Gemini-Bridge using its one-click bootstrap script (`scripts/bootstrap.ps1` on Windows, `scripts/bootstrap.sh` on Linux/macOS). Do not ask me to copy a Chrome Extension ID—v0.2.0+ uses a fixed pre-registered ID. Let me pick a test folder and guide me through pairing with Gemini. Set read permissions to allow and write permissions to ask for the test project. Finally, verify with a new file: confirm it does not exist before approval, and can be read back with the expected content only after I click "Allow once". I will handle login and authorization confirmations myself.
 
 Supports **Linux, macOS, and Windows**. Optional headless web preview is available across platforms, the standalone Desktop Companion targets Windows, and Godot playtesting/recording is verified on Linux. Web screenshots are saved locally alongside console/network diagnostics; if Gemini Web occasionally fails to read an MCP image block directly, attach the saved screenshot file to the chat.
 
@@ -75,7 +75,7 @@ No pre-installed Python, Git, PowerShell 7, or `cloudflared` required. The boots
 ### Windows (run in regular built-in PowerShell)
 
 ```powershell
-irm https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.ps1 | iex
+irm https://raw.githubusercontent.com/20181112523/Milet-Gemini-Bridge/main/scripts/bootstrap.ps1 | iex
 ```
 
 By default on Windows, this installs the **Desktop Companion + Desktop shortcut + `cloudflared` + pre-registered Chromium extension** (`%LOCALAPPDATA%\GeminiBridge\extension\chromium`):
@@ -86,13 +86,13 @@ By default on Windows, this installs the **Desktop Companion + Desktop shortcut 
 ### Linux / macOS
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/20181112523/Milet-Gemini-Bridge/main/scripts/bootstrap.sh | bash
 ```
 
 With optional plugins:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.sh | bash -s -- --web --godot
+curl -fsSL https://raw.githubusercontent.com/20181112523/Milet-Gemini-Bridge/main/scripts/bootstrap.sh | bash -s -- --web --godot
 ```
 
 ---
@@ -101,10 +101,10 @@ curl -fsSL https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/sc
 
 ### 0. Get the Local Service
 
-Requires **Python 3.11+**. Download the matching source archive and browser extension asset from [Releases](https://github.com/Sword-New-New/Gemini-Bridge/releases), extract it, and enter the directory containing `scripts/`. For development, clone the repo:
+Requires **Python 3.11+**. Download the matching source archive and browser extension asset from [Releases](https://github.com/20181112523/Milet-Gemini-Bridge/releases), extract it, and enter the directory containing `scripts/`. For development, clone the repo:
 
 ```bash
-git clone https://github.com/Sword-New-New/Gemini-Bridge.git
+git clone https://github.com/20181112523/Milet-Gemini-Bridge.git
 cd Gemini-Bridge
 ```
 

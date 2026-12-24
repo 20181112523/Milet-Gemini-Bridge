@@ -8,7 +8,7 @@
 
 ## 复制给本机 Agent 安装
 
-> 请帮我安装 https://github.com/Sword-New-New/Gemini-Bridge 的最新正式版，优先使用仓库里的「一键安装」脚本（Windows 用 `scripts/bootstrap.ps1`，Linux/macOS 用 `scripts/bootstrap.sh`），不要手动复制扩展 ID（v0.2.0 起已固定并自动预注册）。安装完成后让我选择一个测试目录，带我完成 Gemini 配对。把测试项目的读取设为允许、写入设为每次询问。最后用一个新文件验证：批准前文件不存在，点「允许一次」后才能读回预期内容。登录和授权确认由我自己完成。
+> 请帮我安装 https://github.com/20181112523/Milet-Gemini-Bridge 的最新正式版，优先使用仓库里的「一键安装」脚本（Windows 用 `scripts/bootstrap.ps1`，Linux/macOS 用 `scripts/bootstrap.sh`），不要手动复制扩展 ID（v0.2.0 起已固定并自动预注册）。安装完成后让我选择一个测试目录，带我完成 Gemini 配对。把测试项目的读取设为允许、写入设为每次询问。最后用一个新文件验证：批准前文件不存在，点「允许一次」后才能读回预期内容。登录和授权确认由我自己完成。
 
 支持 **Linux、macOS 和 Windows**。网页预览可选安装，独立桌面伴侣主要面向 Windows，Godot 试玩与录制在 Linux 上验证。网页截图可保存并返回诊断信息；实测中 Gemini 网页有时无法识别 MCP 返回的图片内容，此时可以把保存的图片直接附到对话。
 
@@ -73,7 +73,7 @@
 ### Windows（普通用户 PowerShell 直接运行）
 
 ```powershell
-irm https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.ps1 | iex
+irm https://raw.githubusercontent.com/20181112523/Milet-Gemini-Bridge/main/scripts/bootstrap.ps1 | iex
 ```
 
 默认会同时装好 **桌面审批伴侣 + 桌面快捷方式 + `cloudflared` + 预注册的浏览器扩展目录**（`%LOCALAPPDATA%\GeminiBridge\extension\chromium`）：
@@ -84,13 +84,13 @@ irm https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/b
 ### Linux / macOS
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/20181112523/Milet-Gemini-Bridge/main/scripts/bootstrap.sh | bash
 ```
 
 如需同时安装可选插件，可传参运行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.sh | bash -s -- --web --godot
+curl -fsSL https://raw.githubusercontent.com/20181112523/Milet-Gemini-Bridge/main/scripts/bootstrap.sh | bash -s -- --web --godot
 ```
 
 ---
@@ -99,10 +99,10 @@ curl -fsSL https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/sc
 
 ### 0. 获取本机助手
 
-需要 Python 3.11 或更新版本。在 [Releases](https://github.com/Sword-New-New/Gemini-Bridge/releases) 下载同一版本的源码包和浏览器附件，解压源码包后进入含有 `scripts` 的目录。参与开发也可克隆仓库：
+需要 Python 3.11 或更新版本。在 [Releases](https://github.com/20181112523/Milet-Gemini-Bridge/releases) 下载同一版本的源码包和浏览器附件，解压源码包后进入含有 `scripts` 的目录。参与开发也可克隆仓库：
 
 ```bash
-git clone https://github.com/Sword-New-New/Gemini-Bridge.git
+git clone https://github.com/20181112523/Milet-Gemini-Bridge.git
 cd Gemini-Bridge
 ```
 

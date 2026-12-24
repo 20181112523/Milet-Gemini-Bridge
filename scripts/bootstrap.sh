@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 DEFAULT_CHROME_ID="emacdnjklablpggjeffmmnmjpfdjieal"
-REPO="${GEMINI_BRIDGE_REPO:-Sword-New-New/Gemini-Bridge}"
+REPO="${GEMINI_BRIDGE_REPO:-20181112523/Milet-Gemini-Bridge}"
 VERSION="${GEMINI_BRIDGE_VERSION:-}"
 SOURCE_DIR="${GEMINI_BRIDGE_SOURCE_DIR:-}"
 INSTALL_WEB=false

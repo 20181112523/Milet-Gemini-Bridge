@@ -184,8 +184,8 @@ const transport = {
       currentVersion: "0.2.0",
       latestVersion: "0.2.0",
       hasUpdate: false,
-      repoUrl: "https://github.com/Sword-New-New/Gemini-Bridge",
-      releaseUrl: "https://github.com/Sword-New-New/Gemini-Bridge/releases/latest",
+      repoUrl: "https://github.com/20181112523/Milet-Gemini-Bridge",
+      releaseUrl: "https://github.com/20181112523/Milet-Gemini-Bridge/releases/latest",
     }),
 };
 

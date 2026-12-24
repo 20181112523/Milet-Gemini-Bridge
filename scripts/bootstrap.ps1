@@ -277,7 +277,7 @@ function Assemble-ChromiumExtensionFromSource([string]$RepoDir, [string]$DestDir
 
 # Resolve effective options (parameters override env vars)
 if ([string]::IsNullOrWhiteSpace($Repo)) {
-    $Repo = if ($env:GEMINI_BRIDGE_REPO) { $env:GEMINI_BRIDGE_REPO } else { 'Sword-New-New/Gemini-Bridge' }
+    $Repo = if ($env:GEMINI_BRIDGE_REPO) { $env:GEMINI_BRIDGE_REPO } else { '20181112523/Milet-Gemini-Bridge' }
 }
 if ([string]::IsNullOrWhiteSpace($Version) -and $env:GEMINI_BRIDGE_VERSION) { $Version = $env:GEMINI_BRIDGE_VERSION }
 if ([string]::IsNullOrWhiteSpace($SourceDir) -and $env:GEMINI_BRIDGE_SOURCE_DIR) { $SourceDir = $env:GEMINI_BRIDGE_SOURCE_DIR }

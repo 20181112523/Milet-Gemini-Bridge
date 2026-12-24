@@ -35,7 +35,7 @@ import {
 const ext = globalThis.browser ?? globalThis.chrome;
 const CHANNEL = "gemini-bridge-v1";
 const ALLOWED_ORIGIN = "https://gemini.google.com";
-const REPO_SLUG = "Sword-New-New/Gemini-Bridge";
+const REPO_SLUG = "20181112523/Milet-Gemini-Bridge";
 const REPO_URL = `https://github.com/${REPO_SLUG}`;
 const RELEASES_URL = `${REPO_URL}/releases/latest`;
 const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO_SLUG}/releases/latest`;
