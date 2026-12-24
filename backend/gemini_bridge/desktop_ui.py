@@ -1745,7 +1745,7 @@ def run_desktop_companion(
         return menu
 
     def start_tray():
-        if not use_tray:
+        if not use_tray or exiting.is_set():
             return
         try:
             import pystray  # type: ignore
@@ -1761,7 +1761,7 @@ def run_desktop_companion(
             return t(key, lang=lang)
 
         items = [
-            pystray.MenuItem(label("desktop.tray_open_console"), lambda _i, _m: show_window(), default=True),
+            pystray.MenuItem(label("desktop.tray_open_console"), lambda _i, _m: show_window(tab="settings"), default=True),
             pystray.MenuItem(label("desktop.tray_copy_mcp_url"), copy_endpoint_action),
         ]
         if controller is not None:
@@ -1817,6 +1817,12 @@ def run_desktop_companion(
                 lambda tab, source: drawer.request(tab, source.rect, "notification", source=source),
                 reviewing=lambda: taskbar.pinned and drawer.tab.startswith("approval:"),
             )
+            # Windows 任务栏 Bridge 按钮与系统托盘图标并存，托盘提供常驻的呼出面板与退出入口
+            try:
+                start_tray()
+            except Exception:
+                logger.exception("Failed to initialize tray")
+                tray_holder["icon"] = None
             watcher.start()
             island.thread.start()
             taskbar.thread.start()

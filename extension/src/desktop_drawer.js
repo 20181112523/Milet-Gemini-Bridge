@@ -562,22 +562,37 @@ export function mountDrawer(service) {
     }
     fit();
   }
+  let lastFitHeight = 0;
+  let fitFrame = 0;
   function fit() {
-    if (!window.pywebview?.api) return;
-    const mode = root.dataset.drawer;
-    const navH = nav.hidden ? 0 : nav.offsetHeight;
-    const contentH = mode === "name" ? naming.offsetHeight
-      : mode === "service" ? service.section.offsetHeight
-      : mode === "prefs" ? prefs.offsetHeight
-      : document.querySelector('[data-gemini-bridge-host="top"]')?.offsetHeight || 0;
-    const height = navH + contentH;
-    if (height) window.pywebview.api.fit_drawer(height);
+    if (!window.pywebview?.api || fitFrame) return;
+    // 合并同一帧内的多次尺寸回调，避免 ResizeObserver ↔ fit_drawer 反馈抖动
+    fitFrame = requestAnimationFrame(() => {
+      fitFrame = 0;
+      if (!window.pywebview?.api) return;
+      const mode = root.dataset.drawer;
+      const navH = nav.hidden ? 0 : nav.offsetHeight;
+      const contentH = mode === "name" ? naming.offsetHeight
+        : mode === "service" ? service.section.offsetHeight
+        : mode === "prefs" ? prefs.offsetHeight
+        : document.querySelector('[data-gemini-bridge-host="top"]')?.offsetHeight || 0;
+      const height = Math.round(navH + contentH);
+      // 高度未发生实质变化时不重复调整原生窗口
+      if (!height || Math.abs(height - lastFitHeight) < 2) return;
+      lastFitHeight = height;
+      try {
+        window.pywebview.api.fit_drawer(height)?.catch?.(() => {});
+      } catch {}
+    });
   }
   const size = new ResizeObserver(fit);
   function suspend() {
     generation++;
     closeAnyDropdown();
     clearInterval(timer);
+    if (fitFrame) cancelAnimationFrame(fitFrame);
+    fitFrame = 0;
+    lastFitHeight = 0;
     size.disconnect();
     overlay?.destroy();
     overlay = null;

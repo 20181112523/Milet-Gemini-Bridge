@@ -42,6 +42,7 @@ class DrawerHost:
         self.glass_visible = False
         self.clip = None
         self._resize_gen = 0
+        self._target_rect = None
 
     def _on_ui(self, callback):
         from System import Action
@@ -144,6 +145,7 @@ class DrawerHost:
                 return
             try:
                 self._resize_gen += 1
+                self._target_rect = None
                 self._glass(False)
                 if self.anchor and animations_enabled():
                     animate(self.window, self.anchor, self.taskbar, False, self.origin, self.source)
@@ -215,11 +217,18 @@ class DrawerHost:
             x = min(max(anchor[2] - w, work[0] + pad), work[2] - pad - w)
             rect = x, min(max(anchor[3] - h, work[1] + pad), work[3] - pad - h), w, h
 
+        # 已经停在目标位置且前端重复上报同一高度时直接忽略，避免逐帧重启缩放动画
+        if self._target_rect == rect and gui.IsWindowVisible(hwnd):
+            cx, cy, cr, cb = gui.GetWindowRect(hwnd)
+            if max(abs(a - b) for a, b in zip((cx, cy, cr - cx, cb - cy), rect)) < 4:
+                return
+
         can_animate = (
             self.glass_visible
             and animations_enabled()
             and gui.IsWindowVisible(hwnd)
         )
+        self._target_rect = rect
         if can_animate:
             cx, cy, cr, cb = gui.GetWindowRect(hwnd)
             start = (cx, cy, cr - cx, cb - cy)

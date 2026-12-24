@@ -1357,6 +1357,10 @@ function makeDoc(...cards) {
     const controls = nativeTop.querySelector(".gb-drawer-head").querySelectorAll("button");
     controls.at(-1).click();
     assert.equal(closed, 1);
+    for (const fn of nativeDoc._listeners.get("keydown") || []) {
+      fn({ type: "keydown", key: "Escape", target: nativeDoc, composedPath: () => [nativeDoc] });
+    }
+    assert.equal(closed, 2, "桌面抽屉按 Escape 应调用 closeDrawer 关闭面板");
     native.destroy();
 
     const toolbarDoc = makeDoc();

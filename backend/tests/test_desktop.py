@@ -69,7 +69,7 @@ class DesktopUiTests(unittest.TestCase):
             self.assertEqual(load_desktop_prefs(directory)["authMode"], "oauth")
             self.assertFalse((directory / "runtime.json").exists())
 
-    def test_windows_taskbar_starts_without_webview_or_tray(self):
+    def test_windows_taskbar_starts_without_webview_but_with_tray(self):
         webview = MagicMock()
         tray = MagicMock()
         with (
@@ -93,7 +93,10 @@ class DesktopUiTests(unittest.TestCase):
             run_desktop_companion(directory, controller=ServiceController(directory))
             webview.create_window.assert_not_called()
             assets.assert_not_called()
-            tray.Icon.assert_not_called()
+            tray.Icon.assert_called_once()
+            labels = [call.args[0](None) for call in tray.MenuItem.call_args_list]
+            self.assertIn("打开控制台", labels)
+            self.assertIn("退出 Gemini Bridge", labels)
             island.return_value.stop.assert_called_once()
 
     def test_running_tray_refreshes_after_native_language_change(self):

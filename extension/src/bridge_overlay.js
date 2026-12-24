@@ -6561,7 +6561,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function closeDrawerWithSmoothIsland() {
-    if (desktop) return;
+    if (desktop) {
+      if (!toolbarOnly) transport.closeDrawer?.();
+      return;
+    }
     state.drawerTab = null;
     state.moreSettingsOpen = false;
     state.projectMenuOpen = false;
@@ -7446,9 +7449,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         })
       : null;
 
+  let lastTopObservedH = -1;
   const topResizeObserver =
     typeof ResizeObserver === "function"
-      ? new ResizeObserver(() => {
+      ? new ResizeObserver((entries) => {
+          const h = Math.ceil(entries?.[0]?.contentRect?.height ?? topHost.getBoundingClientRect().height);
+          // 仅宽度变化（如滚动条出现/消失）时不要重算聊天区留白，避免触发布局反馈
+          if (h === lastTopObservedH) return;
+          lastTopObservedH = h;
           syncChatBottomClearance();
         })
       : null;
