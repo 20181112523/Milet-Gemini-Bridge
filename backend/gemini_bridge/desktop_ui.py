@@ -600,8 +600,18 @@ class ServiceController:
         provider = args.tunnel_provider or os.environ.get("GEMINI_BRIDGE_TUNNEL_PROVIDER") or "cloudflare"
         tailscale = provider == "tailscale"
         relay = provider == "relay"
-        relay_url = getattr(args, "relay_url", None) or os.environ.get("GEMINI_BRIDGE_RELAY_URL") or ""
-        relay_token = getattr(args, "relay_token", None) or os.environ.get("GEMINI_BRIDGE_RELAY_TOKEN") or ""
+        saved_prefs = load_desktop_prefs(self.directory) if relay else None
+        relay_url = (
+            getattr(args, "relay_url", None)
+            or os.environ.get("GEMINI_BRIDGE_RELAY_URL")
+            or (saved_prefs.get("relayUrl") if saved_prefs else "")
+            or DEFAULT_DESKTOP_PREFS["relayUrl"]
+        )
+        relay_token = (
+            getattr(args, "relay_token", None)
+            or os.environ.get("GEMINI_BRIDGE_RELAY_TOKEN")
+            or (saved_prefs.get("relayToken") if saved_prefs else "")
+        )
         if tailscale or relay:
             token = fixed = ""
         quick = not tailscale and not relay and not token
@@ -666,6 +676,8 @@ class ServiceController:
                                          directory=self.directory)
                 try:
                     if relay:
+                        if not relay_token:
+                            raise ValueError("Relay token is required. Run `gemini-bridge relay-login` or pass --relay-token.")
                         from .relay_client import start_relay_tunnel
 
                         url, proc = start_relay_tunnel(relay_url, relay_token, key[0], stop_event=stop)
