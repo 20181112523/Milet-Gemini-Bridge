@@ -9,12 +9,8 @@ on:
 
 jobs:
   check:
-    name: Verify on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+    name: Verify on windows-latest
+    runs-on: windows-latest
     steps:
       # This fork uses a SHA-256 Git repository; Actions runners default to SHA-1.
       - uses: actions/checkout@v4

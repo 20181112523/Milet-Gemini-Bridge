@@ -74,6 +74,7 @@ class FunnelTests(unittest.TestCase):
 
     def test_cli_selection_and_no_implicit_fallback(self):
         with (
+            patch.dict(os.environ, {"GEMINI_BRIDGE_HEADLESS": "1"}),
             patch.object(cli, "state_dir", return_value=self.state),
             patch.object(desktop_ui.ServiceController, "run_managed") as managed,
         ):
