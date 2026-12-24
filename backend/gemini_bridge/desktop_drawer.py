@@ -5,7 +5,7 @@ import json
 import logging
 import threading
 from .native_glass import Backdrop, round_window
-from .drawer_motion import animate, animations_enabled, opacity
+from .drawer_motion import opacity
 
 log = logging.getLogger(__name__)
 
@@ -145,10 +145,8 @@ class DrawerHost:
                 self._resize_gen += 1
                 self._target_rect = None
                 self._glass(False)
-                if self.anchor and animations_enabled():
-                    animate(self.window, self.anchor, self.taskbar, False, self.origin, self.source)
             except Exception:
-                log.exception("Drawer close animation failed")
+                log.exception("Could not prepare drawer close")
             finally:
                 try:
                     self.window.hide()
@@ -230,20 +228,14 @@ class DrawerHost:
                 return
             source = self.source
             try:
-                import win32gui as gui
-
                 if not self.hwnd:
                     self.hwnd = self.window.native.Handle.ToInt64()
                 tab = json.dumps(self.tab)
-                opening = (bool(source) or not gui.IsWindowVisible(self.hwnd)) and animations_enabled()
-                # Style changes send synchronous messages. Run on the WebView's
-                # thread so its resource callbacks can acquire the GIL at startup.
-                self._on_ui(lambda: opacity(self.window, 0.0 if opening else 1.0))
+                # Show the real window right away; the old synthetic fold
+                # animation added a capture plus ~0.4s of frame loops to every open.
                 self.window.run_js(f"window.__bridgeTab={tab};window.__bridgeOpen?.(window.__bridgeTab)")
                 self.window.show()
                 self.window.restore()
-                if opening and self.anchor:
-                    animate(self.window, self.anchor, self.taskbar, True, self.origin, source)
             except Exception:
                 log.exception("Could not present Bridge drawer")
                 self.window.show()
