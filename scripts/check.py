@@ -103,9 +103,9 @@ def main():
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(ROOT / "backend"), env.get("PYTHONPATH"))))
     env["PYTHON"] = sys.executable
-    commands = [
-        ([sys.executable, "-m", "unittest", "discover", "-s", "backend/tests", "-v"], env),
-    ]
+    commands = []
+    if os.environ.get("GEMINI_BRIDGE_CHECK_SKIP_BACKEND_TESTS") != "1":
+        commands.append(([sys.executable, "-m", "unittest", "discover", "-s", "backend/tests", "-v"], env))
     if importlib.util.find_spec("playwright") is not None and (ROOT / "plugins" / "web" / "tests").is_dir():
         web_env = env.copy()
         web_env["PYTHONPATH"] = os.pathsep.join(

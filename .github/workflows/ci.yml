@@ -30,5 +30,15 @@ jobs:
       - name: Install backend dependencies
         run: python -m pip install --upgrade pip && python -m pip install -e "backend[desktop]"
 
+      - name: Run desktop backend tests
+        env:
+          PYTHONPATH: backend
+        run: >-
+          python -m unittest -v
+          tests.test_desktop_drawer tests.test_desktop tests.test_desktop_island
+          tests.test_taskbar tests.test_tailscale_funnel
+
       - name: Run unified checks
+        env:
+          GEMINI_BRIDGE_CHECK_SKIP_BACKEND_TESTS: "1"
         run: python scripts/check.py
