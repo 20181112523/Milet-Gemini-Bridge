@@ -14993,6 +14993,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.riskConfirm = null;
       renderAll();
     },
+    isDashboardReady: () => Boolean(state.dashboard),
     rescanConsent: () => scanWebConsent(),
     rescanPaths: () => {
       scanRevealablePaths();

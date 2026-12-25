@@ -5,7 +5,7 @@ import json
 import logging
 import threading
 from .native_glass import Backdrop, round_window
-from .drawer_motion import opacity
+from .drawer_motion import animate, animations_enabled, capture, opacity
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +41,11 @@ class DrawerHost:
         self.clip = None
         self._resize_gen = 0
         self._target_rect = None
+        # Last painted frame per tab: (logical height, client size, image). The
+        # unfold animation can then start immediately without a blocking capture.
+        self._frames = {}
+        self._active_tab = None
+        self._refresh_gen = 0
 
     def _on_ui(self, callback):
         from System import Action
@@ -83,6 +88,7 @@ class DrawerHost:
             self.source = source
             self.owner = owner
             self.tab = tab
+            self._active_tab = None
             self.anchor = anchor
             # Only the taskbar uses its live status dot by default. An island
             # without a provider falls back to its own anchor's center.
@@ -127,6 +133,7 @@ class DrawerHost:
         with self.lock:
             if self.owner is None:
                 self.origin = None
+                self._active_tab = None
                 if self.source:
                     self.source.ready.set()
                     self.source = None
@@ -143,8 +150,14 @@ class DrawerHost:
                 return
             try:
                 self._resize_gen += 1
+                self._refresh_gen += 1
                 self._target_rect = None
                 self._glass(False)
+                if self.anchor and animations_enabled():
+                    animate(
+                        self.window, self.anchor, self.taskbar, False,
+                        self.origin, self.source,
+                    )
             except Exception:
                 log.exception("Could not prepare drawer close")
             finally:
@@ -182,13 +195,15 @@ class DrawerHost:
             if clip != self.clip and round_window(hwnd, *clip):
                 self.clip = clip
 
-    def fit(self, height):
+    def fit(self, height, tab=None):
         import win32api
         import win32con as c
         import win32gui as gui
 
         if not self.hwnd or self.owner is None:
             return
+        if isinstance(tab, str) and tab:
+            self._active_tab = tab
         self.height = min(680, max(80, int(height)))
         hwnd = self.hwnd
         anchor = self.anchor
@@ -214,6 +229,7 @@ class DrawerHost:
             rect = x, min(max(anchor[3] - h, work[1] + pad), work[3] - pad - h), w, h
 
         if self._target_rect == rect:
+            self._schedule_frame_refresh(self._active_tab or self.tab)
             return
 
         self._resize_gen += 1
@@ -221,6 +237,59 @@ class DrawerHost:
         self._on_ui(lambda: self._apply_rect(hwnd, rect, scale))
         if self.glass_visible:
             self._glass(True)
+        self._schedule_frame_refresh(self._active_tab or self.tab)
+
+    def _schedule_frame_refresh(self, tab):
+        if not tab or not self.hwnd or not self.owner or not self.window:
+            return
+        try:
+            import win32gui as gui
+
+            if not gui.IsWindowVisible(self.hwnd):
+                return
+        except Exception:
+            return
+        with self.lock:
+            self._refresh_gen += 1
+            gen = self._refresh_gen
+
+        def worker():
+            import time
+            import win32gui as gui
+
+            # Let the dashboard data arrive and the WebView2 surface settle.
+            time.sleep(0.32)
+            try:
+                with self.lock:
+                    if gen != self._refresh_gen or not self.owner or not self.hwnd or not self.window:
+                        return
+                    if not gui.IsWindowVisible(self.hwnd):
+                        return
+                    if (self._active_tab or self.tab) != tab:
+                        return
+                    height = self.height
+                    size = tuple(gui.GetClientRect(self.hwnd)[2:])
+                frame = capture(self.window)
+                if frame is None:
+                    return
+                with self.lock:
+                    if gen != self._refresh_gen or not self.owner or not self.hwnd:
+                        return
+                    if (self._active_tab or self.tab) != tab:
+                        return
+                    if size != tuple(gui.GetClientRect(self.hwnd)[2:]):
+                        return
+                    self._frames[tab] = (height, size, frame)
+                    if len(self._frames) > 6:
+                        self._frames.pop(next(iter(self._frames)))
+            except Exception:
+                pass
+
+        import threading
+
+        threading.Thread(
+            target=worker, name="BridgeDrawerFrame", daemon=True
+        ).start()
 
     def present(self):
         with self.transition:
@@ -228,14 +297,40 @@ class DrawerHost:
                 return
             source = self.source
             try:
+                import win32gui as gui
+
                 if not self.hwnd:
                     self.hwnd = self.window.native.Handle.ToInt64()
                 tab = json.dumps(self.tab)
-                # Show the real window right away; the old synthetic fold
-                # animation added a capture plus ~0.4s of frame loops to every open.
-                self.window.run_js(f"window.__bridgeTab={tab};window.__bridgeOpen?.(window.__bridgeTab)")
+                opening = (
+                    bool(source) or not gui.IsWindowVisible(self.hwnd)
+                ) and animations_enabled()
+                card = None
+                if opening and self.anchor:
+                    cached = self._frames.get(self.tab)
+                    if cached:
+                        cached_height, _, cached_frame = cached
+                        try:
+                            # Restore the last settled height before the unfold
+                            # starts so the cached frame and window match.
+                            self.fit(cached_height, self.tab)
+                            card = cached_frame
+                        except Exception:
+                            card = None
+                if opening:
+                    # Style changes send synchronous messages. Run on the WebView's
+                    # thread so its resource callbacks can acquire the GIL at startup.
+                    self._on_ui(lambda: opacity(self.window, 0.0))
+                self.window.run_js(
+                    f"window.__bridgeTab={tab};window.__bridgeOpen?.(window.__bridgeTab)"
+                )
                 self.window.show()
                 self.window.restore()
+                if opening and self.anchor:
+                    animate(
+                        self.window, self.anchor, self.taskbar, True,
+                        self.origin, source, card=card,
+                    )
             except Exception:
                 log.exception("Could not present Bridge drawer")
                 self.window.show()

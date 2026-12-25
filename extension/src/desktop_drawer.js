@@ -590,6 +590,9 @@ export function mountDrawer(service) {
     fitFrame = 0;
     if (!window.pywebview?.api) return;
     const mode = root.dataset.drawer;
+    // 仪表盘首帧还在加载时只显示很矮的占位卡片；此时不要把原生窗口缩矮，
+    // 否则每次打开都会先缩成一截、数据回来后再弹高。
+    if ((mode === "island" || mode === "review") && (!overlay || !overlay.isDashboardReady?.())) return;
     const navH = nav.hidden ? 0 : nav.offsetHeight;
     const contentH = mode === "name" ? naming.offsetHeight
       : mode === "service" ? service.section.offsetHeight
@@ -600,7 +603,7 @@ export function mountDrawer(service) {
     if (!height || Math.abs(height - lastFitHeight) < 2) return;
     lastFitHeight = height;
     try {
-      window.pywebview.api.fit_drawer(height)?.catch?.(() => {});
+      window.pywebview.api.fit_drawer(height, window.__bridgeTab || "")?.catch?.(() => {});
     } catch {}
   }
   function fit(immediate = false) {

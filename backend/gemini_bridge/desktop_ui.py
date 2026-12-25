@@ -908,9 +908,9 @@ class DesktopBridgeApi:
         elif self._window:
             self._window.destroy()
 
-    def fit_drawer(self, height):
+    def fit_drawer(self, height, tab=None):
         if self._drawer and isinstance(height, (float, int)):
-            self._drawer.fit(height)
+            self._drawer.fit(height, tab if isinstance(tab, str) else None)
 
     def set_island_enabled(self, enabled):
         if self._island and isinstance(enabled, bool) and self._island.enabled != enabled:

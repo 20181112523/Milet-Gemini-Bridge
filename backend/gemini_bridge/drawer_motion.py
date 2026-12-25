@@ -98,12 +98,22 @@ def capture_ready(window, opening):
         time.sleep(0.024)
 
 
-def animate(window, anchor, taskbar, opening, origin=None, source=None):
+def animate(window, anchor, taskbar, opening, origin=None, source=None, card=None):
     import win32gui as gui
     import win32con as c
 
     form = window.native.Handle.ToInt64()
-    card = capture_ready(window, opening)
+    if card is not None:
+        # A cached frame skips the blocking PrintWindow capture on open. Only
+        # trust it while it still matches the window's client size.
+        try:
+            size = gui.GetClientRect(form)[2:]
+        except Exception:
+            size = None
+        if size != card.size:
+            card = None
+    if card is None:
+        card = capture_ready(window, opening)
     if card is None:
         return
     target = gui.GetWindowRect(form)[:2]
@@ -129,7 +139,7 @@ def animate(window, anchor, taskbar, opening, origin=None, source=None):
         None,
     )
     try:
-        duration = 0.34 if small else 0.38 if opening else 0.30
+        duration = 0.28 if small else 0.24 if opening else 0.18
         start = time.perf_counter()
         first = True
         while True:
