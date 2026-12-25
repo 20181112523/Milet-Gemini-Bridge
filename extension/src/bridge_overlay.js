@@ -5709,6 +5709,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     lastSyncedSessionProject: null,
     pendingSessionProject: null,
     lastAnimatedDrawerTab: null,
+    lastRenderedDrawerTab: null,
 
     // 风险勾选确认框状态：{ kind: "auto_all" | "skip_web", checked: boolean } | null
     riskConfirm: null,
@@ -10202,7 +10203,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.lastAnimatedDrawerTab = null;
       return null;
     }
-    const animateDrawer = state.drawerTab !== state.lastAnimatedDrawerTab;
+    const wasDrawerOpen = state.lastAnimatedDrawerTab !== null;
+    const animateDrawer = state.drawerTab !== state.lastAnimatedDrawerTab && !(desktop && wasDrawerOpen);
     state.lastAnimatedDrawerTab = state.drawerTab;
     const contextInvalidated = isExtensionContextInvalidated(state.transportError);
     const svcReady = !state.transportError && state.dashboard?.service?.state === "ready";
@@ -11811,8 +11813,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
     }
 
-    topRoot.replaceChildren(stack);
-    if (keepFieldSelector) {
+    const restoreFieldFocus = () => {
+      if (!keepFieldSelector) return;
       const nextInput = topRoot.querySelector(keepFieldSelector);
       if (nextInput && !nextInput.disabled) {
         nextInput.focus?.();
@@ -11822,7 +11824,45 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           } catch {}
         }
       }
+    };
+
+    if (desktop && drawerNode && stack.children.length === 1 && stack.children[0] === drawerNode) {
+      // Desktop drawer: keep the mounted shell and only swap its contents in
+      // place, so switching tabs never tears down the panel or replays any
+      // entrance animation across the whole surface.
+      const hasClass = (node, cls) =>
+        Boolean(node) && typeof node.className === "string" && node.className.split(/\s+/).includes(cls);
+      const currentStack = topRoot.children && topRoot.children.length === 1 ? topRoot.children[0] : topRoot.firstElementChild;
+      const currentDrawer =
+        hasClass(currentStack, "gb-stack") && currentStack.children.length === 1 && hasClass(currentStack.children[0], "gb-drawer")
+          ? currentStack.children[0]
+          : null;
+      if (currentDrawer) {
+        const directChild = (parent, cls) => {
+          for (const child of parent.children || []) if (hasClass(child, cls)) return child;
+          return null;
+        };
+        const sameTab = state.lastRenderedDrawerTab === state.drawerTab;
+        const oldBody = directChild(currentDrawer, "gb-drawer-body");
+        const scrollTop = sameTab && oldBody ? oldBody.scrollTop || 0 : 0;
+        const label = drawerNode.getAttribute("aria-label");
+        if (label) currentDrawer.setAttribute("aria-label", label);
+        const animate = drawerNode.getAttribute("data-animate");
+        if (animate) currentDrawer.setAttribute("data-animate", animate);
+        else if (typeof currentDrawer.removeAttribute === "function") currentDrawer.removeAttribute("data-animate");
+        currentDrawer.replaceChildren(...Array.from(drawerNode.children));
+        const nextBody = directChild(currentDrawer, "gb-drawer-body");
+        if (nextBody && scrollTop > 0) nextBody.scrollTop = scrollTop;
+        state.lastRenderedDrawerTab = state.drawerTab;
+        restoreFieldFocus();
+        syncChatBottomClearance();
+        return;
+      }
     }
+
+    topRoot.replaceChildren(stack);
+    state.lastRenderedDrawerTab = state.drawerTab;
+    restoreFieldFocus();
     syncChatBottomClearance();
   }
 
