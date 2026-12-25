@@ -124,8 +124,9 @@ def animate(window, anchor, taskbar, opening, origin=None, source=None, card=Non
 
     def reveal(frame, at):
         # Prepare the window's final look (backdrop, translucent alpha) while
-        # the overlay still covers it, then blend the overlay out instead of
-        # cutting to the real window so no border or brightness pops.
+        # the overlay still covers it, then dissolve the overlay into the real
+        # window over real time (independent of monitor refresh rate) with
+        # zero-slope easing at both ends, so the hand-off never reads as a pop.
         value = 1.0
         if on_reveal is not None:
             try:
@@ -137,9 +138,17 @@ def animate(window, anchor, taskbar, opening, origin=None, source=None, card=Non
         opacity(window, value)
         ctypes.windll.dwmapi.DwmFlush()
         if on_reveal is not None:
-            for step in (4, 3, 2, 1):
-                paint_layer(layer, frame.point(lambda v: round(v * (1 - step / 5))), at)
-                ctypes.windll.dwmapi.DwmFlush()
+            started = time.perf_counter()
+            settle = 0.18
+            while True:
+                t = min(1.0, (time.perf_counter() - started) / settle)
+                ease = t * t * (3 - 2 * t)
+                alpha = 1.0 - ease
+                if alpha > 0.008:
+                    paint_layer(layer, frame.point(lambda v: round(v * alpha)), at)
+                    ctypes.windll.dwmapi.DwmFlush()
+                if t >= 1.0:
+                    break
             opacity(window, value)
             ctypes.windll.dwmapi.DwmFlush()
 
