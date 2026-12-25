@@ -14278,6 +14278,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   let queuedRefresh = null;
   let queuedRefreshPromise = null;
   let queuedRefreshResolve = null;
+  let readySettled = false;
+  const readyWaiters = [];
+  function settleReady() {
+    if (readySettled) return;
+    readySettled = true;
+    for (const resolve of readyWaiters.splice(0)) resolve();
+  }
 
   async function refreshAll(resetDraft = false, silent = false) {
     if (destroyed) return;
@@ -14539,6 +14546,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           await refreshAll(next.resetDraft, next.silent);
           resolve?.();
         }
+        settleReady();
       }
     }
   }
@@ -14994,6 +15002,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       renderAll();
     },
     isDashboardReady: () => Boolean(state.dashboard),
+    whenReady: () =>
+      state.dashboard || readySettled
+        ? Promise.resolve()
+        : new Promise((resolve) => readyWaiters.push(resolve)),
     rescanConsent: () => scanWebConsent(),
     rescanPaths: () => {
       scanRevealablePaths();

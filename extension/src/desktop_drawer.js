@@ -584,47 +584,18 @@ export function mountDrawer(service) {
     }
     fit();
   }
-  let lastFitHeight = 0;
-  let fitFrame = 0;
-  function applyFit() {
-    fitFrame = 0;
-    if (!window.pywebview?.api) return;
-    const mode = root.dataset.drawer;
-    // 仪表盘首帧还在加载时只显示很矮的占位卡片；此时不要把原生窗口缩矮，
-    // 否则每次打开都会先缩成一截、数据回来后再弹高。
-    if ((mode === "island" || mode === "review") && (!overlay || !overlay.isDashboardReady?.())) return;
-    const navH = nav.hidden ? 0 : nav.offsetHeight;
-    const contentH = mode === "name" ? naming.offsetHeight
-      : mode === "service" ? service.section.offsetHeight
-      : mode === "prefs" ? prefs.offsetHeight
-      : document.querySelector('[data-gemini-bridge-host="top"]')?.offsetHeight || 0;
-    const height = Math.round(navH + contentH);
-    // 高度未发生实质变化时不重复调整原生窗口
-    if (!height || Math.abs(height - lastFitHeight) < 2) return;
-    lastFitHeight = height;
+  function notifyReady(tab) {
     try {
-      window.pywebview.api.fit_drawer(height, window.__bridgeTab || "")?.catch?.(() => {});
+      window.pywebview?.api?.drawer_ready?.(tab)?.catch?.(() => {});
     } catch {}
   }
-  function fit(immediate = false) {
-    if (!window.pywebview?.api) return;
-    // 合并同一帧内的多次尺寸回调
-    if (immediate) {
-      if (fitFrame) cancelAnimationFrame(fitFrame);
-      applyFit();
-    } else if (!fitFrame) {
-      fitFrame = requestAnimationFrame(applyFit);
-    }
-  }
-  const size = new ResizeObserver(() => fit());
+  // The native window keeps one fixed size; content taller than the panel
+  // scrolls inside the page, so tab switches never resize or jump.
+  const fit = () => {};
   function suspend() {
     generation++;
     closeAnyDropdown();
     clearInterval(timer);
-    if (fitFrame) cancelAnimationFrame(fitFrame);
-    fitFrame = 0;
-    lastFitHeight = 0;
-    size.disconnect();
     overlay?.destroy();
     overlay = null;
   }
@@ -646,41 +617,38 @@ export function mountDrawer(service) {
       currentPrimary = route.primary;
       currentSubTab = route.sub;
       renderNav();
-      size.observe(nav);
     }
 
+    let ready = Promise.resolve();
     if (mode === "name") {
-      size.observe(naming);
-      nameConnection(tab, ++generation);
+      ready = nameConnection(tab, ++generation);
     } else if (mode === "service") {
       service.expand(tab === "service:channel");
       syncProviderSelectUi();
-      size.observe(service.section);
       clearInterval(timer);
       timer = setInterval(refreshService, 1500);
-      refreshService();
+      ready = refreshService();
     } else if (mode === "prefs") {
-      size.observe(prefs);
       renderPrefs(currentSubTab);
-      api.getServiceCard().then(info => {
+      ready = api.getServiceCard().then(info => {
         updateNavDot(info);
         if (root.dataset.drawer === "prefs") renderPrefs(currentSubTab, { preserveOpenDropdown: true });
       }).catch(() => {});
     } else {
       if (!overlay) {
         overlay = mountGeminiBridgeOverlay({ transport: { ...desktopTransport(), ...transport, reviewOnly: approval }, theme: theme() });
-        document.querySelectorAll("[data-gemini-bridge-host]").forEach(node => size.observe(node));
       }
       overlay.openDrawer(
         tab === "setup" ? "setup" : (tab === "activity" || tab === "records") ? "records" : tab === "notes" ? "notes" : "settings",
         approval ? tab.slice("approval:".length) : null
       );
+      ready = overlay.whenReady?.() || Promise.resolve();
       if (showNav) {
         api.getServiceCard().then(updateNavDot).catch(() => {});
       }
     }
     document.scrollingElement.scrollTop = 0;
-    fit(true);
+    Promise.resolve(ready).catch(() => {}).then(() => notifyReady(tab));
   }
   window.__bridgeRefresh = refreshService;
   media.addEventListener("change", () => {

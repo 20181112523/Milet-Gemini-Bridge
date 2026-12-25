@@ -912,6 +912,11 @@ class DesktopBridgeApi:
         if self._drawer and isinstance(height, (float, int)):
             self._drawer.fit(height, tab if isinstance(tab, str) else None)
 
+    def drawer_ready(self, tab=None):
+        if self._drawer:
+            self._drawer.notify_ready(tab if isinstance(tab, str) else None)
+        return True
+
     def set_island_enabled(self, enabled):
         if self._island and isinstance(enabled, bool) and self._island.enabled != enabled:
             self._island.toggle()
@@ -1632,8 +1637,11 @@ def run_desktop_companion(
             window.title = title
 
     island = None
+    drawer_height = 760
     if sys.platform == "win32" and use_tray:
-        from .desktop_drawer import DrawerHost
+        from .desktop_drawer import DRAWER_HEIGHT, DrawerHost
+
+        drawer_height = DRAWER_HEIGHT
         from .desktop_island import DesktopIsland
         from .desktop_toolbar import ToolbarHost
         from .island_activity import IslandActivity
@@ -1839,8 +1847,8 @@ def run_desktop_companion(
             url=assets.index_url + ("&drawer=1" if sys.platform == "win32" else ""),
             js_api=api,
             width=504 if drawer else 440,
-            height=480 if drawer else 760,
-            min_size=(320, 80) if drawer else (360, 520),
+            height=drawer_height,
+            min_size=(320, 520) if drawer else (360, 520),
             resizable=not drawer,
             frameless=bool(drawer),
             easy_drag=False,

@@ -5,9 +5,14 @@ import json
 import logging
 import threading
 from .native_glass import Backdrop, round_window
-from .drawer_motion import animate, animations_enabled, capture, opacity
+from .drawer_motion import animate, animations_enabled, opacity
 
 log = logging.getLogger(__name__)
+
+# The drawer always opens at one fixed size so switching tabs never moves or
+# resizes the window. Content taller than this scrolls inside the web view.
+DRAWER_HEIGHT = 600
+READY_TIMEOUT = 0.7
 
 
 def drawer_rect(work, anchor, scale, height):
@@ -32,20 +37,16 @@ class DrawerHost:
         self.origin = None
         self.source = None
         self.tab = "settings"
-        self.height = 480
+        self.height = DRAWER_HEIGHT
         self.owner = None
         self.lock = threading.RLock()
         self.transition = threading.Lock()
         self.backdrop = Backdrop()
         self.glass_visible = False
         self.clip = None
-        self._resize_gen = 0
         self._target_rect = None
-        # Last painted frame per tab: (logical height, client size, image). The
-        # unfold animation can then start immediately without a blocking capture.
-        self._frames = {}
-        self._active_tab = None
-        self._refresh_gen = 0
+        self._ready = None
+        self._ready_tab = None
 
     def _on_ui(self, callback):
         from System import Action
@@ -88,7 +89,6 @@ class DrawerHost:
             self.source = source
             self.owner = owner
             self.tab = tab
-            self._active_tab = None
             self.anchor = anchor
             # Only the taskbar uses its live status dot by default. An island
             # without a provider falls back to its own anchor's center.
@@ -133,7 +133,6 @@ class DrawerHost:
         with self.lock:
             if self.owner is None:
                 self.origin = None
-                self._active_tab = None
                 if self.source:
                     self.source.ready.set()
                     self.source = None
@@ -149,8 +148,6 @@ class DrawerHost:
                 self._finish_close()
                 return
             try:
-                self._resize_gen += 1
-                self._refresh_gen += 1
                 self._target_rect = None
                 self._glass(False)
                 if self.anchor and animations_enabled():
@@ -195,16 +192,23 @@ class DrawerHost:
             if clip != self.clip and round_window(hwnd, *clip):
                 self.clip = clip
 
-    def fit(self, height, tab=None):
+    def notify_ready(self, tab=None):
+        """Called by the page once the requested tab has rendered its data."""
+        with self.lock:
+            ready = self._ready
+            if ready is None or (isinstance(tab, str) and tab and tab != self._ready_tab):
+                return
+            ready.set()
+
+    def fit(self, height=None, tab=None):
         import win32api
         import win32con as c
         import win32gui as gui
 
         if not self.hwnd or self.owner is None:
             return
-        if isinstance(tab, str) and tab:
-            self._active_tab = tab
-        self.height = min(680, max(80, int(height)))
+        # Size is fixed regardless of the requested tab/content height.
+        self.height = DRAWER_HEIGHT
         hwnd = self.hwnd
         anchor = self.anchor
         if anchor is None:
@@ -229,113 +233,52 @@ class DrawerHost:
             rect = x, min(max(anchor[3] - h, work[1] + pad), work[3] - pad - h), w, h
 
         if self._target_rect == rect:
-            self._schedule_frame_refresh(self._active_tab or self.tab)
             return
 
-        self._resize_gen += 1
         self._target_rect = rect
         self._on_ui(lambda: self._apply_rect(hwnd, rect, scale))
         if self.glass_visible:
             self._glass(True)
-        self._schedule_frame_refresh(self._active_tab or self.tab)
-
-    def _schedule_frame_refresh(self, tab):
-        if not tab or not self.hwnd or not self.owner or not self.window:
-            return
-        try:
-            import win32gui as gui
-
-            if not gui.IsWindowVisible(self.hwnd):
-                return
-        except Exception:
-            return
-        with self.lock:
-            self._refresh_gen += 1
-            gen = self._refresh_gen
-
-        def worker():
-            import time
-            import win32gui as gui
-
-            # Let the dashboard data arrive and the WebView2 surface settle.
-            time.sleep(0.32)
-            try:
-                with self.lock:
-                    if gen != self._refresh_gen or not self.owner or not self.hwnd or not self.window:
-                        return
-                    if not gui.IsWindowVisible(self.hwnd):
-                        return
-                    if (self._active_tab or self.tab) != tab:
-                        return
-                    height = self.height
-                    size = tuple(gui.GetClientRect(self.hwnd)[2:])
-                frame = capture(self.window)
-                if frame is None:
-                    return
-                with self.lock:
-                    if gen != self._refresh_gen or not self.owner or not self.hwnd:
-                        return
-                    if (self._active_tab or self.tab) != tab:
-                        return
-                    if size != tuple(gui.GetClientRect(self.hwnd)[2:]):
-                        return
-                    self._frames[tab] = (height, size, frame)
-                    if len(self._frames) > 6:
-                        self._frames.pop(next(iter(self._frames)))
-            except Exception:
-                pass
-
-        import threading
-
-        threading.Thread(
-            target=worker, name="BridgeDrawerFrame", daemon=True
-        ).start()
 
     def present(self):
         with self.transition:
             if not self.owner or not self.window:
                 return
             source = self.source
+            ready = threading.Event()
+            tab = json.dumps(self.tab)
+            with self.lock:
+                self._ready, self._ready_tab = ready, self.tab
             try:
                 import win32gui as gui
 
                 if not self.hwnd:
                     self.hwnd = self.window.native.Handle.ToInt64()
-                tab = json.dumps(self.tab)
-                opening = (
-                    bool(source) or not gui.IsWindowVisible(self.hwnd)
-                ) and animations_enabled()
-                card = None
-                if opening and self.anchor:
-                    cached = self._frames.get(self.tab)
-                    if cached:
-                        cached_height, _, cached_frame = cached
-                        try:
-                            # Restore the last settled height before the unfold
-                            # starts so the cached frame and window match.
-                            self.fit(cached_height, self.tab)
-                            card = cached_frame
-                        except Exception:
-                            card = None
-                if opening:
-                    # Style changes send synchronous messages. Run on the WebView's
-                    # thread so its resource callbacks can acquire the GIL at startup.
-                    self._on_ui(lambda: opacity(self.window, 0.0))
-                self.window.run_js(
-                    f"window.__bridgeTab={tab};window.__bridgeOpen?.(window.__bridgeTab)"
-                )
-                self.window.show()
-                self.window.restore()
-                if opening and self.anchor:
-                    animate(
-                        self.window, self.anchor, self.taskbar, True,
-                        self.origin, source, card=card,
-                    )
+                was_visible = bool(gui.IsWindowVisible(self.hwnd))
+                opened = self.window.run_js(
+                    f"window.__bridgeTab={tab};"
+                    "Boolean(window.__bridgeOpen && (window.__bridgeOpen(window.__bridgeTab), true))"
+                ) in (True, "true", 1)
+                # Position at the fixed size while still hidden, then wait for
+                # the page to finish rendering the requested tab (bounded) so
+                # the panel appears complete in one step with no loading morph.
+                self.fit()
+                if opened:
+                    ready.wait(READY_TIMEOUT)
+                with self.lock:
+                    active = bool(self.owner)
+                if active and not was_visible:
+                    self._on_ui(lambda: opacity(self.window, 1.0))
+                    self.window.show()
+                    self.window.restore()
+                    self._glass(True)
+                    ctypes.windll.dwmapi.DwmFlush()
             except Exception:
                 log.exception("Could not present Bridge drawer")
                 self.window.show()
             finally:
+                with self.lock:
+                    self._ready = self._ready_tab = None
                 if source:
                     source.ready.set()
                 self.taskbar.handoff = None
-                self._glass(True)

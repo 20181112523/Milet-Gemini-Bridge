@@ -184,6 +184,12 @@ class DesktopDrawerTest(unittest.TestCase):
             host.fit(320)
         self.assertEqual(host.anchor, (0, 0, 0, 0))
         fake_gui.SetWindowPos.assert_called_once()
+        # Fixed panel size regardless of what height the tab reported.
+        box = fake_gui.SetWindowPos.call_args[0]
+        self.assertEqual((box[4], box[5]), (504, 600))
+        host.fit(200)
+        host.fit(650)
+        self.assertEqual(fake_gui.SetWindowPos.call_count, 1)
 
     @patch.object(motion.time, "sleep")
     @patch.object(motion.time, "perf_counter", side_effect=[0, 1])
