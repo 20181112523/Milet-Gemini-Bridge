@@ -83,7 +83,9 @@ class DrawerHost:
             self._on_ui(update)
         except Exception:
             log.exception("Could not update drawer backdrop")
-        opacity(self.window, 0.88 if enabled and self.backdrop.hwnd else 1.0)
+        value = 0.88 if enabled and self.backdrop.hwnd else 1.0
+        opacity(self.window, value)
+        return value
 
     def request(self, tab="settings", anchor=None, owner="menu", toggle=False, origin=None, source=None):
         with self.lock:
@@ -340,20 +342,22 @@ class DrawerHost:
                     self.window.show()
                     self.window.restore()
                     if animate_open:
+                        # Hand over to the real window at its final backdrop
+                        # and alpha while the animation layer still covers it.
                         animate(
                             self.window, self.anchor, self.taskbar, True,
                             self.origin, source, card=card,
+                            on_reveal=lambda: self._glass(True),
                         )
-                        # Guarantee the real panel is visible even if the
-                        # animation could not capture a frame.
-                        self._on_ui(lambda: opacity(self.window, 1.0))
                     else:
+                        self._glass(True)
                         self._on_ui(lambda: opacity(self.window, 1.0))
-                    self._glass(True)
                     ctypes.windll.dwmapi.DwmFlush()
                     self._schedule_frame_refresh(self.tab)
             except Exception:
                 log.exception("Could not present Bridge drawer")
+                self._glass(True)
+                self._on_ui(lambda: opacity(self.window, 1.0))
                 self.window.show()
             finally:
                 with self.lock:

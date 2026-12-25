@@ -98,7 +98,7 @@ def capture_ready(window, opening):
         time.sleep(0.024)
 
 
-def animate(window, anchor, taskbar, opening, origin=None, source=None, card=None):
+def animate(window, anchor, taskbar, opening, origin=None, source=None, card=None, on_reveal=None):
     import win32gui as gui
     import win32con as c
 
@@ -115,7 +115,34 @@ def animate(window, anchor, taskbar, opening, origin=None, source=None, card=Non
     if card is None:
         card = capture_ready(window, opening)
     if card is None:
+        if opening and on_reveal is not None:
+            try:
+                on_reveal()
+            except Exception:
+                opacity(window, 1.0)
         return
+
+    def reveal(frame, at):
+        # Prepare the window's final look (backdrop, translucent alpha) while
+        # the overlay still covers it, then blend the overlay out instead of
+        # cutting to the real window so no border or brightness pops.
+        value = 1.0
+        if on_reveal is not None:
+            try:
+                result = on_reveal()
+                if isinstance(result, (int, float)):
+                    value = float(result)
+            except Exception:
+                value = 1.0
+        opacity(window, value)
+        ctypes.windll.dwmapi.DwmFlush()
+        if on_reveal is not None:
+            for step in (4, 3, 2, 1):
+                paint_layer(layer, frame.point(lambda v: round(v * (1 - step / 5))), at)
+                ctypes.windll.dwmapi.DwmFlush()
+            opacity(window, value)
+            ctypes.windll.dwmapi.DwmFlush()
+
     target = gui.GetWindowRect(form)[:2]
     left, top, right, bottom = anchor
     center = ((left + right) / 2, (top + bottom) / 2)
@@ -167,7 +194,6 @@ def animate(window, anchor, taskbar, opening, origin=None, source=None, card=Non
                 break
             ctypes.windll.dwmapi.DwmFlush()
         if opening:
-            opacity(window, 1.0)
-            ctypes.windll.dwmapi.DwmFlush()
+            reveal(image, pos)
     finally:
         gui.DestroyWindow(layer)
