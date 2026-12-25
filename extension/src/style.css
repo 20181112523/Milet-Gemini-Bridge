@@ -220,6 +220,11 @@ html[data-drawer="service"] :is(.desktop-collapse-head,.desktop-follow),
 html[data-drawer] .desktop-actions { display: none !important; }
 html[data-drawer] body { background:var(--canvas-glow),linear-gradient(135deg,var(--canvas),var(--surface-elevated)); }
 html[data-drawer="toolbar"], html[data-drawer="toolbar"] body { background: transparent; }
+/* The overlay drawer stays mounted while the native pages (prefs, service,
+   naming) are shown, so only hide it instead of destroying it. */
+html[data-drawer]:not([data-drawer="island"]):not([data-drawer="review"]) [data-gemini-bridge-host="top"] {
+  display: none !important;
+}
 
 /* 桌面抽屉统一两级菜单 */
 .drawer-nav {

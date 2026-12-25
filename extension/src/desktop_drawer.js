@@ -592,23 +592,27 @@ export function mountDrawer(service) {
   // The native window keeps one fixed size; content taller than the panel
   // scrolls inside the page, so tab switches never resize or jump.
   const fit = () => {};
+  let overlayKind = null;
   function suspend() {
     generation++;
     closeAnyDropdown();
     clearInterval(timer);
-    overlay?.destroy();
-    overlay = null;
+    // Keep the overlay mounted: hide it via CSS and pause its polling instead
+    // of tearing it down, so returning to it never reloads the whole panel.
+    overlay?.setActive?.(false);
   }
   function open(tab) {
     window.__bridgeTab = tab;
+    generation++;
     closeAnyDropdown();
+    clearInterval(timer);
     const approval = tab.startsWith("approval:");
     const isName = /^(name|session):/.test(tab);
     const isService = tab === "service" || tab === "service:channel";
     const isPrefs = tab === "prefs" || tab.startsWith("prefs:");
     const mode = isName ? "name" : isService ? "service" : isPrefs ? "prefs" : approval ? "review" : "island";
-    if (mode !== root.dataset.drawer) suspend();
     root.dataset.drawer = mode;
+    if (mode !== "island" && mode !== "review") overlay?.setActive?.(false);
 
     const showNav = !approval && !isName;
     nav.hidden = !showNav;
@@ -635,9 +639,13 @@ export function mountDrawer(service) {
         if (root.dataset.drawer === "prefs") renderPrefs(currentSubTab, { preserveOpenDropdown: true });
       }).catch(() => {});
     } else {
-      if (!overlay) {
+      const kind = approval ? "review" : "island";
+      if (!overlay || overlayKind !== kind) {
+        overlay?.destroy?.();
         overlay = mountGeminiBridgeOverlay({ transport: { ...desktopTransport(), ...transport, reviewOnly: approval }, theme: theme() });
+        overlayKind = kind;
       }
+      overlay.setActive?.(true);
       overlay.openDrawer(
         tab === "setup" ? "setup" : (tab === "activity" || tab === "records") ? "records" : tab === "notes" ? "notes" : "settings",
         approval ? tab.slice("approval:".length) : null

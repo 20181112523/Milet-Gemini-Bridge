@@ -6220,6 +6220,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   let toastTimer = null;
   let pollTimer = null;
   let liveTimer = null;
+  let desktopActive = true;
   let countdownTimer = null;
   let recentCallTimer = null;
   let recentCallFadeTimer = null;
@@ -14914,6 +14915,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   if (desktop) {
     liveTimer = setInterval(() => {
+      if (!desktopActive) return;
       if (!document.hidden && !state.loading && !state.decidingIds.size && state.policySaveState !== "saving") {
         refreshAll(false, true);
       }
@@ -15032,17 +15034,29 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     setTheme,
     setToolbarLayout,
     openDrawer: (tab, approvalId = null) => {
+      const tabChanged = state.drawerTab !== tab;
       state.confirmDesktopAuth = null;
       if (desktop) {
         state.cardMinimized = false;
         state.reviewClosing = false;
         state.noticeApprovalId = approvalId;
-        if (approvalId) refreshAll(false, true);
+        // Switching tabs refreshes data in the background; only the data area
+        // updates once the reply arrives, the mounted panel stays put.
+        if (approvalId || (tabChanged && !state.loading)) refreshAll(false, true);
       }
       state.drawerTab = tab;
       state.moreSettingsOpen = false;
       state.riskConfirm = null;
       renderAll();
+    },
+    // The desktop shell hides the overlay when another native page (prefs,
+    // connection, naming) is shown. Pause its polling instead of tearing the
+    // whole drawer down, so coming back needs no remount and no loading flash.
+    setActive: (active) => {
+      const next = Boolean(active);
+      if (next === desktopActive) return;
+      desktopActive = next;
+      if (next && !destroyed) refreshAll(false, true);
     },
     isDashboardReady: () => Boolean(state.dashboard),
     whenReady: () =>
