@@ -607,10 +607,17 @@ def start_quick_tunnel_process(port, *, stop_event=None, directory=None, provide
         raise
 
 
-def start_named_tunnel_process(token, origin, port, *, directory=None):
-    """静默启动 Cloudflare Named Tunnel，返回 (validated_origin, proc)。"""
+def start_named_tunnel_process(token, origin, port, *, directory=None, config=None, name=None):
+    """静默启动 Cloudflare Named Tunnel，返回 (validated_origin, proc)。
+
+    两种凭证方式：
+    - 默认：TUNNEL_TOKEN 环境变量（云端托管 / 手动粘贴 Token）；
+    - 传入 config（引导配置生成的本地 config.yml）：cloudflared 走本地 ingress，
+      不需要把 token 放进环境变量，也不依赖 ~/.cloudflared/config.yml。
+    """
     cleaned_token = (token or "").strip()
-    if not cleaned_token:
+    config_path = str(config or "").strip()
+    if not cleaned_token and not config_path:
         raise ValueError(t("desktop.named_tunnel_missing_token", directory=directory))
     validated = validate_origin(origin, port)
     if not validated.startswith("https://"):
@@ -618,6 +625,8 @@ def start_named_tunnel_process(token, origin, port, *, directory=None):
     executable = _find_cloudflared()
     if executable is None:
         raise ValueError(t("desktop.named_tunnel_missing_cloudflared", directory=directory))
+    if config_path and not Path(config_path).is_file():
+        raise ValueError(t("desktop.named_tunnel_missing_config", directory=directory, path=config_path))
     _cleanup_stale_managed_tunnel(directory)
     external_pids = _find_external_cloudflared_pids()
     warning = None
@@ -629,9 +638,17 @@ def start_named_tunnel_process(token, origin, port, *, directory=None):
         )
         print(f"gemini-bridge: WARN: {warning}", file=sys.stderr, flush=True)
     env = os.environ.copy()
-    env["TUNNEL_TOKEN"] = cleaned_token
+    if config_path:
+        env.pop("TUNNEL_TOKEN", None)
+        command = [executable, "tunnel", "--no-autoupdate", *quick_tunnel_protocol_args(),
+                   "--config", config_path, "run"]
+        if (name or "").strip():
+            command.append(str(name).strip())
+    else:
+        env["TUNNEL_TOKEN"] = cleaned_token
+        command = [executable, "tunnel", "--no-autoupdate", *quick_tunnel_protocol_args(), "run"]
     proc = subprocess.Popen(
-        [executable, "tunnel", "--no-autoupdate", *quick_tunnel_protocol_args(), "run"],
+        command,
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -639,7 +656,7 @@ def start_named_tunnel_process(token, origin, port, *, directory=None):
         creationflags=_NO_WINDOW,
     )
     _attach_windows_kill_on_close_job(proc)
-    _record_managed_tunnel(directory, proc, "named")
+    _record_managed_tunnel(directory, proc, "named-local" if config_path else "named")
     if warning:
         proc._gb_tunnel_warning = warning
     try:
@@ -681,9 +698,9 @@ def quick_tunnel(port, *, directory=None, provider=None):
 
 
 @contextlib.contextmanager
-def named_tunnel(token, origin, port, *, directory=None):
+def named_tunnel(token, origin, port, *, directory=None, config=None, name=None):
     """启动 Cloudflare Named Tunnel，配合固定 HTTPS 域名使用，避免重启换址。"""
-    validated, proc = start_named_tunnel_process(token, origin, port, directory=directory)
+    validated, proc = start_named_tunnel_process(token, origin, port, directory=directory, config=config, name=name)
     try:
         yield validated, proc
     finally:
@@ -734,6 +751,8 @@ def build_connection_command(prefs):
 def _resolve_tunnel_context(mode, args, port, *, directory=None):
     origin_arg = getattr(args, "origin", None) or os.environ.get("GEMINI_BRIDGE_ORIGIN")
     token_arg = getattr(args, "tunnel_token", None) or os.environ.get("GEMINI_BRIDGE_TUNNEL_TOKEN")
+    config_arg = getattr(args, "tunnel_config", None) or os.environ.get("GEMINI_BRIDGE_TUNNEL_CONFIG")
+    tunnel_name_arg = getattr(args, "tunnel_name", None) or os.environ.get("GEMINI_BRIDGE_TUNNEL_NAME")
     provider_arg = getattr(args, "tunnel_provider", None) or os.environ.get("GEMINI_BRIDGE_TUNNEL_PROVIDER")
     relay_url_arg = getattr(args, "relay_url", None) or os.environ.get("GEMINI_BRIDGE_RELAY_URL")
     relay_token_arg = getattr(args, "relay_token", None) or os.environ.get("GEMINI_BRIDGE_RELAY_TOKEN")
@@ -745,8 +764,9 @@ def _resolve_tunnel_context(mode, args, port, *, directory=None):
             url = relay_url_arg or saved.get("relayUrl") or DEFAULT_DESKTOP_PREFS["relayUrl"]
             token = relay_token_arg or saved.get("relayToken") or ""
             return relay_tunnel(url, token, port)
-        if token_arg:
-            return named_tunnel(token_arg, origin_arg, port, directory=directory)
+        if token_arg or (config_arg and Path(str(config_arg)).is_file()):
+            return named_tunnel(token_arg, origin_arg, port, directory=directory,
+                                config=config_arg, name=tunnel_name_arg)
         return quick_tunnel(port, directory=directory, provider=provider_arg)
     return contextlib.nullcontext((validate_origin(origin_arg, port), None))
 
@@ -871,6 +891,8 @@ def run_app(directory, args):
         "authMode": args.auth if args.auth is not None else saved["authMode"],
         "origin": args.origin if args.origin is not None else saved["origin"],
         "tunnelToken": args.tunnel_token if args.tunnel_token is not None else saved["tunnelToken"],
+        "tunnelConfig": getattr(args, "tunnel_config", None) or saved.get("tunnelConfig") or "",
+        "tunnelName": getattr(args, "tunnel_name", None) or saved.get("tunnelName") or "",
         "port": args.port if args.port is not None else saved["port"],
         "noPlugins": bool(args.no_plugins),
         "plugins": list(args.plugin or []),

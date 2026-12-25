@@ -124,6 +124,7 @@ MESSAGES = {
     "desktop.named_tunnel_missing_cloudflared": "cloudflared wasn't found. Install it and add it to PATH (on Windows, run winget install Cloudflare.cloudflared).",
     "desktop.named_tunnel_missing_origin": "Specify --origin https://<your-domain> when using --tunnel-token.",
     "desktop.named_tunnel_missing_token": "A Named Tunnel requires a non-empty --tunnel-token or GEMINI_BRIDGE_TUNNEL_TOKEN.",
+    "desktop.named_tunnel_missing_config": "The saved tunnel config was not found: {path}. Re-run the Cloudflare guided setup.",
     "desktop.no_folder_selected": "No valid folder was selected.",
     "desktop.no_workspace_selected": "No workspace was selected for removal.",
     "desktop.open_skill_folder_error": "Couldn't open the Skill folder: {detail}",

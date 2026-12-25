@@ -295,3 +295,29 @@ export async function rotateSecretUrl() {
   const api = await waitForDesktopApi();
   return api.rotate_secret_url();
 }
+
+// Cloudflare 固定域名引导配置（仅独立桌面伴侣支持）
+export async function cfStatus() {
+  const api = await waitForDesktopApi();
+  return api.cf_status();
+}
+
+export async function cfLogin(relogin = false) {
+  const api = await waitForDesktopApi();
+  return api.cf_login(Boolean(relogin));
+}
+
+export async function cfZones() {
+  const api = await waitForDesktopApi();
+  return api.cf_zones();
+}
+
+export async function cfTunnels() {
+  const api = await waitForDesktopApi();
+  return api.cf_tunnels();
+}
+
+export async function cfApply(payload) {
+  const api = await waitForDesktopApi();
+  return api.cf_apply(payload ?? {});
+}

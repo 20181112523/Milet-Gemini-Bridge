@@ -226,3 +226,28 @@ export async function rotateSecretUrl() {
   if (!IS_DESKTOP) return { ok: false, error: "仅独立桌面伴侣支持此操作" };
   return realApi.rotateSecretUrl();
 }
+
+export async function cfStatus() {
+  if (!IS_DESKTOP) return { ok: false, code: "desktop_only" };
+  return realApi.cfStatus();
+}
+
+export async function cfLogin(relogin = false) {
+  if (!IS_DESKTOP) return { ok: false, code: "desktop_only" };
+  return realApi.cfLogin(relogin);
+}
+
+export async function cfZones() {
+  if (!IS_DESKTOP) return { ok: false, code: "desktop_only" };
+  return realApi.cfZones();
+}
+
+export async function cfTunnels() {
+  if (!IS_DESKTOP) return { ok: false, code: "desktop_only" };
+  return realApi.cfTunnels();
+}
+
+export async function cfApply(payload) {
+  if (!IS_DESKTOP) return { ok: false, code: "desktop_only" };
+  return realApi.cfApply(payload);
+}

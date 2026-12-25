@@ -124,6 +124,7 @@ MESSAGES = {
     "desktop.named_tunnel_missing_cloudflared": "未找到 cloudflared，请先安装并加入 PATH（Windows 可运行 winget install Cloudflare.cloudflared）。",
     "desktop.named_tunnel_missing_origin": "使用 --tunnel-token 固定隧道时，必须同时指定 --origin https://<你的域名>。",
     "desktop.named_tunnel_missing_token": "Named Tunnel 需要提供非空的 --tunnel-token（或 GEMINI_BRIDGE_TUNNEL_TOKEN）。",
+    "desktop.named_tunnel_missing_config": "找不到已保存的隧道配置文件：{path}，请重新运行 Cloudflare 引导配置。",
     "desktop.no_folder_selected": "未选择有效目录。",
     "desktop.no_workspace_selected": "未指定要移除的工作区。",
     "desktop.open_skill_folder_error": "无法打开 Skill 目录：{detail}",

@@ -130,14 +130,34 @@
           已启用 256 位随机私密网址，桌面客户端与网页端均可直接粘贴绑定；请勿外泄该网址，写/删/命令仍需本机审批。
         </div>
 
-        <details id="desktop-advanced" class="desktop-advanced">
-          <summary data-i18n="desktop.advanced">高级连接选项（固定域名 / 隧道 Token / 端口）</summary>
-          <div class="desktop-adv-grid">
-            <input id="desktop-origin-input" class="desktop-input" type="text" placeholder="公网 HTTPS 域名（可选，如 https://mcp.example.com）" aria-label="公网 HTTPS 域名" data-i18n-placeholder="desktop.originPlaceholder" data-i18n-aria-label="desktop.originAria">
-            <input id="desktop-token-input" class="desktop-input" type="password" placeholder="Cloudflare Named Tunnel Token（可选，用于固定隧道）" aria-label="Cloudflare 隧道 Token" data-i18n-placeholder="desktop.tokenPlaceholder" data-i18n-aria-label="desktop.tokenAria">
-            <input id="desktop-port-input" class="desktop-input" type="number" min="1024" max="65535" placeholder="本机监听端口（1024–65535，默认 47645）" aria-label="监听端口" data-i18n-placeholder="desktop.portPlaceholder" data-i18n-aria-label="desktop.portAria">
+        <div id="desktop-cf-config" class="cf-config" hidden>
+          <div id="desktop-cf-mode-row" class="cf-mode-row">
+            <div class="desktop-seg" role="radiogroup" aria-label="Cloudflare 配置方式" data-i18n-aria-label="desktop.cfModeAria">
+              <button id="desktop-cf-mode-manual" class="desktop-seg-btn" type="button" role="radio" aria-checked="true" data-cf-mode="manual" data-i18n="desktop.cfModeManual">手动填写</button>
+              <button id="desktop-cf-mode-wizard" class="desktop-seg-btn" type="button" role="radio" aria-checked="false" data-cf-mode="wizard" data-i18n="desktop.cfModeWizard">引导配置</button>
+            </div>
+            <span id="desktop-cf-mode-hint" class="cf-mode-hint" data-i18n="desktop.cfModeHint">固定域名：手动填，或一步步引导配置</span>
           </div>
-        </details>
+          <details id="desktop-advanced" class="desktop-advanced">
+            <summary data-i18n="desktop.advanced">高级连接选项（固定域名 / 隧道 Token / 端口）</summary>
+            <div class="desktop-adv-grid">
+              <input id="desktop-origin-input" class="desktop-input" type="text" placeholder="公网 HTTPS 域名（可选，如 https://mcp.example.com）" aria-label="公网 HTTPS 域名" data-i18n-placeholder="desktop.originPlaceholder" data-i18n-aria-label="desktop.originAria">
+              <input id="desktop-token-input" class="desktop-input" type="password" placeholder="Cloudflare Named Tunnel Token（可选，用于固定隧道）" aria-label="Cloudflare 隧道 Token" data-i18n-placeholder="desktop.tokenPlaceholder" data-i18n-aria-label="desktop.tokenAria">
+              <input id="desktop-port-input" class="desktop-input" type="number" min="1024" max="65535" placeholder="本机监听端口（1024–65535，默认 47645）" aria-label="监听端口" data-i18n-placeholder="desktop.portPlaceholder" data-i18n-aria-label="desktop.portAria">
+            </div>
+          </details>
+          <section id="cf-wizard" class="cf-wizard" hidden aria-live="polite">
+            <div class="cf-wizard-head">
+              <span id="cf-wizard-progress" class="cf-wizard-progress"></span>
+              <span id="cf-wizard-title" class="cf-wizard-title"></span>
+            </div>
+            <div id="cf-wizard-body" class="cf-wizard-body"></div>
+            <div id="cf-wizard-actions" class="cf-wizard-actions">
+              <button id="cf-wizard-back" class="desktop-btn" type="button" data-i18n="desktop.cfBack">上一步</button>
+              <button id="cf-wizard-next" class="desktop-btn primary" type="button"></button>
+            </div>
+          </section>
+        </div>
       </div>
 
       <div class="desktop-row">

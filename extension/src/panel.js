@@ -5,6 +5,11 @@ import {
   IS_LIVE,
   approveLink,
   cancelNote,
+  cfApply,
+  cfLogin,
+  cfStatus,
+  cfTunnels,
+  cfZones,
   copyDesktopText,
   decideApproval,
   enqueueNote,
@@ -123,9 +128,13 @@ const state = {
     authMode: "oauth",
     origin: "",
     tunnelToken: "",
+    tunnelConfig: "",
+    tunnelName: "",
     tunnelProvider: "cloudflare",
     port: "",
   },
+  cfMode: "manual",
+  cfWizard: null,
   desktopServiceBusy: false,
 };
 
@@ -867,16 +876,23 @@ function focusCheckedRadio(key) {
 function syncDesktopFormFromInfo(info, force = false) {
   if (!info?.prefs) return;
   if (state.desktopFormInitialized && state.desktopFormDirty && !force) return;
+  const firstSync = !state.desktopFormInitialized;
   state.desktopForm = {
     mode: info.prefs.mode === "serve" ? "serve" : "tunnel",
     authMode: info.prefs.authMode === "secret-url" ? "secret-url" : "oauth",
     origin: info.prefs.origin || "",
     tunnelToken: info.prefs.tunnelToken || "",
+    tunnelConfig: info.prefs.tunnelConfig || "",
+    tunnelName: info.prefs.tunnelName || "",
     tunnelProvider: ["tailscale", "relay"].includes(info.prefs.tunnelProvider) ? info.prefs.tunnelProvider : "cloudflare",
     relayUrl: info.prefs.relayUrl || "",
     relayToken: info.prefs.relayToken || "",
     port: info.prefs.port ? String(info.prefs.port) : "",
   };
+  if (firstSync) {
+    // 之前用「引导配置」生成的固定隧道 → 默认回到引导页签；否则默认手动填写。
+    state.cfMode = info.prefs.tunnelConfig ? "wizard" : "manual";
+  }
   state.desktopFormInitialized = true;
   state.desktopFormDirty = false;
   const originEl = $("desktop-origin-input");
@@ -889,6 +905,7 @@ function syncDesktopFormFromInfo(info, force = false) {
   if (relayUrlEl && document.activeElement !== relayUrlEl) relayUrlEl.value = state.desktopForm.relayUrl;
   if (relayTokenEl && document.activeElement !== relayTokenEl) relayTokenEl.value = state.desktopForm.relayToken;
   if (portEl && document.activeElement !== portEl) portEl.value = state.desktopForm.port;
+  if (firstSync && state.cfMode === "wizard") cfWizardEnter();
 }
 
 function readDesktopFormConfig() {
@@ -904,6 +921,8 @@ function readDesktopFormConfig() {
     authMode: state.desktopForm.authMode,
     origin,
     tunnelToken,
+    tunnelConfig: state.desktopForm.tunnelConfig || "",
+    tunnelName: state.desktopForm.tunnelName || "",
     relayUrl,
     relayToken,
     port: Number.isFinite(portNum) ? portNum : null,
@@ -926,6 +945,8 @@ function syncDesktopFormFromConnectionPrefs(prefs, force = false) {
     authMode: prefs.authMode === "secret-url" ? "secret-url" : "oauth",
     origin: prefs.origin || "",
     tunnelToken: "",
+    tunnelConfig: "",
+    tunnelName: "",
     tunnelProvider: ["tailscale", "relay"].includes(prefs.tunnelProvider) ? prefs.tunnelProvider : "cloudflare",
     relayUrl: prefs.relayUrl || "https://relay.gemini-bridge.bar",
     relayToken: "",
@@ -949,6 +970,746 @@ function syncDesktopFormFromConnectionPrefs(prefs, force = false) {
     relayTokenEl.placeholder = prefs.hasRelayToken ? t("overlay.connRelayTokenSaved") : t("overlay.connRelayTokenEmpty");
   }
   if (portEl && document.activeElement !== portEl) portEl.value = state.desktopForm.port;
+}
+
+// ---------------------------------------------------------------------------
+// Cloudflare 固定域名：引导配置（登录 → 选域名 → 选/建隧道 → 端口 → 生成并应用）
+// 手动填写保留在「高级连接选项」里，两种方式由 cfMode 切换。
+// ---------------------------------------------------------------------------
+let cfApplyAndRestart = null;
+let cfLoginTimer = null;
+const CF_STEP_COUNT = 5;
+const CF_STEP_KEYS = ["cf.stepLogin", "cf.stepDomain", "cf.stepTunnel", "cf.stepPort", "cf.stepApply"];
+const CF_HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
+const CF_TUNNEL_NAME_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9_-]{0,62}[a-zA-Z0-9])?$/;
+
+function cfErrorText(code, detail = "") {
+  const key = `cf.err.${code || "generic"}`;
+  const text = t(key, { detail: detail || "" });
+  if (text !== key) return text;
+  return t("cf.err.generic", { detail: detail || "" });
+}
+
+function newCfWizard(ignoreSaved = false) {
+  const savedConfig = ignoreSaved ? "" : String(state.desktopForm.tunnelConfig || "").trim();
+  const savedOrigin = String(state.desktopForm.origin || "").trim();
+  const wizard = {
+    step: savedConfig ? 5 : 1,
+    status: null,
+    statusLoading: false,
+    loginPending: false,
+    loginUrl: "",
+    zones: null,
+    zonesLoading: false,
+    zonesError: "",
+    zone: "",
+    manualHost: false,
+    manualHostValue: "",
+    prefix: "gemini-bridge",
+    hostname: savedConfig ? savedOrigin.replace(/^https?:\/\//i, "").replace(/\/.*$/, "") : "",
+    tunnels: null,
+    tunnelsLoading: false,
+    tunnelsError: "",
+    tunnelMode: "new",
+    tunnelName: savedConfig ? String(state.desktopForm.tunnelName || "gemini-bridge") : "gemini-bridge",
+    existingId: "",
+    port: state.desktopForm.port || "47645",
+    busy: false,
+    error: "",
+    errorCode: "",
+    notice: "",
+    steps: [],
+    result: null,
+    configured: Boolean(savedConfig),
+    savedOrigin: savedConfig ? savedOrigin : "",
+    savedName: savedConfig ? String(state.desktopForm.tunnelName || "") : "",
+    lastRenderedKey: "",
+  };
+  return wizard;
+}
+
+function cfWizardEnsure() {
+  if (!state.cfWizard) state.cfWizard = newCfWizard();
+  return state.cfWizard;
+}
+
+function cfWizardHostname(w) {
+  if (w.manualHost) return String(w.manualHostValue || "").trim().toLowerCase();
+  const prefix = String(w.prefix || "").trim().toLowerCase();
+  if (!w.zone || !prefix) return "";
+  return `${prefix}.${w.zone}`;
+}
+
+function cfStopLoginPoll() {
+  if (cfLoginTimer) {
+    clearInterval(cfLoginTimer);
+    cfLoginTimer = null;
+  }
+}
+
+function cfStartLoginPoll() {
+  if (cfLoginTimer) return;
+  cfLoginTimer = setInterval(() => {
+    const w = state.cfWizard;
+    if (!w || !w.loginPending) {
+      cfStopLoginPoll();
+      return;
+    }
+    if (!w.statusLoading) cfRefreshStatus();
+  }, 1200);
+}
+
+function cfNode(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+
+function cfNote(text, extraClass = "") {
+  return cfNode("div", `cf-note${extraClass ? " " + extraClass : ""}`, text);
+}
+
+function cfMeta(text) {
+  return cfNode("div", "cf-meta", text);
+}
+
+function cfErrorBox(text) {
+  const box = cfNode("div", "cf-error", text);
+  box.setAttribute("role", "alert");
+  return box;
+}
+
+function cfLink(text, onClick) {
+  const btn = cfNode("button", "desktop-link-btn cf-link", text);
+  btn.type = "button";
+  btn.addEventListener("click", onClick);
+  return btn;
+}
+
+function cfOption(text, selected, onClick) {
+  const btn = cfNode("button", "cf-option", text);
+  btn.type = "button";
+  btn.setAttribute("role", "radio");
+  btn.setAttribute("aria-checked", String(Boolean(selected)));
+  btn.dataset.selected = String(Boolean(selected));
+  btn.addEventListener("click", onClick);
+  return btn;
+}
+
+function cfInput({ type = "text", value = "", placeholder = "", ariaLabel = "", min = "", max = "" }) {
+  const input = document.createElement("input");
+  input.className = "desktop-input cf-input";
+  input.type = type;
+  input.value = value;
+  if (placeholder) input.placeholder = placeholder;
+  if (ariaLabel) input.setAttribute("aria-label", ariaLabel);
+  if (min !== "") input.min = String(min);
+  if (max !== "") input.max = String(max);
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  return input;
+}
+
+function cfMaskToken(token) {
+  const text = String(token || "");
+  if (text.length <= 20) return text;
+  return `${text.slice(0, 10)}…${text.slice(-6)}`;
+}
+
+async function cfRefreshStatus() {
+  const w = cfWizardEnsure();
+  w.statusLoading = true;
+  cfWizardRender();
+  let res;
+  try {
+    res = await cfStatus();
+  } catch (err) {
+    res = { ok: false, code: "failed", detail: err?.message || String(err) };
+  }
+  w.statusLoading = false;
+  if (res?.ok === false) {
+    w.errorCode = res.code || "failed";
+    w.error = cfErrorText(w.errorCode, res.detail || "");
+    cfWizardRender();
+    return;
+  }
+  const wasPending = w.loginPending;
+  w.status = res;
+  const login = res?.login || {};
+  if (res?.loggedIn) {
+    w.loginPending = false;
+    cfStopLoginPoll();
+    w.error = "";
+    w.errorCode = "";
+    if (w.step === 1 && wasPending) {
+      w.step = 2;
+      cfWizardRender(true);
+      cfLoadZones();
+      return;
+    }
+  } else if (login.pending) {
+    w.loginPending = true;
+    w.loginUrl = login.url || w.loginUrl || "";
+    cfStartLoginPoll();
+  } else {
+    w.loginPending = false;
+    if (login.code) {
+      w.errorCode = login.code;
+      w.error = cfErrorText(login.code, login.detail || "");
+    }
+  }
+  cfWizardRender();
+}
+
+async function cfStartLogin(relogin = false) {
+  const w = cfWizardEnsure();
+  if (w.busy) return;
+  let res;
+  try {
+    res = await cfLogin(Boolean(relogin));
+  } catch (err) {
+    res = { ok: false, code: "failed", detail: err?.message || String(err) };
+  }
+  if (res?.ok === false) {
+    w.loginPending = false;
+    w.errorCode = res.code || "failed";
+    w.error = cfErrorText(w.errorCode, res.detail || "");
+    cfWizardRender(true);
+    return;
+  }
+  if (res?.loggedIn) {
+    await cfRefreshStatus();
+    if (w.step === 1) {
+      w.step = 2;
+      cfWizardRender(true);
+      cfLoadZones();
+    }
+    return;
+  }
+  w.loginPending = true;
+  w.loginUrl = res?.url || "";
+  w.error = "";
+  w.errorCode = "";
+  cfWizardRender(true);
+  cfStartLoginPoll();
+}
+
+async function cfLoadZones(force = false) {
+  const w = cfWizardEnsure();
+  if (w.zonesLoading) return;
+  if (w.zones && !force) return;
+  w.zonesLoading = true;
+  w.zonesError = "";
+  cfWizardRender();
+  let res;
+  try {
+    res = await cfZones();
+  } catch (err) {
+    res = { ok: false, code: "failed", detail: err?.message || String(err) };
+  }
+  w.zonesLoading = false;
+  if (res?.ok) {
+    w.zones = Array.isArray(res.zones) ? res.zones : [];
+    if (!w.zone && w.zones.length === 1) w.zone = w.zones[0].name;
+  } else {
+    w.zones = w.zones || [];
+    w.zonesError = cfErrorText(res?.code, res?.detail);
+  }
+  cfWizardRender();
+}
+
+async function cfLoadTunnels(force = false) {
+  const w = cfWizardEnsure();
+  if (w.tunnelsLoading) return;
+  if (w.tunnels && !force) return;
+  w.tunnelsLoading = true;
+  w.tunnelsError = "";
+  cfWizardRender();
+  let res;
+  try {
+    res = await cfTunnels();
+  } catch (err) {
+    res = { ok: false, code: "failed", detail: err?.message || String(err) };
+  }
+  w.tunnelsLoading = false;
+  if (res?.ok) {
+    w.tunnels = Array.isArray(res.tunnels) ? res.tunnels : [];
+  } else {
+    w.tunnels = w.tunnels || [];
+    w.tunnelsError = cfErrorText(res?.code, res?.detail);
+  }
+  cfWizardRender();
+}
+
+function cfWizardGo(step) {
+  const w = cfWizardEnsure();
+  w.step = Math.min(CF_STEP_COUNT, Math.max(1, step));
+  w.error = "";
+  w.errorCode = "";
+  w.notice = "";
+  cfWizardRender(true);
+  if (w.step === 1) cfRefreshStatus();
+  else if (w.step === 2 && !w.zones) cfLoadZones();
+  else if (w.step === 3 && !w.tunnels) cfLoadTunnels();
+}
+
+function cfWizardReset() {
+  cfStopLoginPoll();
+  state.cfWizard = newCfWizard(true);
+  state.cfWizard.step = 1;
+  cfRefreshStatus();
+  cfWizardRender(true);
+}
+
+function cfWizardEnter() {
+  const w = cfWizardEnsure();
+  if (!w.status || w.loginPending) cfRefreshStatus();
+  else if (w.step === 2 && !w.zones) cfLoadZones();
+  else if (w.step === 3 && !w.tunnels) cfLoadTunnels();
+}
+
+async function cfWizardNext() {
+  const w = cfWizardEnsure();
+  if (w.busy) return;
+  if (w.step === 1) {
+    if (!w.status?.loggedIn) {
+      await cfStartLogin(false);
+      return;
+    }
+    cfWizardGo(2);
+    return;
+  }
+  if (w.step === 2) {
+    const host = cfWizardHostname(w);
+    if (!CF_HOSTNAME_RE.test(host)) {
+      w.errorCode = "invalid_hostname";
+      w.error = cfErrorText("invalid_hostname", host);
+      cfWizardRender(true);
+      return;
+    }
+    w.hostname = host;
+    if (w.tunnelMode === "new" && (!w.tunnelName || w.tunnelName === "gemini-bridge")) {
+      const base = (w.manualHost ? host.split(".")[0] : w.prefix || "")
+        .replace(/[^a-zA-Z0-9-]/g, "-")
+        .replace(/^-+|-+$/g, "") || "gemini-bridge";
+      const generated = /(^|-)bridge$/.test(base) ? base : `${base}-bridge`;
+      w.tunnelName = generated.slice(0, 60).replace(/-+$/g, "");
+    }
+    cfWizardGo(3);
+    return;
+  }
+  if (w.step === 3) {
+    if (w.tunnelMode === "new") {
+      const name = String(w.tunnelName || "").trim();
+      if (!CF_TUNNEL_NAME_RE.test(name)) {
+        w.errorCode = "invalid_name";
+        w.error = cfErrorText("invalid_name", name);
+        cfWizardRender(true);
+        return;
+      }
+    } else if (!w.existingId) {
+      w.error = t("cf.selectTunnelFirst");
+      cfWizardRender(true);
+      return;
+    }
+    cfWizardGo(4);
+    return;
+  }
+  if (w.step === 4) {
+    const portNum = Number.parseInt(String(w.port ?? "").trim(), 10);
+    if (!Number.isFinite(portNum) || portNum < 1024 || portNum > 65535) {
+      w.errorCode = "invalid_port";
+      w.error = cfErrorText("invalid_port", String(w.port ?? ""));
+      cfWizardRender(true);
+      return;
+    }
+    w.port = String(portNum);
+    state.desktopForm.port = String(portNum);
+    const portEl = $("desktop-port-input");
+    if (portEl) portEl.value = String(portNum);
+    cfWizardGo(5);
+    return;
+  }
+}
+
+async function cfWizardApply(overwrite = false) {
+  const w = cfWizardEnsure();
+  if (w.busy) return;
+  if (!w.hostname) w.hostname = cfWizardHostname(w);
+  w.busy = true;
+  w.error = "";
+  w.errorCode = "";
+  w.result = null;
+  w.steps = [];
+  w.notice = t("cf.applyingNote");
+  cfWizardRender(true);
+  let res;
+  try {
+    res = await cfApply({
+      hostname: w.hostname,
+      port: Number.parseInt(String(w.port), 10),
+      mode: w.tunnelMode === "existing" ? "existing" : "new",
+      tunnelName: w.tunnelMode === "existing" ? "" : String(w.tunnelName || "").trim(),
+      tunnelId: w.tunnelMode === "existing" ? w.existingId : "",
+      overwriteDns: Boolean(overwrite),
+    });
+  } catch (err) {
+    res = { ok: false, code: "failed", detail: err?.message || String(err) };
+  }
+  w.busy = false;
+  w.notice = "";
+  if (!res?.ok) {
+    w.errorCode = res?.code || "failed";
+    w.error = cfErrorText(w.errorCode, res?.detail || "");
+    w.steps = Array.isArray(res?.steps) ? res.steps : [];
+    cfWizardRender(true);
+    return;
+  }
+  w.result = res;
+  w.error = "";
+  w.errorCode = "";
+  w.steps = Array.isArray(res.steps) ? res.steps : [];
+  w.configured = false;
+  // 回填到手动表单，保持两处一致
+  state.desktopForm.mode = "tunnel";
+  state.desktopForm.tunnelProvider = "cloudflare";
+  state.desktopForm.origin = res.origin || "";
+  state.desktopForm.tunnelToken = res.token || "";
+  state.desktopForm.tunnelConfig = res.configPath || "";
+  state.desktopForm.tunnelName = res.tunnelName || "";
+  if (res.port) state.desktopForm.port = String(res.port);
+  state.desktopFormDirty = true;
+  const setVal = (id, value) => {
+    const el = $(id);
+    if (el) el.value = value;
+  };
+  setVal("desktop-origin-input", state.desktopForm.origin);
+  setVal("desktop-token-input", state.desktopForm.tunnelToken);
+  setVal("desktop-port-input", state.desktopForm.port);
+  cfWizardRender(true);
+  if (typeof cfApplyAndRestart === "function") await cfApplyAndRestart();
+  cfWizardRender(true);
+}
+
+function cfBuildStepLogin(body, w) {
+  const status = w.status;
+  if (!status) {
+    body.append(cfNote(w.statusLoading ? t("cf.checking") : t("cf.checking")));
+    if (w.error) body.append(cfErrorBox(w.error));
+    return;
+  }
+  if (!status.installed) {
+    body.append(cfErrorBox(t("cf.notInstalled")));
+    return;
+  }
+  body.append(cfMeta(status.version ? `cloudflared ${status.version}` : "cloudflared"));
+  if (status.loggedIn) {
+    body.append(cfNote(t("cf.loggedIn"), "cf-ok"));
+    if (status.accountId) body.append(cfMeta(t("cf.accountId", { id: status.accountId })));
+    const reloginBtn = cfLink(t("cf.relogin"), () => cfStartLogin(true));
+    reloginBtn.disabled = w.busy;
+    body.append(reloginBtn);
+  } else if (w.loginPending) {
+    body.append(cfNote(t("cf.loginPending"), "cf-wait"));
+    body.append(cfMeta(t("cf.loginPendingHint")));
+    if (w.loginUrl) body.append(cfMeta(w.loginUrl));
+    if (w.error) body.append(cfErrorBox(w.error));
+  } else {
+    body.append(cfNote(t("cf.notLoggedIn")));
+    body.append(cfMeta(t("cf.loginHint")));
+    if (w.error) body.append(cfErrorBox(w.error));
+  }
+}
+
+function cfBuildStepDomain(body, w) {
+  if (w.manualHost) {
+    body.append(cfMeta(t("cf.hostnameLabel")));
+    const input = cfInput({
+      type: "text",
+      value: w.manualHostValue,
+      placeholder: "app.example.com",
+      ariaLabel: t("cf.hostnameLabel"),
+    });
+    input.addEventListener("input", () => {
+      w.manualHostValue = input.value;
+      w.hostname = cfWizardHostname(w);
+      const pv = body.querySelector(".cf-preview");
+      if (pv) pv.textContent = w.hostname ? `https://${w.hostname}` : t("cf.previewPlaceholder");
+    });
+    body.append(input);
+    body.append(cfLink(t("cf.useZoneList"), () => {
+      w.manualHost = false;
+      w.error = "";
+      cfWizardRender(true);
+    }));
+  } else {
+    if (w.zonesLoading && !w.zones) {
+      body.append(cfNote(t("cf.loadingZones")));
+    } else if (w.zonesError) {
+      body.append(cfErrorBox(w.zonesError));
+      body.append(cfLink(t("cf.retry"), () => {
+        w.zones = null;
+        cfLoadZones(true);
+      }));
+    } else {
+      const list = cfNode("div", "cf-options");
+      list.setAttribute("role", "radiogroup");
+      list.setAttribute("aria-label", t("cf.zoneLabel"));
+      for (const zone of w.zones || []) {
+        list.append(cfOption(zone.name, w.zone === zone.name, () => {
+          w.zone = zone.name;
+          w.manualHost = false;
+          w.error = "";
+          cfWizardRender(true);
+        }));
+      }
+      if (!(w.zones || []).length) list.append(cfNote(t("cf.noZones")));
+      body.append(list);
+    }
+    body.append(cfMeta(t("cf.prefixLabel")));
+    const prefix = cfInput({
+      type: "text",
+      value: w.prefix,
+      placeholder: "gemini-bridge",
+      ariaLabel: t("cf.prefixLabel"),
+    });
+    prefix.addEventListener("input", () => {
+      w.prefix = prefix.value;
+      w.error = "";
+      const pv = body.querySelector(".cf-preview");
+      if (pv) {
+        const host = cfWizardHostname(w);
+        pv.textContent = host ? `https://${host}` : t("cf.previewPlaceholder");
+      }
+    });
+    body.append(prefix);
+    body.append(cfLink(t("cf.useManualHost"), () => {
+      w.manualHost = true;
+      w.error = "";
+      cfWizardRender(true);
+    }));
+  }
+  const preview = cfNode("div", "cf-preview");
+  const host = cfWizardHostname(w);
+  preview.textContent = host ? `https://${host}` : t("cf.previewPlaceholder");
+  body.append(preview);
+  if (w.error) body.append(cfErrorBox(w.error));
+}
+
+function cfBuildStepTunnel(body, w) {
+  const host = cfWizardHostname(w);
+  if (host) body.append(cfMeta(t("cf.tunnelFor", { hostname: host })));
+  body.append(cfOption(t("cf.tunnelNew"), w.tunnelMode === "new", () => {
+    w.tunnelMode = "new";
+    w.error = "";
+    cfWizardRender(true);
+  }));
+  if (w.tunnelMode === "new") {
+    const input = cfInput({
+      type: "text",
+      value: w.tunnelName,
+      placeholder: "gemini-bridge",
+      ariaLabel: t("cf.tunnelNameLabel"),
+    });
+    input.addEventListener("input", () => {
+      w.tunnelName = input.value;
+    });
+    body.append(input);
+    body.append(cfMeta(t("cf.tunnelNameHint")));
+  }
+  body.append(cfOption(t("cf.tunnelExisting"), w.tunnelMode === "existing", () => {
+    w.tunnelMode = "existing";
+    w.error = "";
+    if (!w.tunnels) cfLoadTunnels();
+    cfWizardRender(true);
+  }));
+  if (w.tunnelMode === "existing") {
+    if (w.tunnelsLoading && !w.tunnels) {
+      body.append(cfNote(t("cf.loadingTunnels")));
+    } else if (w.tunnelsError) {
+      body.append(cfErrorBox(w.tunnelsError));
+      body.append(cfLink(t("cf.retry"), () => {
+        w.tunnels = null;
+        cfLoadTunnels(true);
+      }));
+    } else {
+      const list = cfNode("div", "cf-options");
+      list.setAttribute("role", "radiogroup");
+      list.setAttribute("aria-label", t("cf.tunnelExisting"));
+      for (const tunnel of w.tunnels || []) {
+        list.append(cfOption(`${tunnel.name} · ${String(tunnel.id || "").slice(0, 8)}`, w.existingId === tunnel.id, () => {
+          w.existingId = tunnel.id;
+          w.error = "";
+          cfWizardRender(true);
+        }));
+      }
+      if (!(w.tunnels || []).length) list.append(cfNote(t("cf.noTunnels")));
+      body.append(list);
+    }
+  }
+  if (w.error) body.append(cfErrorBox(w.error));
+}
+
+function cfBuildStepPort(body, w) {
+  body.append(cfMeta(t("cf.portLabel")));
+  const input = cfInput({
+    type: "number",
+    value: String(w.port ?? ""),
+    placeholder: "47645",
+    ariaLabel: t("cf.portLabel"),
+    min: 1024,
+    max: 65535,
+  });
+  input.addEventListener("input", () => {
+    w.port = input.value;
+    w.error = "";
+  });
+  body.append(input);
+  body.append(cfMeta(t("cf.portHint")));
+  if (w.error) body.append(cfErrorBox(w.error));
+}
+
+function cfBuildStepApply(body, w) {
+  const saved = w.configured && !w.result;
+  const origin = saved ? (w.savedOrigin || `https://${w.hostname}`) : `https://${cfWizardHostname(w) || w.hostname}`;
+  let tunnel = "";
+  if (saved) {
+    tunnel = w.savedName || t("cf.summaryTunnelSaved");
+  } else if (w.tunnelMode === "existing") {
+    tunnel = (w.tunnels || []).find(tn => tn.id === w.existingId)?.name || w.existingId;
+  } else {
+    tunnel = String(w.tunnelName || "").trim();
+  }
+  const table = cfNode("dl", "cf-summary");
+  for (const [label, value] of [
+    [t("cf.summaryOrigin"), origin],
+    [t("cf.summaryTunnel"), tunnel],
+    [t("cf.summaryLocal"), `http://127.0.0.1:${w.port}`],
+  ]) {
+    table.append(cfNode("dt", "", label), cfNode("dd", "", value));
+  }
+  body.append(table);
+  if (saved) body.append(cfNote(t("cf.savedConfigNote")));
+  else if (!w.result && !w.busy) body.append(cfMeta(t("cf.applyHint")));
+  if (w.notice) body.append(cfNote(w.notice, "cf-wait"));
+  if (w.steps?.length) {
+    const log = cfNode("ul", "cf-steps-log");
+    for (const step of w.steps) log.append(cfNode("li", "", step));
+    body.append(log);
+  }
+  if (w.result) {
+    body.append(cfNote(t("cf.applyOk"), "cf-ok"));
+    for (const warning of w.result.warnings || []) body.append(cfMeta(warning));
+    if (w.result.token) {
+      const row = cfNode("div", "cf-inline");
+      const tokenEl = cfNode("code", "cf-token", cfMaskToken(w.result.token));
+      tokenEl.title = t("cf.tokenSaved");
+      const copy = cfNode("button", "desktop-btn", t("cf.copyToken"));
+      copy.type = "button";
+      copy.addEventListener("click", async () => {
+        try {
+          const res = await copyDesktopText(w.result.token);
+          if (res?.ok === false) throw new Error();
+          showToast(t("cf.tokenCopied"));
+        } catch {
+          showToast(t("desktop.copyFailed"), "error");
+        }
+      });
+      row.append(tokenEl, copy);
+      body.append(row);
+    }
+  }
+  if (w.errorCode === "dns_exists" && !w.busy) {
+    const box = cfErrorBox(w.error || cfErrorText("dns_exists", ""));
+    const retry = cfNode("button", "desktop-btn cf-inline-btn", t("cf.overwriteDns"));
+    retry.type = "button";
+    retry.addEventListener("click", () => cfWizardApply(true));
+    box.append(retry);
+    body.append(box);
+  } else if (w.error) {
+    body.append(cfErrorBox(w.error));
+  }
+}
+
+function cfWizardRenderActions(w) {
+  const back = $("cf-wizard-back");
+  const next = $("cf-wizard-next");
+  if (back) back.hidden = w.step <= 1 || w.busy || Boolean(w.result);
+  if (!next) return;
+  let label = t("cf.next");
+  let disabled = false;
+  if (w.step === 1) {
+    if (!w.status || (!w.status.installed && w.statusLoading)) {
+      label = t("cf.checkingShort");
+      disabled = true;
+    } else if (!w.status) {
+      label = t("cf.checkingShort");
+      disabled = true;
+    } else if (!w.status.installed) {
+      label = t("cf.next");
+      disabled = true;
+    } else if (!w.status.loggedIn) {
+      label = w.loginPending ? t("cf.waitingLogin") : t("cf.loginBtn");
+      disabled = w.loginPending || w.busy;
+    }
+  } else if (w.step === 5) {
+    if (w.result) {
+      label = t("cf.done");
+      disabled = true;
+    } else if (w.busy) {
+      label = t("cf.applying");
+      disabled = true;
+    } else if (w.configured) {
+      label = t("cf.reconfigure");
+      disabled = false;
+    } else {
+      label = t("cf.applyBtn");
+      disabled = false;
+    }
+  }
+  next.textContent = label;
+  next.disabled = disabled;
+}
+
+function cfWizardRender(force = false) {
+  const body = $("cf-wizard-body");
+  const section = $("cf-wizard");
+  if (!body || !section) return;
+  const w = cfWizardEnsure();
+  const key = [
+    getLang(), w.step,
+    w.statusLoading ? 1 : 0,
+    w.status ? `${w.status.installed}|${w.status.loggedIn}|${w.status.version || ""}|${w.status.accountId || ""}` : "-",
+    w.loginPending ? 1 : 0, w.loginUrl ? 1 : 0,
+    w.zonesLoading ? 1 : 0, w.zonesError, w.zones ? w.zones.length : "-",
+    w.tunnelsLoading ? 1 : 0, w.tunnelsError, w.tunnels ? w.tunnels.length : "-",
+    w.zone, w.manualHost ? 1 : 0, w.tunnelMode, w.existingId,
+    w.busy ? 1 : 0, w.errorCode, w.error, w.notice,
+    w.steps.length, w.result ? `r${w.result.tunnelId || "1"}` : "",
+    w.configured ? 1 : 0, w.hostname, w.tunnelName,
+  ].join("|");
+  if (!force && key === w.lastRenderedKey) return;
+  w.lastRenderedKey = key;
+  const progress = $("cf-wizard-progress");
+  const title = $("cf-wizard-title");
+  if (progress) progress.textContent = t("cf.stepProgress", { step: w.step, total: CF_STEP_COUNT });
+  if (title) title.textContent = t(CF_STEP_KEYS[w.step - 1] || "");
+  body.replaceChildren();
+  if (w.step === 1) cfBuildStepLogin(body, w);
+  else if (w.step === 2) cfBuildStepDomain(body, w);
+  else if (w.step === 3) cfBuildStepTunnel(body, w);
+  else if (w.step === 4) cfBuildStepPort(body, w);
+  else cfBuildStepApply(body, w);
+  cfWizardRenderActions(w);
+}
+
+function setCfMode(mode) {
+  state.cfMode = mode === "wizard" ? "wizard" : "manual";
+  if (state.cfMode === "wizard") cfWizardEnter();
+  else cfStopLoginPoll();
+  renderDesktopBar();
+  cfWizardRender(true);
 }
 
 function renderDesktopBar() {
@@ -1056,14 +1817,29 @@ function renderDesktopBar() {
     const tunnel = state.desktopForm.mode === "tunnel";
     const funnel = tunnel && state.desktopForm.tunnelProvider === "tailscale";
     const relay = tunnel && state.desktopForm.tunnelProvider === "relay";
+    const cloudflare = tunnel && state.desktopForm.tunnelProvider === "cloudflare";
     provider.value = state.desktopForm.tunnelProvider;
     provider.disabled = state.desktopServiceBusy;
     $("desktop-provider-row").hidden = !tunnel;
     const relayRow = $("desktop-relay-row");
     if (relayRow) relayRow.hidden = !relay;
     $("desktop-tailscale-note").hidden = !funnel;
-    $("desktop-origin-input").hidden = funnel || relay;
-    $("desktop-token-input").hidden = !tunnel || funnel || relay;
+    // Cloudflare 固定域名配置：手动填写 / 引导配置 二选一
+    const cfConfig = $("desktop-cf-config");
+    if (cfConfig) cfConfig.hidden = !cloudflare;
+    const cfModeRow = $("desktop-cf-mode-row");
+    if (cfModeRow) cfModeRow.hidden = !IS_DESKTOP;
+    if (!IS_DESKTOP && state.cfMode !== "manual") state.cfMode = "manual";
+    const manualMode = state.cfMode !== "wizard";
+    const cfAdvanced = $("desktop-advanced");
+    if (cfAdvanced) cfAdvanced.hidden = !manualMode;
+    const cfWizardEl = $("cf-wizard");
+    if (cfWizardEl) cfWizardEl.hidden = manualMode;
+    const manualModeBtn = $("desktop-cf-mode-manual");
+    const wizardModeBtn = $("desktop-cf-mode-wizard");
+    if (manualModeBtn) manualModeBtn.setAttribute("aria-checked", String(manualMode));
+    if (wizardModeBtn) wizardModeBtn.setAttribute("aria-checked", String(!manualMode));
+    if (cloudflare && !manualMode && cfWizardEl && !cfWizardEl.hidden) cfWizardRender(false);
     const action = $("desktop-tailscale-open");
     action.hidden = !funnel || !info?.tailscaleAction;
     action.textContent = t(info?.tailscaleAction === "install" ? "desktop.funnelInstall" : "desktop.funnelAuthorize");
@@ -1550,6 +2326,27 @@ function setupServiceControls(refreshService = refreshAll) {
     state.desktopFormDirty = true;
     renderDesktopBar();
   });
+  $("desktop-cf-mode-manual")?.addEventListener("click", () => setCfMode("manual"));
+  $("desktop-cf-mode-wizard")?.addEventListener("click", () => setCfMode("wizard"));
+  $("cf-wizard-back")?.addEventListener("click", () => {
+    const w = state.cfWizard;
+    if (!w || w.busy) return;
+    cfWizardGo(w.step - 1);
+  });
+  $("cf-wizard-next")?.addEventListener("click", () => {
+    const w = state.cfWizard;
+    if (!w || w.busy) return;
+    if (w.step === 5) {
+      if (w.result) return;
+      if (w.configured) {
+        cfWizardReset();
+        return;
+      }
+      cfWizardApply(false);
+      return;
+    }
+    cfWizardNext();
+  });
   $("desktop-relay-url")?.addEventListener("input", () => {
     state.desktopFormDirty = true;
   });
@@ -1583,19 +2380,26 @@ function setupServiceControls(refreshService = refreshAll) {
 
   for (const inputId of ["desktop-origin-input", "desktop-token-input", "desktop-port-input"]) {
     $(inputId)?.addEventListener("input", () => {
+      if (inputId === "desktop-port-input") {
+        if (state.cfWizard) state.cfWizard.port = $(inputId)?.value ?? state.cfWizard.port;
+      } else {
+        // 手动改动域名/Token 后就不再使用引导配置生成的本地 config.yml
+        state.desktopForm.tunnelConfig = "";
+        state.desktopForm.tunnelName = "";
+      }
       state.desktopFormDirty = true;
       renderDesktopBar();
     });
   }
 
-  $("desktop-service-start")?.addEventListener("click", async () => {
-    if (state.desktopServiceBusy) return;
+  const applyDesktopServiceConfig = async () => {
+    if (state.desktopServiceBusy) return false;
     const portText = ($("desktop-port-input")?.value ?? "").trim();
     if (portText) {
       const parsedPort = Number.parseInt(portText, 10);
       if (!Number.isFinite(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
         showToast(t("desktop.portRangeError"), "error");
-        return;
+        return false;
       }
     }
     state.desktopServiceBusy = true;
@@ -1618,7 +2422,7 @@ function setupServiceControls(refreshService = refreshAll) {
         state.desktopFormDirty = false;
         showToast(applied?.managedExternally ? t("overlay.connAppliedExternal") : t("overlay.connApplied"));
         await refreshDashboard(true);
-        return;
+        return true;
       }
       const isRunning = state.desktopInfo?.lifecycle === "running" || state.desktopInfo?.lifecycle === "starting";
       const res = isRunning ? await restartDesktopService(cfg) : await startDesktopService(cfg);
@@ -1626,15 +2430,21 @@ function setupServiceControls(refreshService = refreshAll) {
         state.desktopFormDirty = false;
         showToast(isRunning ? t("desktop.restartingService") : t("desktop.startingServiceMode", { mode: cfg.mode }));
         await refreshService(true);
-      } else {
-        showToast(res?.error || t("desktop.startServiceFailed"), "error");
+        return true;
       }
+      showToast(res?.error || t("desktop.startServiceFailed"), "error");
+      return false;
     } catch (err) {
       showToast(err?.message || t("desktop.startServiceFailed"), "error");
+      return false;
     } finally {
       state.desktopServiceBusy = false;
       renderDesktopBar();
     }
+  };
+  cfApplyAndRestart = applyDesktopServiceConfig;
+  $("desktop-service-start")?.addEventListener("click", () => {
+    applyDesktopServiceConfig();
   });
 
   $("desktop-service-stop")?.addEventListener("click", async () => {

@@ -224,6 +224,8 @@ DEFAULT_DESKTOP_PREFS = {
     "authMode": "oauth",
     "origin": "",
     "tunnelToken": "",
+    "tunnelConfig": "",
+    "tunnelName": "",
     "tunnelProvider": "cloudflare",
     "relayUrl": "https://relay.gemini-bridge.bar",
     "relayToken": "",
@@ -238,6 +240,8 @@ def sanitize_desktop_prefs(raw: dict | None) -> dict:
     auth_mode = src.get("authMode") if src.get("authMode") in ("oauth", "secret-url") else "oauth"
     origin = str(src.get("origin") or "").strip()
     tunnel_token = str(src.get("tunnelToken") or "").strip()
+    tunnel_config = str(src.get("tunnelConfig") or "").strip()
+    tunnel_name = str(src.get("tunnelName") or "").strip()
     relay_url = str(src.get("relayUrl") or "").strip() or "https://relay.gemini-bridge.bar"
     relay_token = str(src.get("relayToken") or "").strip()
     provider_raw = src.get("tunnelProvider")
@@ -256,6 +260,8 @@ def sanitize_desktop_prefs(raw: dict | None) -> dict:
         "authMode": auth_mode,
         "origin": origin,
         "tunnelToken": tunnel_token,
+        "tunnelConfig": tunnel_config,
+        "tunnelName": tunnel_name,
         "tunnelProvider": provider,
         "relayUrl": relay_url,
         "relayToken": relay_token,
@@ -515,6 +521,8 @@ class ServiceController:
                 auth=prefs["authMode"],
                 origin=prefs["origin"] or None,
                 tunnel_token=prefs["tunnelToken"] or None,
+                tunnel_config=prefs.get("tunnelConfig") or None,
+                tunnel_name=prefs.get("tunnelName") or None,
                 port=prefs["port"],
                 no_plugins=self._no_plugins,
                 plugin=list(self._plugins) if self._plugins else None,
@@ -524,6 +532,18 @@ class ServiceController:
                 relay_url=prefs.get("relayUrl") or None,
                 relay_token=prefs.get("relayToken") or None,
             )
+            if (
+                prefs["mode"] == "tunnel"
+                and tunnel_provider == "cloudflare"
+                and prefs.get("tunnelConfig")
+            ):
+                # 引导配置生成的本地 config.yml 里写着本机 ingress 端口，改端口后需要跟着同步。
+                try:
+                    from .cloudflare_setup import ensure_config_port
+
+                    ensure_config_port(prefs["tunnelConfig"], prefs["port"] or 47645)
+                except Exception:  # noqa: BLE001 - 同步失败交给隧道启动时的报错兜底
+                    logger.warning("Could not sync local tunnel config port")
 
             def on_ready(origin, service, mcp_path="/mcp", auth_mode="oauth"):
                 with self._lock:
@@ -597,9 +617,18 @@ class ServiceController:
 
         token = args.tunnel_token or os.environ.get("GEMINI_BRIDGE_TUNNEL_TOKEN") or ""
         fixed = args.origin or os.environ.get("GEMINI_BRIDGE_ORIGIN") or ""
+        config_path = (
+            getattr(args, "tunnel_config", None)
+            or os.environ.get("GEMINI_BRIDGE_TUNNEL_CONFIG")
+            or ""
+        )
+        tunnel_name = getattr(args, "tunnel_name", None) or os.environ.get("GEMINI_BRIDGE_TUNNEL_NAME") or ""
         provider = args.tunnel_provider or os.environ.get("GEMINI_BRIDGE_TUNNEL_PROVIDER") or "cloudflare"
         tailscale = provider == "tailscale"
         relay = provider == "relay"
+        if provider != "cloudflare" or not Path(str(config_path)).is_file():
+            config_path = ""
+        named = bool(token or config_path)
         saved_prefs = load_desktop_prefs(self.directory) if relay else None
         relay_url = (
             getattr(args, "relay_url", None)
@@ -613,8 +642,9 @@ class ServiceController:
             or (saved_prefs.get("relayToken") if saved_prefs else "")
         )
         if tailscale or relay:
-            token = fixed = ""
-        quick = not tailscale and not relay and not token
+            token = fixed = config_path = tunnel_name = ""
+            named = False
+        quick = not tailscale and not relay and not named
         cooldown = QuickTunnelCooldown(self.directory) if quick else None
         delay = RETRY_DELAY
         first_endpoint = None
@@ -626,7 +656,15 @@ class ServiceController:
 
         def target(port):
             nonlocal key
-            key = (port, token, fixed if token else "", provider, relay_url if relay else "")
+            key = (
+                port,
+                token,
+                fixed if named else "",
+                provider,
+                relay_url if relay else "",
+                config_path,
+                tunnel_name if config_path else "",
+            )
             if self._tunnel_proc is not None and self._tunnel_key != key:
                 cli.stop_tunnel_process(self._detach_tunnel())
             return self._tunnel_origin or f"http://127.0.0.1:{port}"
@@ -685,8 +723,15 @@ class ServiceController:
                         from .tailscale_funnel import start as start_funnel
 
                         url, proc = start_funnel(key[0], stop, self.directory, tailscale_status)
-                    elif token:
-                        url, proc = cli.start_named_tunnel_process(token, fixed, key[0], directory=self.directory)
+                    elif named:
+                        url, proc = cli.start_named_tunnel_process(
+                            token,
+                            fixed,
+                            key[0],
+                            directory=self.directory,
+                            config=config_path or None,
+                            name=tunnel_name or None,
+                        )
                     else:
                         url, proc = cli.start_quick_tunnel_process(
                             key[0], stop_event=stop, directory=self.directory, provider=args.tunnel_provider)
@@ -715,7 +760,7 @@ class ServiceController:
             first_endpoint = first_endpoint or digest
             done, failed = threading.Event(), threading.Event()
 
-            failure_threshold = 5 if token else 3
+            failure_threshold = 5 if named else 3
 
             def report(failures):
                 nonlocal delay
@@ -737,7 +782,7 @@ class ServiceController:
                     if not console:
                         self._record_endpoint(digest, first_endpoint)
 
-            monitor_kwargs = {"initial_delay": 12, "max_failures": failure_threshold} if token else {}
+            monitor_kwargs = {"initial_delay": 12, "max_failures": failure_threshold} if named else {}
             threading.Thread(
                 target=_monitor_tunnel,
                 daemon=True,
@@ -1081,6 +1126,32 @@ class DesktopBridgeApi:
             return {"ok": False, **res}
         ensure_secret_url_token(directory, rotate=True)
         return {"ok": True, "message": t("desktop.secret_rotated_after_restart", directory=directory)}
+
+    # ---- Cloudflare Named Tunnel 引导配置：登录 → 选域名 → 选/建隧道 → 端口 → Token ----
+    def cf_status(self) -> dict:
+        from . import cloudflare_setup
+
+        return cloudflare_setup.status()
+
+    def cf_login(self, relogin=False) -> dict:
+        from . import cloudflare_setup
+
+        return cloudflare_setup.start_login(bool(relogin))
+
+    def cf_zones(self) -> dict:
+        from . import cloudflare_setup
+
+        return cloudflare_setup.list_zones()
+
+    def cf_tunnels(self) -> dict:
+        from . import cloudflare_setup
+
+        return cloudflare_setup.list_tunnels()
+
+    def cf_apply(self, payload: dict | None = None) -> dict:
+        from . import cloudflare_setup
+
+        return cloudflare_setup.apply(self.directory, payload if isinstance(payload, dict) else {})
 
     def approve_link(self, raw_code: str) -> dict:
         directory = self.directory

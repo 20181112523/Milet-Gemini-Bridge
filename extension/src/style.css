@@ -2712,6 +2712,238 @@ html[data-drawer] .desktop-collapse-trigger { pointer-events:none; }
   margin-top: 6px;
 }
 
+/* ---------- Cloudflare 固定域名：手动 / 引导配置 ---------- */
+.cf-config {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.cf-config[hidden] {
+  display: none;
+}
+
+.cf-mode-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cf-mode-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cf-wizard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-elevated);
+}
+
+.cf-wizard[hidden] {
+  display: none;
+}
+
+.cf-wizard-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cf-wizard-progress {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--cobalt-soft-ink);
+  background: var(--cobalt-soft);
+  border-radius: var(--radius-pill);
+  padding: 2px 8px;
+}
+
+.cf-wizard-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cf-wizard-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+  min-width: 0;
+}
+
+.cf-wizard-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.cf-note {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+  background: rgba(128, 128, 128, 0.08);
+  padding: 5px 8px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.cf-note.cf-ok {
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.cf-note.cf-wait {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.cf-meta {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.cf-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--danger);
+  background: var(--danger-soft);
+  padding: 6px 8px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.cf-inline-btn {
+  align-self: flex-start;
+}
+
+.cf-input {
+  width: 100%;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
+.cf-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.cf-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 9px;
+  padding: 6px 9px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  word-break: break-all;
+}
+
+.cf-option:hover {
+  background: var(--surface-hover);
+}
+
+.cf-option[data-selected="true"] {
+  border-color: var(--cobalt);
+  background: var(--cobalt-soft);
+  color: var(--cobalt-soft-ink);
+  font-weight: 600;
+}
+
+.cf-preview {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink);
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 8px;
+  overflow-wrap: anywhere;
+}
+
+.cf-summary {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 10px;
+  margin: 0;
+}
+
+.cf-summary dt {
+  color: var(--ink-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.cf-summary dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.cf-steps-log {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.cf-token {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-secondary);
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cf-link {
+  align-self: flex-start;
+  padding-left: 0;
+}
+
 /* ============================================================
  * 中途插话（owner_notes）
  * ============================================================ */
