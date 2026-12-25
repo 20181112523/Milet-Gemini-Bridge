@@ -429,7 +429,7 @@ export function renderSetupGuide(state, handlers) {
           {
             num: "1",
             title: t("setup.stepCopyMcp"),
-            cmd: `${origin.replace(/\/$/, "")}/mcp`,
+            cmd: String(dash?.service?.mcpEndpoint || "").replace(/\/$/, "") || `${origin.replace(/\/$/, "")}/mcp`,
             actionLink: {
               href: GEMINI_CONNECTED_APPS_URL,
               label: t("setup.openConnectedApps"),

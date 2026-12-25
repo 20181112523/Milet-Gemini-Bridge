@@ -9676,11 +9676,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           });
           pairExtra = el("div", { class: "gb-setup-pair-row" }, [input, approveBtn]);
         }
+        const serviceEndpoint = String(dash?.service?.mcpEndpoint || "").replace(/\/$/, "");
         steps = [
           {
             num: "1",
             title: tr("overlay.setupStepCopyMcp"),
-            cmd: `${origin.replace(/\/$/, "")}/mcp`,
+            cmd: serviceEndpoint || `${origin.replace(/\/$/, "")}/mcp`,
             actionLink: {
               href: GEMINI_CONNECTED_APPS_URL,
               label: tr("overlay.setupOpenConnectedApps"),
@@ -11686,7 +11687,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     const origin = String(state.dashboard?.service?.origin || "").trim();
     const hasPublicOrigin = /^https:\/\//i.test(origin);
-    const mcpUrl = hasPublicOrigin ? `${origin.replace(/\/$/, "")}/mcp` : "";
+    const mcpUrl = hasPublicOrigin
+      ? String(state.dashboard?.service?.mcpEndpoint || "").replace(/\/$/, "") || `${origin.replace(/\/$/, "")}/mcp`
+      : "";
     const openAppsLink = el("a", {
       class: "gb-setup-link",
       href: GEMINI_CONNECTED_APPS_URL,

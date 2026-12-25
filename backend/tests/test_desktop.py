@@ -69,6 +69,37 @@ class DesktopUiTests(unittest.TestCase):
             self.assertEqual(load_desktop_prefs(directory)["authMode"], "oauth")
             self.assertFalse((directory / "runtime.json").exists())
 
+    def test_desktop_dashboard_exposes_full_mcp_endpoint_only_locally(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            write_json(directory / "runtime.json", {
+                "port": 47645,
+                "origin": "https://demo.example.com",
+                "authMode": "secret-url",
+                "mcpPath": "/mcp/secret-token-123",
+            })
+            api = DesktopBridgeApi(directory)
+            reply = {
+                "v": 1, "ok": True,
+                "data": {"service": {"state": "ready", "origin": "https://demo.example.com", "port": 47645}},
+            }
+            api._dispatch = lambda request: reply
+            result = api.dispatch({"v": 1, "op": "dashboard.get"})
+            self.assertEqual(result["data"]["service"]["mcpPath"], "/mcp/secret-token-123")
+            self.assertEqual(result["data"]["service"]["mcpEndpoint"], "https://demo.example.com/mcp/secret-token-123")
+            # 运行时地址不匹配时退回标准路径
+            write_json(directory / "runtime.json", {"port": 47645, "origin": "https://other.example.com", "mcpPath": "/mcp/leak"})
+            result = api.dispatch({"v": 1, "op": "dashboard.get"})
+            self.assertEqual(result["data"]["service"]["mcpEndpoint"], "https://demo.example.com/mcp")
+            # 其他控制面请求原样透传
+            passthrough = {"v": 1, "ok": True, "data": {"items": []}}
+            api._dispatch = lambda request: passthrough
+            self.assertIs(api.dispatch({"v": 1, "op": "approvals.list"}), passthrough)
+            # 浏览器扩展走的 native_host 通道不暴露该密钥路径
+            native = native_host.dispatch({"v": 1, "op": "dashboard.get"}, directory=directory)
+            self.assertNotIn("mcpPath", json.dumps(native))
+            self.assertNotIn("secret-token", json.dumps(native))
+
     def test_windows_taskbar_starts_without_webview_but_with_tray(self):
         webview = MagicMock()
         tray = MagicMock()

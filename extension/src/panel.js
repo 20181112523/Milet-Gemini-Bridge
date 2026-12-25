@@ -990,9 +990,8 @@ function renderDesktopBar() {
         lifecycle: state.dashboard?.service?.state === "ready" ? "running" : "stopped",
         mode: state.dashboard?.connectionPrefs?.mode || state.desktopForm.mode,
         authMode: state.dashboard?.connectionPrefs?.authMode || state.desktopForm.authMode,
-        mcpEndpoint: state.dashboard?.service?.origin
-          ? state.dashboard.service.origin.replace(/\/$/, "") + "/mcp"
-          : "",
+        mcpEndpoint: state.dashboard?.service?.mcpEndpoint
+          || (state.dashboard?.service?.origin ? state.dashboard.service.origin.replace(/\/$/, "") + "/mcp" : ""),
       };
   const diagnostics = $("desktop-diagnostics");
   if (diagnostics) {

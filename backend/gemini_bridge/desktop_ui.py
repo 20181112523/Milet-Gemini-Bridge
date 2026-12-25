@@ -942,7 +942,34 @@ class DesktopBridgeApi:
         if (isinstance(request, dict) and request.get("op") == "dashboard.get"
                 and self._drawer and self._drawer.owner == "island" and self._island.toolbar):
             return self._island.toolbar.dashboard(request)
-        return self._dispatch(request)
+        return self._with_desktop_mcp_endpoint(request, self._dispatch(request))
+
+    def _with_desktop_mcp_endpoint(self, request, reply):
+        """桌面端自己的面板可拿到完整 MCP 地址（含 secret-url 路径）；浏览器扩展的
+        dashboard.get 仍走 native_host，不会暴露该路径。"""
+        if not (isinstance(request, dict) and request.get("op") == "dashboard.get"):
+            return reply
+        if not (isinstance(reply, dict) and reply.get("ok") is True):
+            return reply
+        data = reply.get("data")
+        service = data.get("service") if isinstance(data, dict) else None
+        if not isinstance(service, dict):
+            return reply
+        origin = str(service.get("origin") or "").rstrip("/")
+        if not origin:
+            return reply
+        mcp_path = ""
+        try:
+            runtime = read_json(self.directory / "runtime.json", {})
+            if isinstance(runtime, dict) and str(runtime.get("origin") or "").rstrip("/") == origin:
+                mcp_path = str(runtime.get("mcpPath") or "")
+        except OSError:
+            mcp_path = ""
+        if not mcp_path:
+            mcp_path = "/mcp"
+        service["mcpPath"] = mcp_path
+        service["mcpEndpoint"] = f"{origin}{mcp_path}"
+        return reply
 
     def _dispatch(self, request):
         return native_host.dispatch(request, directory=self._directory)

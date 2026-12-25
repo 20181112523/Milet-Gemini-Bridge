@@ -5113,6 +5113,25 @@ function makeDoc(...cards) {
       assert.ok(zhStep1?.textContent.includes("左侧边栏 → 更多/设置 → 关联应用 → 自定义"), "中文配对步骤 1 应包含完整菜单路径");
       assert.ok(zhStep1?.textContent.includes("请刷新当前 Gemini 网页"), "中文配对步骤 1 应提醒添加或修改后刷新当前 Gemini 网页");
       assert.equal(zhStep1?.querySelector(".setup-cmd")?.textContent, "https://demo.trycloudflare.com/mcp");
+      const secretPairState = {
+        transportError: null,
+        dashboard: {
+          service: {
+            state: "ready",
+            origin: "https://demo.trycloudflare.com/",
+            mcpPath: "/mcp/secret-token-123",
+            mcpEndpoint: "https://demo.trycloudflare.com/mcp/secret-token-123",
+          },
+          enforcement: "active",
+          connections: [],
+        },
+      };
+      const secretCard = renderSetupGuide(secretPairState, { onRefreshAll() {} });
+      assert.equal(
+        secretCard.querySelectorAll(".setup-step")[0]?.querySelector(".setup-cmd")?.textContent,
+        "https://demo.trycloudflare.com/mcp/secret-token-123",
+        "secret-url 模式下配对步骤 1 应展示含密钥路径的完整 MCP 地址"
+      );
       const zhLink = zhStep1?.querySelector(".setup-link-btn");
       assert.ok(zhLink, "中文配对步骤 1 应渲染直达关联应用链接按钮");
       assert.equal(zhLink.tagName, "A");
