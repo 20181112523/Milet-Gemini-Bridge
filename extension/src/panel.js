@@ -1978,25 +1978,15 @@ function renderWhatsNewBanner(info) {
     box.hidden = true;
     return;
   }
-  const showRelay = info?.prefs?.tunnelProvider !== "relay";
   const showIsland = info?.islandEnabled === false;
-  if (!showRelay && !showIsland) {
+  if (!showIsland) {
     box.hidden = true;
     return;
   }
-  const lines = [];
-  if (showRelay) lines.push(t("desktop.whatsNewRelay"));
-  if (showIsland) lines.push(t("desktop.whatsNewIsland"));
   const body = $("desktop-whats-new-body");
   if (body) {
-    body.replaceChildren();
-    lines.forEach((line, idx) => {
-      if (idx > 0) body.append(document.createElement("br"));
-      body.append(document.createTextNode(line));
-    });
+    body.replaceChildren(document.createTextNode(t("desktop.whatsNewIsland")));
   }
-  const relayBtn = $("desktop-whats-new-relay");
-  if (relayBtn) relayBtn.hidden = !showRelay;
   box.hidden = false;
 }
 
@@ -2300,26 +2290,6 @@ function setupServiceControls(refreshService = refreshAll) {
     } catch {}
     const box = $("desktop-whats-new");
     if (box) box.hidden = true;
-  });
-  $("desktop-whats-new-relay")?.addEventListener("click", () => {
-    try {
-      localStorage.setItem(WHATS_NEW_KEY, WHATS_NEW_VERSION);
-    } catch {}
-    const box = $("desktop-whats-new");
-    if (box) box.hidden = true;
-    state.desktopForm.mode = "tunnel";
-    state.desktopForm.tunnelProvider = "relay";
-    state.desktopFormDirty = true;
-    if (typeof window.__bridgeOpen === "function") {
-      window.__bridgeOpen("service:channel");
-    } else {
-      const settingsBtn = $("connection-settings");
-      if (settingsBtn && settingsBtn.getAttribute("aria-expanded") !== "true") {
-        settingsBtn.setAttribute("aria-expanded", "true");
-      }
-      renderDesktopBar();
-    }
-    $("desktop-relay-login")?.focus();
   });
   $("desktop-provider")?.addEventListener("change", event => {
     state.desktopForm.tunnelProvider = event.target.value;
