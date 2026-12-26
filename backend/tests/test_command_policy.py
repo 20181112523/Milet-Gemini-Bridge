@@ -162,7 +162,13 @@ class CommandPolicyTests(unittest.TestCase):
             self.assertFalse(connected())
             store.confirm_private_link("https://bridge.example", "link-secret")
             self.assertTrue(connected())
-            # Same origin + same secret on service restart keeps the connection confirmed.
+            # Same secret keeps the connection confirmed across restarts and
+            # across the tunnel's localhost -> public origin switch.
+            store.register_catalog("https://bridge.example", cfg, links, private_cid="link-secret")
+            self.assertTrue(connected())
+            store.sync_links("http://127.0.0.1:47645", links)
+            store.register_catalog("http://127.0.0.1:47645", cfg, links, private_cid="link-secret")
+            store.sync_links("https://bridge.example", links)
             store.register_catalog("https://bridge.example", cfg, links, private_cid="link-secret")
             self.assertTrue(connected())
             # Rotating the secret URL requires a fresh confirmation.

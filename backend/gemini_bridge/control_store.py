@@ -605,8 +605,7 @@ class Store(NoteRouting):
             db.execute("DELETE FROM private_link_state")
             if private_cid:
                 confirmed = int(any(
-                    row["instance"] == instance and row["cid"] == private_cid and row["confirmed"]
-                    for row in previous
+                    row["cid"] == private_cid and row["confirmed"] for row in previous
                 ))
                 db.execute("INSERT INTO private_link_state VALUES (?,?,?)", (instance, private_cid, confirmed))
             # A previous server could have exited during an invocation.
