@@ -139,6 +139,7 @@
     listApprovals: () => sendOp("approvals.list"),
     decideApproval: (id, decision) => sendOp("approvals.decide", { id, decision }),
     listActivity: (cursor = null) => sendOp("activity.list", { cursor }),
+    clearActivity: () => sendOp("activity.clear", {}),
     stopCall: (id) => sendOp("calls.stop", { id }),
     enqueueNote: (text, mode = "note", cid = "*", options = {}) =>
       sendOp("notes.enqueue", {

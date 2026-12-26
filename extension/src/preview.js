@@ -148,6 +148,7 @@ const transport = {
       ],
     };
   },
+  clearActivity: () => mock.clearActivity(),
   pickWorkspaceDirectory: (initialPath = "") => mock.pickWorkspaceDirectory(initialPath),
   addWorkspace: (path, name = "", makeDefault = false) => mock.addWorkspace(path, name, makeDefault),
   removeWorkspace: (projectId) => mock.removeWorkspace(projectId),

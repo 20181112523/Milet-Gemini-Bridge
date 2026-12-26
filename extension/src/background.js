@@ -5,6 +5,7 @@ import {
   addWorkspace,
   cancelNote,
   chatTicket,
+  clearActivity,
   pickWorkspaceDirectory,
   removeWorkspace,
   resolveFileCard,
@@ -330,6 +331,8 @@ async function handleOperation(message, sender) {
       return decideApproval(message.id, message.decision);
     case "activity.list":
       return listActivity(message.cursor ?? null);
+    case "activity.clear":
+      return clearActivity();
     case "calls.stop":
       return stopCall(message.id);
     case "notes.enqueue":

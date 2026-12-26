@@ -66,6 +66,29 @@ class CommandPolicyTests(unittest.TestCase):
                 self.assertEqual(json.loads(row["args"]), args)
                 self.assertEqual(json.loads(row["snapshot"])["signature"], snapshot["signature"])
 
+    def test_clear_activity_removes_events_only(self):
+        with TemporaryDirectory() as name:
+            save_ui_lang_pref(Path(name), "zh-CN")
+            store = Store(Path(name) / "control.sqlite3")
+            store.sync_links("test", {"link": "test connection"})
+            with store.tx() as db:
+                aid = store.enqueue(
+                    db, "test", "link", "demo", "run_command", [name], "fixture",
+                    None, {"command": "echo hi"}, {"permissions": ["command"]}, 0,
+                )
+            self.assertEqual(len(store.activity(None)["items"]), 1)
+            self.assertEqual(store.clear_activity(), {"cleared": 1})
+            self.assertEqual(store.activity(None)["items"], [])
+            self.assertEqual(store.approvals(None)["items"][0]["id"], aid)
+            with store.tx() as db:
+                store.event(db, aid, "link", "demo", "run_command", "succeeded", "ok")
+            from gemini_bridge import native_host
+            with patch("gemini_bridge.native_host.health", return_value=("live", {})):
+                reply = native_host.dispatch({"v": 1, "op": "activity.clear"}, directory=Path(name))
+            self.assertTrue(reply["ok"], reply)
+            self.assertEqual(reply["data"], {"cleared": 1})
+            self.assertEqual(store.activity(None)["items"], [])
+
     def test_similar_approval_is_atomic_and_preserves_other_settings(self):
         with TemporaryDirectory() as name:
             save_ui_lang_pref(Path(name), "zh-CN")

@@ -1352,3 +1352,8 @@ class Store(NoteRouting):
             ],
             "nextCursor": str(rows[29]["seq"]) if len(rows) > 30 else None,
         }
+
+    def clear_activity(self):
+        with self.tx() as db:
+            cur = db.execute("DELETE FROM activity")
+            return {"cleared": cur.rowcount}

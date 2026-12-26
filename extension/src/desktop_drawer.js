@@ -10,6 +10,7 @@ function desktopTransport() {
     getDashboard: () => api.getDashboard(),
     listApprovals: api.listApprovals,
     listActivity: api.listActivity,
+    clearActivity: api.clearActivity,
     stopCall: api.stopCall,
     enqueueNote: api.enqueueNote,
     preferredConnectionId: localStorage.getItem("gb.desktop.connection") || "",

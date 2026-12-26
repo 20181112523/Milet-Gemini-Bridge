@@ -756,6 +756,13 @@ export class MockWorkbenchBackend {
     return { items: clone(slice), nextCursor };
   }
 
+  async clearActivity() {
+    await new Promise((r) => setTimeout(r, 60));
+    this._checkTransport();
+    this.state.activities = [];
+    return { cleared: true };
+  }
+
   async pickWorkspaceDirectory(initialPath = "") {
     await new Promise((r) => setTimeout(r, 120));
     this._checkTransport();

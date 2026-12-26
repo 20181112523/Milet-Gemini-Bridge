@@ -328,6 +328,7 @@ def dispatch(request, directory=None):
             "approvals.list": set(),
             "approvals.decide": {"id", "decision"},
             "activity.list": {"cursor"},
+            "activity.clear": set(),
             "calls.stop": {"id"},
             "notes.enqueue": {"text"},
             "notes.cancel": {"id"},
@@ -492,6 +493,8 @@ def dispatch(request, directory=None):
             data = store.approvals(request.get("cursor"))
         elif op == "approvals.decide":
             data = store.decide(request["id"], request["decision"], instance=instance)
+        elif op == "activity.clear":
+            data = store.clear_activity()
         else:
             data = store.activity(request["cursor"])
         return {"v": 1, "ok": True, "data": data}

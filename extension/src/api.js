@@ -154,6 +154,8 @@ export const decideApproval = (id, decision) => request("approvals.decide", { id
 
 export const listActivity = (cursor = null) => request("activity.list", { cursor });
 
+export const clearActivity = () => request("activity.clear", {});
+
 export const revealPath = (path, projectId = null) => request("path.reveal", { path, projectId });
 
 export const resolveFileCard = (fileRef, chatPath) =>

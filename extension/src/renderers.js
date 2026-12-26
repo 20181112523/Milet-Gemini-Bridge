@@ -339,6 +339,21 @@ export function formatTime(iso) {
   }).format(new Date(ts));
 }
 
+export function formatDateTime(iso) {
+  if (!iso) return t("time.unknown");
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return String(iso);
+  return new Intl.DateTimeFormat(getLang(), {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(new Date(ts));
+}
+
 export function renderDesktopStopButton(button, activeCalls) {
   const stoppable = activeCalls.filter((call) => call?.stoppable && call.id);
   button.hidden = !stoppable.length;
@@ -1689,7 +1704,44 @@ export function renderActivityPanel(container, state, handlers) {
     return;
   }
 
-  for (const item of state.activities) {
+  const pageSize = state.activityPageSize || 10;
+  const pages = Math.max(1, Math.ceil(state.activities.length / pageSize));
+  const page = Math.min(Math.max(0, Number(state.activityPage) || 0), pages - 1);
+  const visible = state.activities.slice(page * pageSize, (page + 1) * pageSize);
+
+  if (typeof handlers.onClearActivity === "function") {
+    const bar = el("div", { class: "activity-toolbar" }, [
+      el("span", { class: "activity-count", text: t("activity.count", { count: state.activities.length }) }),
+    ]);
+    if (state.confirmClearActivity) {
+      const cancelBtn = el("button", {
+        type: "button",
+        class: "btn btn-ghost",
+        disabled: Boolean(state.clearingActivity),
+        text: t("activity.clearCancel"),
+      });
+      cancelBtn.addEventListener("click", () => handlers.onToggleClearActivity?.(false));
+      const okBtn = el("button", {
+        type: "button",
+        class: "btn btn-danger",
+        disabled: Boolean(state.clearingActivity),
+        text: state.clearingActivity ? t("activity.clearing") : t("activity.clearConfirm"),
+      });
+      okBtn.addEventListener("click", () => handlers.onClearActivity());
+      bar.append(cancelBtn, okBtn);
+    } else {
+      const clearBtn = el("button", {
+        type: "button",
+        class: "btn btn-ghost",
+        text: t("activity.clear"),
+      });
+      clearBtn.addEventListener("click", () => handlers.onToggleClearActivity?.(true));
+      bar.append(clearBtn);
+    }
+    container.append(bar);
+  }
+
+  for (const item of visible) {
     const meta = getActivityStatusMeta(item.status);
     const card = el("article", { class: "activity-item" }, [
       el("div", { class: "activity-head" }, [
@@ -1699,7 +1751,7 @@ export function renderActivityPanel(container, state, handlers) {
       el("div", { class: "activity-meta" }, [
         el("span", { text: item.projectId || t("activity.projectUnset") }),
         el("span", { text: item.source || item.connectionId || t("activity.sourceUnknown") }),
-        el("span", { text: formatTime(item.createdAt) }),
+        el("span", { text: formatDateTime(item.createdAt) }),
       ]),
       el("p", { class: "activity-summary", text: item.summary || t("activity.noSummary") }),
     ]);
@@ -1722,14 +1774,28 @@ export function renderActivityPanel(container, state, handlers) {
     container.append(card);
   }
 
-  if (state.activityNextCursor) {
-    const loadBtn = el("button", {
+  if (pages > 1 || state.activityNextCursor) {
+    const prev = el("button", {
       type: "button",
-      class: "btn",
-      disabled: state.loadingMoreActivity,
-      text: state.loadingMoreActivity ? t("activity.loadingMore") : t("activity.loadMore"),
+      class: "btn btn-ghost",
+      disabled: page <= 0 || Boolean(state.loadingMoreActivity),
+      text: t("activity.prev"),
     });
-    loadBtn.addEventListener("click", () => handlers.onLoadMoreActivity());
-    container.append(el("div", { style: "text-align:center;margin-top:10px;" }, [loadBtn]));
+    prev.addEventListener("click", () => handlers.onActivityPage?.(page - 1));
+    const nextEnabled = (page + 1 < pages || Boolean(state.activityNextCursor)) && !state.loadingMoreActivity;
+    const next = el("button", {
+      type: "button",
+      class: "btn btn-ghost",
+      disabled: !nextEnabled,
+      text: state.loadingMoreActivity ? t("activity.loadingMore") : t("activity.next"),
+    });
+    next.addEventListener("click", () => handlers.onActivityPage?.(page + 1));
+    container.append(
+      el("div", { class: "activity-pager" }, [
+        prev,
+        el("span", { class: "activity-page-label", text: t("activity.page", { page: page + 1, total: pages }) }),
+        next,
+      ])
+    );
   }
 }

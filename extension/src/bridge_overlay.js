@@ -28,6 +28,7 @@ import {
   describePolicySummary,
   el,
   formatAction,
+  formatDateTime,
   formatInstallCommand,
   formatRemaining,
   formatTime,
@@ -1060,6 +1061,28 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   padding: 14px 15px;
   overflow: auto;
   scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.gb-drawer-body::-webkit-scrollbar { width: 6px; height: 6px; }
+.gb-drawer-body::-webkit-scrollbar-track { background: transparent; }
+.gb-drawer-body::-webkit-scrollbar-thumb {
+  background: transparent;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+.gb-drawer:hover .gb-drawer-body,
+.gb-drawer-body:hover {
+  scrollbar-color: color-mix(in srgb, var(--ink-muted) 34%, transparent) transparent;
+}
+.gb-drawer:hover .gb-drawer-body::-webkit-scrollbar-thumb,
+.gb-drawer-body:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink-muted) 38%, transparent);
+  border: 1.5px solid transparent;
+  background-clip: padding-box;
+}
+.gb-drawer-body::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--ink-muted) 62%, transparent);
 }
 
 .gb-select-wrap {
@@ -1896,6 +1919,28 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   color: var(--ink-muted);
   font-size: 12.5px;
 }
+
+.gb-records-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.gb-records-count { font-size: 11.5px; color: var(--ink-muted); }
+.gb-records-danger { color: var(--danger); }
+.gb-records-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.gb-records-page { font-size: 11.5px; color: var(--ink-muted); white-space: nowrap; }
 
 /* ========================================================
  * 3. 输入框下方精致浮岛单行控制条 + 同款旋转流光光晕（调用 MCP 时亮起）
@@ -5675,6 +5720,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     approvals: [],
     activities: [],
     activityNextCursor: null,
+    activityPage: 0,
+    activityPageSize: 4,
+    confirmClearActivity: false,
+    clearingActivity: false,
     loading: false,
     loadingMoreActivity: false,
 
@@ -11322,7 +11371,67 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (state.activities.length === 0) {
         body.append(el("div", { class: "gb-empty", text: tr("overlay.recordsEmpty") }));
       } else {
-        for (const a of state.activities) {
+        const pageSize = state.activityPageSize;
+        const pages = Math.max(1, Math.ceil(state.activities.length / pageSize));
+        const page = Math.min(Math.max(0, state.activityPage), pages - 1);
+        const visibleActs = state.activities.slice(page * pageSize, (page + 1) * pageSize);
+        const bar = el("div", { class: "gb-records-bar" }, [
+          el("span", { class: "gb-records-count", text: tr("overlay.recordsCount", { count: state.activities.length }) }),
+        ]);
+        if (typeof transport.clearActivity === "function") {
+          if (state.confirmClearActivity) {
+            const cancelBtn = el("button", {
+              type: "button",
+              class: "gb-btn-ghost",
+              disabled: state.clearingActivity,
+              text: tr("overlay.recordsClearCancel"),
+            });
+            cancelBtn.addEventListener("click", () => {
+              state.confirmClearActivity = false;
+              renderTop();
+            });
+            const okBtn = el("button", {
+              type: "button",
+              class: "gb-btn-ghost gb-records-danger",
+              disabled: state.clearingActivity,
+              text: state.clearingActivity ? tr("overlay.recordsClearing") : tr("overlay.recordsClearConfirm"),
+            });
+            okBtn.addEventListener("click", async () => {
+              if (state.clearingActivity) return;
+              state.clearingActivity = true;
+              renderTop();
+              try {
+                await transport.clearActivity();
+                state.activities = [];
+                state.activityNextCursor = null;
+                state.activityPage = 0;
+                state.confirmClearActivity = false;
+                state.expandedLogIds.clear();
+                showToast(tr("overlay.recordsCleared"));
+              } catch (err) {
+                showToast(err?.message || tr("overlay.recordsClearFailed"), "error");
+              } finally {
+                state.clearingActivity = false;
+                renderTop();
+              }
+            });
+            bar.append(cancelBtn, okBtn);
+          } else {
+            const clearBtn = el("button", {
+              type: "button",
+              class: "gb-btn-ghost",
+              text: tr("overlay.recordsClear"),
+            });
+            clearBtn.addEventListener("click", () => {
+              state.confirmClearActivity = true;
+              renderTop();
+            });
+            bar.append(clearBtn);
+          }
+        }
+        body.append(bar);
+
+        for (const a of visibleActs) {
           const rawMeta = STATUS_META[a.status];
           const meta = rawMeta ? { label: tr(rawMeta.labelKey), tone: rawMeta.tone } : { label: a.status, tone: "neutral" };
           const row = el("div", { class: "gb-list-row" }, [
@@ -11332,7 +11441,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             ]),
             el("div", {
               style: "font-size:11.5px;color:var(--ink-muted);margin-bottom:3px;",
-              text: `${a.projectId || ""} · ${formatTime(a.createdAt)}`.replace(/^ · /, ""),
+              text: `${a.projectId || ""} · ${formatDateTime(a.createdAt)}`.replace(/^ · /, ""),
             }),
             el("div", { style: "font-size:12.5px;color:var(--ink-sec);", text: a.summary || "" }),
           ]);
@@ -11349,21 +11458,20 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           }
           body.append(row);
         }
-        if (state.activityNextCursor) {
-          const moreBtn = el("button", {
-            type: "button",
-            class: "gb-btn-ghost",
-            disabled: state.loadingMoreActivity,
-            text: state.loadingMoreActivity ? tr("overlay.recordsLoadingMore") : tr("overlay.recordsLoadMore"),
-          });
-          moreBtn.addEventListener("click", async () => {
+
+        if (pages > 1 || state.activityNextCursor) {
+          const fetchNextBatch = async () => {
+            if (!state.activityNextCursor || state.loadingMoreActivity) return;
             state.loadingMoreActivity = true;
             renderTop();
             try {
               const res = await transport.listActivity(state.activityNextCursor);
               const seen = new Set(state.activities.map((x) => x.id));
               for (const x of res.items ?? []) {
-                if (!seen.has(x.id)) state.activities.push(x);
+                if (!seen.has(x.id)) {
+                  state.activities.push(x);
+                  seen.add(x.id);
+                }
               }
               state.activityNextCursor = res.nextCursor ?? null;
             } catch (err) {
@@ -11372,8 +11480,36 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               state.loadingMoreActivity = false;
               renderTop();
             }
+          };
+          const goPage = async (target) => {
+            const p = Math.max(0, Number(target) || 0);
+            if ((p + 1) * pageSize > state.activities.length && state.activityNextCursor) await fetchNextBatch();
+            if (!state.activities.length) return;
+            const maxPage = Math.max(0, Math.ceil(state.activities.length / pageSize) - 1);
+            state.activityPage = Math.min(p, maxPage);
+            state.confirmClearActivity = false;
+            renderTop();
+          };
+          const prev = el("button", {
+            type: "button",
+            class: "gb-btn-ghost",
+            disabled: page <= 0 || state.loadingMoreActivity,
+            text: tr("overlay.recordsPrev"),
           });
-          body.append(el("div", { style: "text-align:center;margin-top:4px;" }, [moreBtn]));
+          prev.addEventListener("click", () => goPage(page - 1));
+          const nextEnabled = (page + 1 < pages || Boolean(state.activityNextCursor)) && !state.loadingMoreActivity;
+          const next = el("button", {
+            type: "button",
+            class: "gb-btn-ghost",
+            disabled: !nextEnabled,
+            text: state.loadingMoreActivity ? tr("overlay.recordsLoadingMore") : tr("overlay.recordsNext"),
+          });
+          next.addEventListener("click", () => goPage(page + 1));
+          body.append(el("div", { class: "gb-records-pager" }, [
+            prev,
+            el("span", { class: "gb-records-page", text: tr("overlay.recordsPage", { page: page + 1, total: pages }) }),
+            next,
+          ]));
         }
       }
     }
@@ -14492,6 +14628,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         } else {
           state.activities = freshActs;
           state.activityNextCursor = actRes.nextCursor ?? null;
+          state.activityPage = 0;
         }
       }
       if (destroyed || seq !== refreshSeq) return;

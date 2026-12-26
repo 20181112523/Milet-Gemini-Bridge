@@ -10,6 +10,7 @@ import {
   cfStatus,
   cfTunnels,
   cfZones,
+  clearActivity,
   copyDesktopText,
   decideApproval,
   enqueueNote,
@@ -91,6 +92,10 @@ const state = {
 
   activities: [],
   activityNextCursor: null,
+  activityPage: 0,
+  activityPageSize: 10,
+  confirmClearActivity: false,
+  clearingActivity: false,
   activityUnsupported: false,
   activityError: null,
   loadingMoreActivity: false,
@@ -491,6 +496,7 @@ const handlers = {
       if (Array.isArray(appRes.items)) state.approvals = appRes.items;
       state.activities = actRes.items ?? [];
       state.activityNextCursor = actRes.nextCursor ?? null;
+      state.activityPage = 0;
       syncPolicySelection(decision === "allow_all" || decision === "allow_similar");
       renderAll();
       ensureRunningPoll();
@@ -730,6 +736,7 @@ const handlers = {
       state.approvalsError = appRes.error ? (appRes.error.message || t("panel.fetchApprovalsFailed")) : null;
       state.activities = actRes.items ?? [];
       state.activityNextCursor = actRes.nextCursor ?? null;
+      state.activityPage = 0;
       state.activityError = actRes.error ? (actRes.error.message || t("panel.fetchActivityFailed")) : null;
       syncPolicySelection(true);
       state.policySaveState = "saved";
@@ -769,6 +776,42 @@ const handlers = {
       state.loadingMoreActivity = false;
       renderActivityPanel($("panel-activity"), state, handlers);
     }
+  },
+
+  onToggleClearActivity(show) {
+    state.confirmClearActivity = Boolean(show);
+    renderActivityPanel($("panel-activity"), state, handlers);
+  },
+
+  async onClearActivity() {
+    if (state.clearingActivity) return;
+    state.clearingActivity = true;
+    renderActivityPanel($("panel-activity"), state, handlers);
+    try {
+      await clearActivity();
+      state.activities = [];
+      state.activityNextCursor = null;
+      state.activityPage = 0;
+      state.confirmClearActivity = false;
+      state.expandedActivityIds.clear();
+      showToast(t("activity.cleared"));
+    } catch (error) {
+      showToast(error?.message || t("activity.clearFailed"), "error");
+    } finally {
+      state.clearingActivity = false;
+      renderActivityPanel($("panel-activity"), state, handlers);
+    }
+  },
+
+  async onActivityPage(page) {
+    const next = Math.max(0, Number(page) || 0);
+    const needMore = (next + 1) * state.activityPageSize > state.activities.length;
+    if (needMore && state.activityNextCursor) await handlers.onLoadMoreActivity();
+    if (state.activities.length === 0) return;
+    const maxPage = Math.max(0, Math.ceil(state.activities.length / state.activityPageSize) - 1);
+    state.activityPage = Math.min(next, maxPage);
+    state.confirmClearActivity = false;
+    renderActivityPanel($("panel-activity"), state, handlers);
   },
 
   onRefreshAll() {

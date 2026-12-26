@@ -158,6 +158,11 @@ export async function listActivity(cursor = null) {
   };
 }
 
+export async function clearActivity() {
+  if (!IS_LIVE) return (await ensureMock()).clearActivity();
+  return realApi.clearActivity();
+}
+
 export async function getDesktopInfo() {
   if (!IS_DESKTOP) return null;
   return realApi.getDesktopInfo();
