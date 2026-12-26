@@ -889,10 +889,7 @@ function syncDesktopFormFromInfo(info, force = false) {
     relayToken: info.prefs.relayToken || "",
     port: info.prefs.port ? String(info.prefs.port) : "",
   };
-  if (firstSync) {
-    // 之前用「引导配置」生成的固定隧道 → 默认回到引导页签；否则默认手动填写。
-    state.cfMode = info.prefs.tunnelConfig ? "wizard" : "manual";
-  }
+  if (firstSync) state.cfMode = "manual";
   state.desktopFormInitialized = true;
   state.desktopFormDirty = false;
   const originEl = $("desktop-origin-input");
@@ -905,7 +902,6 @@ function syncDesktopFormFromInfo(info, force = false) {
   if (relayUrlEl && document.activeElement !== relayUrlEl) relayUrlEl.value = state.desktopForm.relayUrl;
   if (relayTokenEl && document.activeElement !== relayTokenEl) relayTokenEl.value = state.desktopForm.relayToken;
   if (portEl && document.activeElement !== portEl) portEl.value = state.desktopForm.port;
-  if (firstSync && state.cfMode === "wizard") cfWizardEnter();
 }
 
 function readDesktopFormConfig() {
@@ -1635,7 +1631,7 @@ function cfBuildStepApply(body, w) {
 function cfWizardRenderActions(w) {
   const back = $("cf-wizard-back");
   const next = $("cf-wizard-next");
-  if (back) back.hidden = w.step <= 1 || w.busy || Boolean(w.result);
+  if (back) back.hidden = w.step <= 1 || w.busy || Boolean(w.result) || (w.step === 5 && w.configured);
   if (!next) return;
   let label = t("cf.next");
   let disabled = false;
