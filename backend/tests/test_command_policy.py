@@ -147,6 +147,32 @@ class CommandPolicyTests(unittest.TestCase):
             self.assertEqual(reset_policy["commandAllowPrefixes"], [])
             self.assertEqual(Scope("demo", ("command",), [], "").mode(reset_policy), "deny")
 
+    def test_private_link_confirmation_survives_restart_until_url_changes(self):
+        with TemporaryDirectory() as name:
+            store = Store(Path(name) / "control.sqlite3")
+            links = {"link-secret": "Gemini 客户端"}
+            cfg = {"projects": {"demo": {"root": "/tmp/demo", "tasks": {}}}, "plugins": []}
+            store.sync_links("https://bridge.example", links)
+            store.register_catalog("https://bridge.example", cfg, links, private_cid="link-secret")
+
+            def connected():
+                with store.read_tx() as db:
+                    return db.execute("SELECT 1 FROM connected_links WHERE instance=?", ("https://bridge.example",)).fetchone() is not None
+
+            self.assertFalse(connected())
+            store.confirm_private_link("https://bridge.example", "link-secret")
+            self.assertTrue(connected())
+            # Same origin + same secret on service restart keeps the connection confirmed.
+            store.register_catalog("https://bridge.example", cfg, links, private_cid="link-secret")
+            self.assertTrue(connected())
+            # Rotating the secret URL requires a fresh confirmation.
+            rotated = {"link-rotated": "Gemini 客户端"}
+            store.sync_links("https://bridge.example", rotated)
+            store.register_catalog("https://bridge.example", cfg, rotated, private_cid="link-rotated")
+            self.assertFalse(connected())
+            store.confirm_private_link("https://bridge.example", "link-rotated")
+            self.assertTrue(connected())
+
     def test_git_tools_env_allowlist_arg_validation_and_schema(self):
         with patch.dict(os.environ, {
             "GEMINI_BRIDGE_TUNNEL_TOKEN": "top-secret-token",

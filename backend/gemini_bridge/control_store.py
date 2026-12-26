@@ -601,10 +601,14 @@ class Store(NoteRouting):
 
     def register_catalog(self, instance, config, links, *, private_cid=None):
         with self.tx() as db:
-            # Reset even for a fixed origin. Names and permissions persist by cid.
+            previous = db.execute("SELECT instance,cid,confirmed FROM private_link_state").fetchall()
             db.execute("DELETE FROM private_link_state")
             if private_cid:
-                db.execute("INSERT INTO private_link_state VALUES (?,?,0)", (instance, private_cid))
+                confirmed = int(any(
+                    row["instance"] == instance and row["cid"] == private_cid and row["confirmed"]
+                    for row in previous
+                ))
+                db.execute("INSERT INTO private_link_state VALUES (?,?,?)", (instance, private_cid, confirmed))
             # A previous server could have exited during an invocation.
             db.execute("DELETE FROM active_tool_calls WHERE instance=?", (instance,))
             db.execute("DELETE FROM local_job_controls WHERE instance=?", (instance,))
