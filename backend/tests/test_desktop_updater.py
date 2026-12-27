@@ -51,6 +51,21 @@ class DesktopUpdaterTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     desktop_updater._validate_download_url(url)
 
+    def test_pick_download_url_skips_browser_extension_archives(self):
+        base = "https://github.com/20181112523/Milet-Gemini-Bridge/releases/download/v0.4.0/"
+        zipball = "https://api.github.com/repos/20181112523/Milet-Gemini-Bridge/zipball/v0.4.0"
+        release = {
+            "assets": [
+                {"name": "gemini-bridge-chromium.zip", "browser_download_url": base + "gemini-bridge-chromium.zip"},
+                {"name": "gemini-bridge-firefox.zip", "browser_download_url": base + "gemini-bridge-firefox.zip"},
+                {"name": "gemini-bridge-source.zip", "browser_download_url": base + "gemini-bridge-source.zip"},
+            ],
+            "zipball_url": zipball,
+        }
+        self.assertEqual(desktop_updater._pick_download_url(release), base + "gemini-bridge-source.zip")
+        release["assets"] = release["assets"][:2]
+        self.assertEqual(desktop_updater._pick_download_url(release), zipball)
+
     def test_version_parsing_and_comparison(self):
         self.assertEqual(desktop_updater.compare_versions("v0.3.1", "0.3.0"), 1)
         self.assertEqual(desktop_updater.compare_versions("0.3.0", "v0.3.0"), 0)

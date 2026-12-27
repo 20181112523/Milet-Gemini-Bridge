@@ -41,6 +41,7 @@ UI_ASSET_FILES = (
 )
 CACHE_TTL_SECONDS = 6 * 3600
 MAX_UPDATE_ZIP_BYTES = 40 * 1024 * 1024
+EXTENSION_ARCHIVE_MARKERS = ("chromium", "firefox", "extension", ".xpi")
 
 
 def _validate_download_url(url: str) -> None:
@@ -196,6 +197,8 @@ def _pick_download_url(release: dict[str, Any]) -> str:
                 continue
             name = str(asset.get("name") or "").lower()
             url = str(asset.get("browser_download_url") or "").strip()
+            if any(marker in name for marker in EXTENSION_ARCHIVE_MARKERS):
+                continue
             if name.endswith(".zip") and url.startswith(ALLOWED_DOWNLOAD_PREFIXES):
                 return url
     zipball = str(release.get("zipball_url") or "").strip()
