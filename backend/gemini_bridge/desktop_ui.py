@@ -24,7 +24,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from . import native_host
+from . import (
+    desktop_auto,
+    desktop_context,
+    desktop_sound,
+    desktop_updater,
+    memory_store,
+    native_host,
+)
 from .i18n import load_ui_lang_pref, resolve_lang, t, ui_language_payload
 from .owner_auth import OwnerAuth, TICKET, ensure_secret_url_token
 from .settings import read_json, state_dir, state_lock, write_json
@@ -943,6 +950,7 @@ class DesktopBridgeApi:
         self._drawer = None
         self._island = None
         self._user_pinned = False
+        self._request_shutdown = None
 
     def attach_window(self, window) -> None:
         self._window = window
@@ -973,6 +981,204 @@ class DesktopBridgeApi:
         info = self.get_desktop_info()
         return {**info, "uiLanguage": ui_language_payload(self.directory),
                 "connected": info["lifecycle"] == "running" and client_connected(self.directory, info["origin"])}
+
+    def ui_settings(self) -> dict:
+        return desktop_auto.load_ui_settings(self.directory)
+
+    def set_ui_settings(self, config: dict | None = None) -> dict:
+        previous = desktop_auto.load_ui_settings(self.directory)
+        saved = desktop_auto.save_ui_settings(self.directory, {**previous, **(config or {})})
+        result = {**saved, "autoApproved": 0, "policiesUpdated": 0}
+        if saved["autoApproveAll"]:
+            result["policiesUpdated"] = desktop_auto.apply_auto_allow_all(self.dispatch)["updated"]
+            result["autoApproved"] = desktop_auto.auto_approve_pending(self.directory, self.dispatch)
+        return result
+
+    def global_policy(self) -> dict:
+        return {"policy": desktop_auto.load_ui_settings(self.directory)["defaultPolicy"]}
+
+    def set_global_policy(self, policy: dict | None = None) -> dict:
+        previous = desktop_auto.load_ui_settings(self.directory)
+        saved = desktop_auto.save_ui_settings(
+            self.directory,
+            {**previous, "defaultPolicy": policy if isinstance(policy, dict) else {}},
+        )
+        return {"ok": True, "policy": saved["defaultPolicy"]}
+
+    def play_ui_chime(self, level: str = "normal") -> bool:
+        settings = desktop_auto.load_ui_settings(self.directory)
+        if not settings["soundEnabled"]:
+            return False
+        return desktop_sound.play_chime(level, settings["soundVolume"])
+
+    # ---- 上下文水位 / 检查点 ----
+    def context_metrics(self) -> dict:
+        return desktop_context.context_metrics(self.directory)
+
+    def set_context_limit(self, limit=256000) -> dict:
+        return desktop_context.set_context_limit(self.directory, limit)
+
+    def reset_context_baseline(self) -> dict:
+        return desktop_context.reset_context_baseline(self.directory)
+
+    def compact_prompt(self) -> dict:
+        return {"prompt": desktop_context.build_compact_prompt("Gemini Bridge")}
+
+    def create_checkpoint(self, title="") -> dict:
+        return desktop_context.create_checkpoint(self.directory, title=title if isinstance(title, str) else "")
+
+    # ---- 记忆库 / 检查点管理 ----
+    def memory_dirs(self) -> dict:
+        mem, ckpt = memory_store.memory_dirs(self.directory)
+        return {"memoryDir": str(mem), "checkpointDir": str(ckpt)}
+
+    def memory_projects(self) -> dict:
+        mem, ckpt = memory_store.memory_dirs(self.directory)
+        return {
+            "memoryDir": str(mem),
+            "checkpointDir": str(ckpt),
+            "projects": [{"name": name, "count": count} for name, count in memory_store.list_memory_projects(mem)],
+        }
+
+    def memory_list(self, query="", project="", kind="") -> dict:
+        mem, _ = memory_store.memory_dirs(self.directory)
+        records = memory_store.list_memories(
+            mem,
+            query=query if isinstance(query, str) else "",
+            project=project if isinstance(project, str) else "",
+            kind=kind if isinstance(kind, str) else "",
+        )
+        return {"items": [r.to_dict() for r in records]}
+
+    def memory_save(self, record: dict | None = None) -> dict:
+        data = record if isinstance(record, dict) else {}
+        mem, _ = memory_store.memory_dirs(self.directory)
+        try:
+            saved = memory_store.save_memory_record(
+                mem,
+                title=str(data.get("title") or ""),
+                content=str(data.get("content") or ""),
+                kind=str(data.get("kind") or "pin"),
+                project_display=str(data.get("projectDisplay") or "global"),
+                tags=data.get("tags") if isinstance(data.get("tags"), (str, list)) else "",
+                refs=data.get("refs") if isinstance(data.get("refs"), list) else [],
+                memory_id=str(data.get("id") or ""),
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "record": saved.to_dict()}
+
+    def memory_delete(self, memory_id="") -> dict:
+        mem, _ = memory_store.memory_dirs(self.directory)
+        return {"ok": memory_store.delete_memory_record(mem, str(memory_id or ""))}
+
+    def checkpoint_list(self, query="") -> dict:
+        _, ckpt = memory_store.memory_dirs(self.directory)
+        records = memory_store.list_checkpoints(ckpt, query=query if isinstance(query, str) else "")
+        return {"items": [r.to_dict() for r in records]}
+
+    def checkpoint_read(self, checkpoint_id="") -> dict:
+        _, ckpt_dir = memory_store.memory_dirs(self.directory)
+        target = next(
+            (c for c in memory_store.list_checkpoints(ckpt_dir) if c.id == str(checkpoint_id or "").strip()),
+            None,
+        )
+        if target is None:
+            return {"ok": False, "error": "未找到该检查点"}
+        return {"ok": True, "checkpoint": target.to_dict(),
+                "body": memory_store.read_checkpoint_body(target, max_chars=12000)}
+
+    def checkpoint_delete(self, checkpoint_id="") -> dict:
+        _, ckpt_dir = memory_store.memory_dirs(self.directory)
+        return {"ok": memory_store.delete_checkpoint_record(ckpt_dir, str(checkpoint_id or ""))}
+
+    def memory_inject(self, payload: dict | None = None) -> dict:
+        data = payload if isinstance(payload, dict) else {}
+        mem, ckpt_dir = memory_store.memory_dirs(self.directory)
+        memory_ids = [str(x) for x in (data.get("memoryIds") or []) if str(x).strip()]
+        checkpoint_id = str(data.get("checkpointId") or "").strip()
+        if checkpoint_id:
+            target = next((c for c in memory_store.list_checkpoints(ckpt_dir) if c.id == checkpoint_id), None)
+            if target is None:
+                return {"ok": False, "error": "未找到该检查点"}
+            prompt = memory_store.build_checkpoint_injection_prompt("Gemini Bridge", target)
+            label = f"快照·{target.display_title[:14]}"
+        else:
+            all_records = {r.id: r for r in memory_store.list_memories(mem)}
+            chosen = [all_records[mid] for mid in memory_ids if mid in all_records]
+            if not chosen:
+                return {"ok": False, "error": "请先选择至少一条记忆"}
+            prompt = memory_store.build_memories_injection_prompt("Gemini Bridge", chosen)
+            label = chosen[0].title[:16] if len(chosen) == 1 else f"{len(chosen)} 条记忆"
+        copied = copy_to_clipboard(prompt)
+        return {"ok": True, "prompt": prompt, "label": label, "copied": copied}
+
+    def memory_stats(self) -> dict:
+        mem, ckpt = memory_store.memory_dirs(self.directory)
+        records = memory_store.list_memories(mem)
+        checkpoints = memory_store.list_checkpoints(ckpt)
+        settings = desktop_auto.load_ui_settings(self.directory)
+        tracked: set[str] = set()
+        auto_count = 0
+        for rec in records:
+            tracked.update(rec.refs)
+            if memory_store.AUTO_MEMORY_TAG in rec.tags:
+                auto_count += 1
+        return {
+            "memoryCount": len(records),
+            "checkpointCount": len(checkpoints),
+            "autoCount": auto_count,
+            "trackedFiles": len(tracked),
+            "autoMemory": bool(settings["autoMemory"]),
+        }
+
+    def set_auto_memory(self, enabled=False) -> dict:
+        settings = desktop_auto.load_ui_settings(self.directory)
+        on = bool(enabled)
+        patch: dict = {"autoMemory": on}
+        if on:
+            metrics = desktop_context.context_metrics(self.directory)
+            patch["autoMemorySeq"] = max(int(metrics.get("maxSeq") or 0), 1)
+        desktop_auto.save_ui_settings(self.directory, {**settings, **patch})
+        stats = self.memory_stats()
+        stats["enabled"] = on
+        return stats
+
+    # ---- 原地自更新 ----
+
+    def update_badge(self) -> dict:
+        settings = desktop_auto.load_ui_settings(self.directory)
+        if not settings["updateAutoCheck"]:
+            return {"enabled": False, "hasUpdate": False}
+        try:
+            info = desktop_updater.check_update(self.directory)
+        except Exception:  # noqa: BLE001
+            return {"enabled": True, "hasUpdate": False}
+        return {
+            "enabled": True,
+            "hasUpdate": bool(info.get("hasUpdate")),
+            "latestVersion": info.get("latestVersion") or "",
+            "latestTag": info.get("tagName") or "",
+        }
+
+    def update_check(self, force=False) -> dict:
+        return desktop_updater.check_update(self.directory, force=bool(force))
+
+    def update_apply(self, download_url="") -> dict:
+        url = str(download_url or "").strip()
+        if not url:
+            info = desktop_updater.check_update(self.directory)
+            url = str(info.get("downloadUrl") or "")
+            if not url:
+                return {"ok": False, "error": info.get("error") or "没有可下载的更新包"}
+        try:
+            result = desktop_updater.apply_update(desktop_updater.package_dir(), url)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+        scheduled = desktop_updater.schedule_relaunch(desktop_updater.package_dir())
+        if scheduled and self._request_shutdown is not None:
+            threading.Thread(target=self._request_shutdown, daemon=True).start()
+        return {"ok": True, **result, "relaunchScheduled": scheduled}
 
     @property
     def directory(self) -> Path:
@@ -1423,12 +1629,13 @@ class ApprovalWatcher:
     """后台监测本地待审批队列与单实例唤醒信号，有新审批时自动唤起并临时置顶桌面伴侣窗口。"""
 
     def __init__(self, directory: Path, on_new_pending, on_all_cleared, *,
-                 on_wakeup=None, on_tick=None, interval: float = 0.8):
+                 on_wakeup=None, on_tick=None, on_before_poll=None, interval: float = 0.8):
         self.directory = directory
         self.on_new_pending = on_new_pending
         self.on_all_cleared = on_all_cleared
         self.on_wakeup = on_wakeup
         self.on_tick = on_tick
+        self.on_before_poll = on_before_poll
         self.interval = interval
         self._stop = threading.Event()
         self._seen_pending: set[str] = set()
@@ -1497,6 +1704,8 @@ class ApprovalWatcher:
         while not self._stop.wait(self.interval):
             try:
                 self._check_wakeup()
+                if self.on_before_poll is not None:
+                    self.on_before_poll()
                 self.poll_once()
                 if self.on_tick is not None:
                     self.on_tick()
@@ -1705,6 +1914,8 @@ def run_desktop_companion(
         except Exception:
             pass
 
+    api._request_shutdown = shutdown_all
+
     def on_closing():
         if not exiting.is_set() and (taskbar or tray_holder["icon"] is not None):
             if drawer:
@@ -1737,7 +1948,7 @@ def run_desktop_companion(
     island = None
     drawer_height = 760
     if sys.platform == "win32" and use_tray:
-        from .desktop_drawer import DRAWER_HEIGHT, DrawerHost
+        from .desktop_drawer import DRAWER_HEIGHT, DrawerHost, bind_document_drop
 
         drawer_height = DRAWER_HEIGHT
         from .desktop_island import DesktopIsland
@@ -1753,14 +1964,53 @@ def run_desktop_companion(
         # Keep the island visible while the closing drawer returns to its dot.
         island.drawer_handle = lambda: drawer.hwnd if drawer.origin is not None else None
 
+    approval_refresh = 0.0
+    last_activity_status = None
+    last_auto_policy_sync = 0.0
+    last_auto_memory_sync = 0.0
+
     def pending_arrived(_ids):
+        settings = desktop_auto.load_ui_settings(directory)
+        if settings["autoApproveAll"]:
+            return
+        if settings["soundEnabled"]:
+            level = "normal"
+            try:
+                items = api.dispatch({"v": 1, "op": "approvals.list"}).get("data", {}).get("items", [])
+                for it in items:
+                    if it.get("status") == "pending" and (
+                        str(it.get("impact") or "").lower() in ("high", "critical")
+                        or str(it.get("action") or "").startswith("machine_")
+                        or it.get("action") in ("delete", "push", "power")
+                    ):
+                        level = "high"
+                        break
+            except Exception:
+                pass
+            desktop_sound.play_chime(level, settings["soundVolume"])
         if not taskbar:
             show_window(focus_approvals=True, force_top=True)
 
-    approval_refresh = 0.0
+    def auto_before_poll():
+        nonlocal last_auto_policy_sync, last_auto_memory_sync
+        settings = desktop_auto.load_ui_settings(directory)
+        now = time.monotonic()
+        if now - last_auto_memory_sync >= 15.0:
+            last_auto_memory_sync = now
+            if settings["autoMemory"]:
+                try:
+                    desktop_context.auto_memory_step(directory)
+                except Exception:  # noqa: BLE001
+                    pass
+        if not settings["autoApproveAll"]:
+            return
+        if now - last_auto_policy_sync >= 8.0:
+            last_auto_policy_sync = now
+            desktop_auto.apply_auto_allow_all(api.dispatch, only_if_needed=True)
+        desktop_auto.auto_approve_pending(directory, api.dispatch)
 
     def tick():
-        nonlocal approval_refresh
+        nonlocal approval_refresh, last_activity_status
         refresh_language()
         if not island:
             return
@@ -1783,6 +2033,12 @@ def run_desktop_companion(
         taskbar.issue = service_issue(service, lang == "zh-CN")
         taskbar.activity = activity.sample(lang == "zh-CN", item) if online else None
         taskbar.connected = online and activity.connected
+        activity_status = (taskbar.activity or {}).get("status")
+        if last_activity_status == "running" and activity_status != "running":
+            ui_settings = desktop_auto.load_ui_settings(directory)
+            if ui_settings["soundEnabled"] and ui_settings["taskDoneSound"]:
+                desktop_sound.play_chime("done", ui_settings["soundVolume"])
+        last_activity_status = activity_status
         project = read_json(directory / "projects.json", {}).get("default") or ""
         island.chat_info = (project, (taskbar.activity or {}).get("label", ""))
         island.update(online, lang, item, len(pending), connected=taskbar.connected)
@@ -1812,6 +2068,7 @@ def run_desktop_companion(
             tab=tab,
         ),
         on_tick=tick,
+        on_before_poll=auto_before_poll,
         interval=0.35 if island else 0.8,
     )
 
@@ -1898,10 +2155,24 @@ def run_desktop_companion(
             window.show()
         watcher.start()
 
+    def deliver_dropped_folders(paths):
+        drawer._last_drop = time.monotonic()
+        folders = [p for p in paths if isinstance(p, str) and os.path.isdir(p)]
+        payload = {"paths": folders} if folders else {"error": "not_folder"}
+        try:
+            window.evaluate_js(
+                "window.__bridgeWorkspaceDrop && window.__bridgeWorkspaceDrop("
+                + json.dumps(payload, ensure_ascii=False)
+                + ")"
+            )
+        except Exception:
+            logger.exception("Could not deliver dropped workspace folders")
+
     def on_page_ready():
         if drawer:
             window.events.loaded.wait(3)
             drawer.window = window
+            bind_document_drop(window, deliver_dropped_folders)
             drawer.present()
 
     try:

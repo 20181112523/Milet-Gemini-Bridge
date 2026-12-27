@@ -75,6 +75,8 @@ class DesktopDrawerTest(unittest.TestCase):
             patch("win32gui.GetWindowRect", return_value=(-500, 80, -30, 600)),
             patch("win32gui.WindowFromPoint", return_value=2),
             patch("win32process.GetWindowThreadProcessId", return_value=(1, os.getpid())) as process,
+            patch.object(host, "_schedule_outside", side_effect=lambda point, owner: host._deferred_outside(point, owner)),
+            patch.object(host, "_press_was_drag", return_value=False),
         ):
             host.request(owner="taskbar")
             host.outside_press((30, 30))
@@ -91,6 +93,56 @@ class DesktopDrawerTest(unittest.TestCase):
                 host.request(tab, owner="notification")
                 host.outside_press((30, 30))
                 self.assertEqual(host.owner, "notification")
+
+    def test_document_drop_forwards_real_folder_paths(self):
+        try:
+            import webview  # noqa: F401
+        except ImportError:
+            self.skipTest("pywebview not installed")
+        from gemini_bridge.desktop_drawer import bind_document_drop
+
+        captured = []
+        received = []
+
+        class _Events:
+            def __init__(self):
+                self.drop = self
+
+            def __iadd__(self, handler):
+                captured.append(handler)
+                return self
+
+        class _Document:
+            events = _Events()
+
+        class _Dom:
+            document = _Document()
+
+        class _Window:
+            dom = _Dom()
+
+        self.assertTrue(bind_document_drop(_Window(), received.extend))
+        self.assertEqual(len(captured), 1)
+        captured[0].callback({
+            "type": "drop",
+            "dataTransfer": {"files": [{"name": "demo", "pywebviewFullPath": "C:/demo"}, {"name": "a.txt"}]},
+        })
+        self.assertEqual(received, ["C:/demo"])
+
+    def test_dragging_outside_keeps_drawer_only_when_a_drop_arrives(self):
+        import time
+
+        host = DrawerHost(threading.Event())
+        host.taskbar = Mock()
+        host.owner = "taskbar"
+        with patch.object(host, "_press_was_drag", return_value=True), patch.object(host, "dismiss") as dismiss:
+            host._last_drop = 0.0
+            host._deferred_outside((0, 0), "taskbar")
+            dismiss.assert_called_once()
+            dismiss.reset_mock()
+            host._last_drop = time.monotonic()
+            host._deferred_outside((0, 0), "taskbar")
+            dismiss.assert_not_called()
 
     def test_origin_survives_until_close_and_cannot_clear_a_new_request(self):
         host = DrawerHost(threading.Event())

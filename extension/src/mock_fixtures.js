@@ -821,7 +821,7 @@ export class MockWorkbenchBackend {
       actionLabel: "添加工作区",
       status: "succeeded",
       createdAt: new Date().toISOString(),
-      summary: `已登记工作区「${id}」（${normalizedPath}），默认不自动授予新权限`,
+      summary: `已登记工作区「${id}」（${normalizedPath}）`,
       log: `path=${normalizedPath}\nisDefault=${shouldDefault}`,
     });
     return clone(created);

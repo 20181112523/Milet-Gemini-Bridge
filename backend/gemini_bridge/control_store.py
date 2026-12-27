@@ -757,6 +757,38 @@ class Store(NoteRouting):
         ).fetchone()
         return (row[0], json.loads(row[1])) if row else (0, {})
 
+    def apply_default_policy(self, instance, project, defaults, *, commands=False):
+        """给新建工作区写入全局默认权限；已有策略的项目保持不变。"""
+        src = defaults if isinstance(defaults, dict) else {}
+        modes = {key: (src.get(key) if src.get(key) in MODES else "deny") for key in KEYS}
+        command_mode = src.get("command") if src.get("command") in MODES else "deny"
+        # 全 deny 与「无策略记录」语义一致：不写行，保持新工作区零记录默认。
+        if all(mode == "deny" for mode in modes.values()) and (not commands or command_mode == "deny"):
+            return 0
+        raw_prefixes = src.get("commandAllowPrefixes")
+        prefixes = (
+            [item for item in raw_prefixes if isinstance(item, str) and item.strip()][:64]
+            if isinstance(raw_prefixes, list) else []
+        )
+        applied = 0
+        with self.tx() as db:
+            cids = [row[0] for row in db.execute(
+                "SELECT cid FROM current_links WHERE instance=?", (instance,)
+            ).fetchall()]
+            for cid in cids:
+                if db.execute("SELECT 1 FROM policies WHERE cid=? AND project=?", (cid, project)).fetchone():
+                    continue
+                policy = {"connectionId": cid, **modes, "tasks": {}, "plugins": {}}
+                if commands:
+                    policy["command"] = command_mode
+                    policy["commandAllowPrefixes"] = prefixes
+                db.execute(
+                    "INSERT OR REPLACE INTO policies VALUES (?,?,?,?)",
+                    (cid, project, 1, json.dumps(policy, ensure_ascii=False)),
+                )
+                applied += 1
+        return applied
+
     def save(self, project, policy, revision, projects, plugins, *, commands=False):
         if not isinstance(project, str) or project not in projects or not isinstance(policy, dict):
             raise Problem("invalid_policy", self._text("approval.invalid_policy"))

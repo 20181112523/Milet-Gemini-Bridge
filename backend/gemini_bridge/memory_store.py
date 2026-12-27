@@ -1,0 +1,609 @@
+"""Local memory library and checkpoint store shared by desktop and web surfaces."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import sqlite3
+import time
+import uuid
+from typing import Any
+
+from .settings import read_json, write_json
+
+KIND_META: dict[str, tuple[str, str, int]] = {
+    "pin": ("📌 置顶", "ok", 10),
+    "pitfall": ("⚠ 避坑", "warn", 6),
+    "asset": ("🎨 资产", "accent", 6),
+    "fact": ("📝 事实", "muted", 3),
+}
+VALID_KINDS = ("pin", "pitfall", "asset", "fact")
+PREFS_FILE = "memory_prefs.json"
+AUTO_MEMORY_TAG = "自动防失忆"
+
+
+@dataclass
+class MemoryRecord:
+    id: str
+    project: str
+    project_display: str
+    kind: str
+    title: str
+    content: str
+    refs: list[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)
+    importance: int = 3
+    created_at: float = 0.0
+    updated_at: float = 0.0
+
+    @property
+    def kind_label(self) -> str:
+        return KIND_META.get(self.kind, KIND_META["fact"])[0]
+
+    @property
+    def kind_tone(self) -> str:
+        return KIND_META.get(self.kind, KIND_META["fact"])[1]
+
+    @property
+    def updated_text(self) -> str:
+        if self.updated_at <= 0:
+            return ""
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(self.updated_at))
+
+    @property
+    def snippet(self) -> str:
+        flat = " ".join(self.content.split())
+        return flat[:90] + ("…" if len(flat) > 90 else "")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "project": self.project,
+            "projectDisplay": self.project_display,
+            "kind": self.kind,
+            "kindLabel": self.kind_label,
+            "kindTone": self.kind_tone,
+            "title": self.title,
+            "content": self.content,
+            "refs": list(self.refs),
+            "tags": list(self.tags),
+            "importance": self.importance,
+            "createdAt": self.created_at,
+            "updatedAt": self.updated_at,
+            "updatedText": self.updated_text,
+            "snippet": self.snippet,
+        }
+
+
+@dataclass
+class CheckpointRecord:
+    id: str
+    title: str
+    workspace: str
+    created_at: str
+    created_ts: float
+    chars: int
+    path: str
+    preview: str
+    auto: bool = False
+
+    @property
+    def display_title(self) -> str:
+        title = self.title.strip()
+        return title if title else self.id
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "displayTitle": self.display_title,
+            "workspace": self.workspace,
+            "createdAt": self.created_at,
+            "createdTs": self.created_ts,
+            "chars": self.chars,
+            "path": self.path,
+            "preview": self.preview,
+            "auto": self.auto,
+        }
+
+
+def default_memory_dir() -> Path:
+    return Path.home() / ".gemini" / "bridge_memory"
+
+
+def default_checkpoint_dir() -> Path:
+    return Path.home() / ".gemini" / "bridge_checkpoints"
+
+
+def _expand(raw: Any) -> str:
+    text = str(raw or "").strip()
+    return str(Path(text).expanduser()) if text else ""
+
+
+def memory_dirs(state_dir: Path | str | None = None) -> tuple[Path, Path]:
+    """Resolve the shared memory and checkpoint directories, honouring custom overrides."""
+    memory_dir = default_memory_dir()
+    checkpoint_dir = default_checkpoint_dir()
+    if state_dir:
+        prefs = read_json(Path(state_dir) / PREFS_FILE, {})
+        if isinstance(prefs, dict):
+            custom_mem = _expand(prefs.get("memoryDir"))
+            custom_ckpt = _expand(prefs.get("checkpointDir"))
+            if custom_mem:
+                memory_dir = Path(custom_mem)
+            if custom_ckpt:
+                checkpoint_dir = Path(custom_ckpt)
+    return memory_dir, checkpoint_dir
+
+
+def set_memory_dirs(state_dir: Path | str, *, memory_dir: str = "", checkpoint_dir: str = "") -> dict[str, str]:
+    """Persist custom memory/checkpoint directories; empty value restores the default."""
+    directory = Path(state_dir)
+    current = read_json(directory / PREFS_FILE, {})
+    data = dict(current) if isinstance(current, dict) else {}
+    if memory_dir is not None:
+        data["memoryDir"] = _expand(memory_dir)
+    if checkpoint_dir is not None:
+        data["checkpointDir"] = _expand(checkpoint_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    write_json(directory / PREFS_FILE, data)
+    mem, ckpt = memory_dirs(directory)
+    return {"memoryDir": str(mem), "checkpointDir": str(ckpt)}
+
+
+def _normalize_scope(project_scope: str) -> str:
+    raw = (project_scope or "").strip()
+    if not raw or raw.casefold() in {"global", "*", "all", "全局"}:
+        return "global"
+    cleaned = raw.replace("/", "\\") if os.name == "nt" else raw
+    cleaned = cleaned.rstrip("\\/")
+    return cleaned.casefold() if os.name == "nt" else cleaned
+
+
+def _connect_db(memory_dir: Path, *, create: bool = False) -> sqlite3.Connection | None:
+    db_path = Path(memory_dir) / "memory.sqlite3"
+    if not create and not db_path.is_file():
+        return None
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=5000")
+    if create:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS memories (
+                id TEXT PRIMARY KEY,
+                project TEXT NOT NULL DEFAULT 'global',
+                project_display TEXT NOT NULL DEFAULT 'global',
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                refs_json TEXT NOT NULL DEFAULT '[]',
+                tags TEXT NOT NULL DEFAULT '',
+                importance INTEGER NOT NULL DEFAULT 3,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_proj_kind ON memories(project, kind, updated_at DESC)")
+    return conn
+
+
+def _has_table(conn: sqlite3.Connection, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _row_to_record(row: sqlite3.Row) -> MemoryRecord:
+    try:
+        raw_refs = json.loads(row["refs_json"] or "[]")
+        refs = [str(x).strip() for x in raw_refs if str(x).strip()] if isinstance(raw_refs, list) else []
+    except ValueError:
+        refs = []
+    tags = [t.strip() for t in str(row["tags"] or "").split(",") if t.strip()]
+    return MemoryRecord(
+        id=str(row["id"]),
+        project=str(row["project"] or "global"),
+        project_display=str(row["project_display"] or row["project"] or "global"),
+        kind=str(row["kind"] or "fact").lower(),
+        title=str(row["title"] or ""),
+        content=str(row["content"] or ""),
+        refs=refs,
+        tags=tags,
+        importance=int(row["importance"] or 3),
+        created_at=float(row["created_at"] or 0.0),
+        updated_at=float(row["updated_at"] or 0.0),
+    )
+
+
+def list_memories(
+    memory_dir: Path | str,
+    *,
+    query: str = "",
+    project: str = "",
+    kind: str = "",
+    limit: int = 300,
+) -> list[MemoryRecord]:
+    """Read memories filtered by keyword, project and kind."""
+    if not memory_dir:
+        return []
+    conn = _connect_db(Path(memory_dir), create=False)
+    if conn is None:
+        return []
+    try:
+        if not _has_table(conn, "memories"):
+            return []
+        rows = conn.execute(
+            "SELECT id, project, project_display, kind, title, content, refs_json, tags, importance, created_at, updated_at "
+            "FROM memories ORDER BY importance DESC, updated_at DESC LIMIT ?",
+            (max(1, int(limit)),),
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+    needle = (query or "").strip().casefold()
+    proj_filter = (project or "").strip()
+    kind_filter = (kind or "").strip().lower()
+    results: list[MemoryRecord] = []
+    for row in rows:
+        rec = _row_to_record(row)
+        if kind_filter and kind_filter != "all" and rec.kind != kind_filter:
+            continue
+        if proj_filter and proj_filter != "all" and rec.project_display != proj_filter:
+            continue
+        if needle:
+            hay = " ".join([rec.title, rec.content, rec.project_display, " ".join(rec.tags), " ".join(rec.refs)]).casefold()
+            if needle not in hay:
+                continue
+        results.append(rec)
+    return results
+
+
+def get_memory(memory_dir: Path | str, memory_id: str) -> MemoryRecord | None:
+    mid = (memory_id or "").strip()
+    if not mid or not memory_dir:
+        return None
+    conn = _connect_db(Path(memory_dir), create=False)
+    if conn is None:
+        return None
+    try:
+        if not _has_table(conn, "memories"):
+            return None
+        row = conn.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
+        return _row_to_record(row) if row else None
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
+def list_memory_projects(memory_dir: Path | str) -> list[tuple[str, int]]:
+    """Count memories per project, most populated first."""
+    if not memory_dir:
+        return []
+    conn = _connect_db(Path(memory_dir), create=False)
+    if conn is None:
+        return []
+    try:
+        if not _has_table(conn, "memories"):
+            return []
+        rows = conn.execute(
+            "SELECT COALESCE(NULLIF(project_display, ''), project, 'global') AS p, COUNT(*) AS cnt "
+            "FROM memories GROUP BY p ORDER BY cnt DESC, p ASC"
+        ).fetchall()
+        return [(str(r["p"]), int(r["cnt"])) for r in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def save_memory_record(
+    memory_dir: Path | str,
+    *,
+    title: str,
+    content: str,
+    kind: str = "pin",
+    project_display: str = "global",
+    tags: str | list[str] = "",
+    refs: list[str] | tuple[str, ...] = (),
+    memory_id: str = "",
+) -> MemoryRecord:
+    """Create or update one memory record."""
+    clean_title = (title or "").strip()[:120]
+    clean_content = (content or "").strip()[:12000]
+    if not clean_title:
+        raise ValueError("标题不能为空")
+    if not clean_content:
+        raise ValueError("内容不能为空")
+    clean_kind = (kind or "pin").strip().lower()
+    if clean_kind not in VALID_KINDS:
+        clean_kind = "fact"
+    proj_disp = (project_display or "").strip() or "global"
+    if isinstance(tags, str):
+        tag_list = [t.strip() for t in tags.replace("，", ",").split(",") if t.strip()]
+    else:
+        tag_list = [str(t).strip() for t in tags if str(t).strip()]
+    ref_list = [str(r).strip() for r in refs if str(r).strip()]
+
+    now = time.time()
+    mid = (memory_id or "").strip() or f"mem_{uuid.uuid4().hex[:10]}"
+    conn = _connect_db(Path(memory_dir), create=True)
+    assert conn is not None
+    try:
+        existing = conn.execute("SELECT created_at FROM memories WHERE id=?", (mid,)).fetchone()
+        created_at = float(existing["created_at"]) if existing else now
+        rec = MemoryRecord(
+            id=mid,
+            project=_normalize_scope(proj_disp),
+            project_display=proj_disp,
+            kind=clean_kind,
+            title=clean_title,
+            content=clean_content,
+            refs=ref_list,
+            tags=tag_list,
+            importance=KIND_META[clean_kind][2],
+            created_at=created_at,
+            updated_at=now,
+        )
+        conn.execute(
+            """
+            INSERT INTO memories(id, project, project_display, kind, title, content, refs_json, tags, importance, created_at, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+                project=excluded.project,
+                project_display=excluded.project_display,
+                kind=excluded.kind,
+                title=excluded.title,
+                content=excluded.content,
+                refs_json=excluded.refs_json,
+                tags=excluded.tags,
+                importance=excluded.importance,
+                updated_at=excluded.updated_at
+            """,
+            (
+                rec.id, rec.project, rec.project_display, rec.kind, rec.title, rec.content,
+                json.dumps(rec.refs, ensure_ascii=False), ",".join(rec.tags),
+                rec.importance, rec.created_at, rec.updated_at,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return rec
+
+
+def delete_memory_record(memory_dir: Path | str, memory_id: str) -> bool:
+    mid = (memory_id or "").strip()
+    if not mid or not memory_dir:
+        return False
+    conn = _connect_db(Path(memory_dir), create=False)
+    if conn is None:
+        return False
+    try:
+        if not _has_table(conn, "memories"):
+            return False
+        cur = conn.execute("DELETE FROM memories WHERE id=?", (mid,))
+        conn.commit()
+        return cur.rowcount > 0
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+
+
+def list_checkpoints(checkpoint_dir: Path | str, *, query: str = "") -> list[CheckpointRecord]:
+    """Return checkpoint snapshots sorted by the index (newest first)."""
+    if not checkpoint_dir:
+        return []
+    index_path = Path(checkpoint_dir) / "index.json"
+    if not index_path.is_file():
+        return []
+    try:
+        raw = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    needle = (query or "").strip().casefold()
+    out: list[CheckpointRecord] = []
+    for row in raw:
+        if not isinstance(row, dict) or not row.get("id"):
+            continue
+        rec = CheckpointRecord(
+            id=str(row.get("id") or ""),
+            title=str(row.get("title") or ""),
+            workspace=str(row.get("workspace") or ""),
+            created_at=str(row.get("created_at") or ""),
+            created_ts=float(row.get("created_ts") or 0.0),
+            chars=int(row.get("chars") or 0),
+            path=str(row.get("path") or ""),
+            preview=str(row.get("preview") or ""),
+            auto=bool(row.get("auto", False)),
+        )
+        if needle:
+            hay = " ".join([rec.id, rec.title, rec.workspace, rec.preview]).casefold()
+            if needle not in hay:
+                continue
+        out.append(rec)
+    return out
+
+
+def read_checkpoint_body(ckpt: CheckpointRecord, *, max_chars: int = 6000) -> str:
+    if ckpt.path:
+        path = Path(ckpt.path)
+        if path.is_file():
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace").strip()
+                if len(text) > max_chars:
+                    return text[:max_chars] + "\n...(内容较长，完整内容见检查点文件)"
+                return text
+            except OSError:
+                pass
+    return ckpt.preview.strip() or f"检查点 {ckpt.id}"
+
+
+def _write_index(checkpoint_dir: Path, rows: list[dict[str, Any]]) -> None:
+    tmp = checkpoint_dir / "index.json.tmp"
+    tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(checkpoint_dir / "index.json")
+
+
+def save_checkpoint(
+    checkpoint_dir: Path | str,
+    *,
+    title: str,
+    body: str,
+    workspace: str = "",
+    auto: bool = False,
+    checkpoint_id: str = "",
+) -> CheckpointRecord:
+    """Write a markdown snapshot and prepend it to the checkpoint index."""
+    text = (body or "").strip()
+    if not text:
+        raise ValueError("检查点内容不能为空")
+    cdir = Path(checkpoint_dir)
+    cdir.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    cid = (checkpoint_id or "").strip() or f"ckpt_{time.strftime('%Y%m%d_%H%M%S', time.localtime(now))}_{uuid.uuid4().hex[:4]}"
+    clean_title = (title or "").strip()[:120] or f"检查点 {time.strftime('%m-%d %H:%M', time.localtime(now))}"
+    md_path = cdir / f"{cid}.md"
+    md_path.write_text(text + "\n", encoding="utf-8")
+    preview = " ".join(text.split())[:240]
+    row = {
+        "id": cid,
+        "title": clean_title,
+        "workspace": (workspace or "").strip(),
+        "created_at": time.strftime("%Y-%m-%d %H:%M", time.localtime(now)),
+        "created_ts": now,
+        "chars": len(text),
+        "path": str(md_path),
+        "preview": preview,
+        "auto": bool(auto),
+    }
+    index_path = cdir / "index.json"
+    rows: list[Any] = []
+    if index_path.is_file():
+        try:
+            loaded = json.loads(index_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                rows = [r for r in loaded if not (isinstance(r, dict) and str(r.get("id") or "") == cid)]
+        except (OSError, ValueError):
+            rows = []
+    rows.insert(0, row)
+    _write_index(cdir, rows)
+    return CheckpointRecord(
+        id=cid, title=clean_title, workspace=row["workspace"], created_at=row["created_at"],
+        created_ts=now, chars=row["chars"], path=str(md_path), preview=preview, auto=bool(auto),
+    )
+
+
+def delete_checkpoint_record(checkpoint_dir: Path | str, ckpt_id: str) -> bool:
+    cid = (ckpt_id or "").strip()
+    if not cid or not checkpoint_dir:
+        return False
+    cdir = Path(checkpoint_dir)
+    index_path = cdir / "index.json"
+    if not index_path.is_file():
+        return False
+    try:
+        raw = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(raw, list):
+        return False
+    kept: list[Any] = []
+    removed_path = ""
+    found = False
+    for row in raw:
+        if isinstance(row, dict) and str(row.get("id") or "") == cid:
+            found = True
+            removed_path = str(row.get("path") or "")
+            continue
+        kept.append(row)
+    if not found:
+        return False
+    _write_index(cdir, kept)
+    if removed_path:
+        try:
+            path = Path(removed_path)
+            if path.is_file():
+                path.unlink()
+        except OSError:
+            pass
+    return True
+
+
+def mention_prefix(connector_name: str) -> str:
+    clean = (connector_name or "Gemini Bridge").strip().lstrip("@") or "Gemini Bridge"
+    return f"@{clean} "
+
+
+def build_memories_injection_prompt(
+    connector_name: str,
+    records: list[MemoryRecord],
+    *,
+    max_total_chars: int = 5500,
+) -> str:
+    """Compose selected memories into a ready-to-paste instruction for Gemini."""
+    prefix = mention_prefix(connector_name)
+    if not records:
+        return f"{prefix}请先说明当前需要恢复的项目上下文。"
+    header = (
+        f"{prefix}以下是我从本机记忆库主动注入的上下文记忆（共 {len(records)} 条）。"
+        "请直接吸收并严格遵守其中的规则、路径与经验，完成后简短确认「已加载记忆」即可等待我下一步指令：\n"
+    )
+    parts = [header]
+    used = len(header)
+    for idx, rec in enumerate(records, start=1):
+        meta = f"[{rec.kind_label} | 项目: {rec.project_display}]"
+        lines = [f"\n### {idx}. {rec.title} {meta}"]
+        if rec.tags:
+            lines.append(f"标签：{', '.join(rec.tags)}")
+        if rec.refs:
+            lines.append("关联文件：" + " ; ".join(rec.refs[:5]))
+        remaining = max_total_chars - used - 240
+        if remaining <= 120:
+            lines.append("（其余记忆已省略，可分批注入）")
+            parts.append("\n".join(lines))
+            break
+        body = rec.content.strip()
+        if len(body) > remaining:
+            body = body[:remaining] + "\n...(已截断)"
+        lines.append(body)
+        chunk = "\n".join(lines)
+        parts.append(chunk)
+        used += len(chunk)
+    return "\n".join(parts) + "\n"
+
+
+def build_checkpoint_injection_prompt(
+    connector_name: str,
+    ckpt: CheckpointRecord,
+    *,
+    embed_body_max_chars: int = 3200,
+) -> str:
+    """Compose a checkpoint into a resume instruction for a new or current chat."""
+    prefix = mention_prefix(connector_name)
+    ws_note = f"（工作区：{ckpt.workspace}）" if ckpt.workspace else ""
+    body = read_checkpoint_body(ckpt, max_chars=embed_body_max_chars)
+    if ckpt.chars > embed_body_max_chars:
+        return (
+            f"{prefix}以下是我在本机保存的交接检查点「{ckpt.display_title}」{ws_note}摘要，"
+            "请先阅读摘要并向我确认还需要展开的细节，然后等待我下一步指示：\n\n"
+            f"{body}\n"
+        )
+    return (
+        f"{prefix}以下是我从本机检查点「{ckpt.display_title}」（ID: {ckpt.id}）{ws_note}注入的交接上下文，"
+        "请直接恢复状态、简明复述下一步计划并等待我继续指令：\n\n"
+        f"{body}\n"
+    )

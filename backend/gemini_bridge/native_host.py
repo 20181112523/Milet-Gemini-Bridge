@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import logging
 import os
 import signal
 import sqlite3
@@ -24,6 +25,7 @@ from .path_reveal import RevealError, desktop_available, pick_directory, picker_
 
 MAX_REQUEST = 8192
 MAX_REPLY = 1024 * 1024 - 1
+log = logging.getLogger(__name__)
 
 
 def health(directory):
@@ -345,6 +347,12 @@ def dispatch(request, directory=None):
             "access.setDriveRoots": {"allowed"},
             "desktop.launch": set(),
             "desktop.openTab": {"tab"},
+            "memory.list": set(),
+            "memory.save": {"record"},
+            "memory.delete": {"memoryId"},
+            "checkpoint.list": set(),
+            "checkpoint.create": set(),
+            "checkpoint.delete": {"checkpointId"},
         }
         op = request.get("op")
         if not isinstance(op, str) or op not in fields:
@@ -370,6 +378,12 @@ def dispatch(request, directory=None):
             }
         if op == "connection.relayLogin" and "relayUrl" in request:
             fields[op].add("relayUrl")
+        if op == "memory.list":
+            fields[op] |= set(request) & {"query", "project", "kind"}
+        if op == "checkpoint.list" and "query" in request:
+            fields[op].add("query")
+        if op == "checkpoint.create":
+            fields[op] |= set(request) & {"title"}
         if request.keys() != fields[op] | {"v", "op"}:
             return error("invalid_request", t("native.invalid_fields", directory=directory))
         if op == "notify.send":
@@ -426,6 +440,62 @@ def dispatch(request, directory=None):
                 return error("invalid_request", t("native.invalid_fields", directory=directory))
             endpoint = store.catalog(instance).get("workspaceEndpoint") if store else None
             data = _drive_roots_status(directory, endpoint, allowed=request["allowed"])
+        elif op == "memory.list":
+            from . import memory_store
+
+            mem, _ = memory_store.memory_dirs(directory)
+            for key in ("query", "project", "kind"):
+                if key in request and not isinstance(request[key], str):
+                    return error("invalid_request", t("native.invalid_fields", directory=directory))
+            records = memory_store.list_memories(
+                mem, query=request.get("query", ""), project=request.get("project", ""), kind=request.get("kind", ""),
+            )
+            data = {"items": [r.to_dict() for r in records]}
+        elif op == "memory.save":
+            from . import memory_store
+
+            record = request["record"]
+            if not isinstance(record, dict):
+                return error("invalid_request", t("native.invalid_fields", directory=directory))
+            mem, _ = memory_store.memory_dirs(directory)
+            try:
+                saved = memory_store.save_memory_record(
+                    mem,
+                    title=str(record.get("title") or ""),
+                    content=str(record.get("content") or ""),
+                    kind=str(record.get("kind") or "pin"),
+                    project_display=str(record.get("projectDisplay") or "global"),
+                    tags=record.get("tags") if isinstance(record.get("tags"), (str, list)) else "",
+                    refs=record.get("refs") if isinstance(record.get("refs"), list) else [],
+                    memory_id=str(record.get("id") or ""),
+                )
+            except ValueError as exc:
+                return error("invalid_request", str(exc))
+            data = {"record": saved.to_dict()}
+        elif op == "memory.delete":
+            from . import memory_store
+
+            mem, _ = memory_store.memory_dirs(directory)
+            data = {"deleted": memory_store.delete_memory_record(mem, str(request["memoryId"]))}
+        elif op == "checkpoint.list":
+            from . import memory_store
+
+            if "query" in request and not isinstance(request["query"], str):
+                return error("invalid_request", t("native.invalid_fields", directory=directory))
+            _, ckpt = memory_store.memory_dirs(directory)
+            items = memory_store.list_checkpoints(ckpt, query=request.get("query", ""))
+            data = {"items": [c.to_dict() for c in items]}
+        elif op == "checkpoint.create":
+            from . import desktop_context
+
+            if "title" in request and not isinstance(request["title"], str):
+                return error("invalid_request", t("native.invalid_fields", directory=directory))
+            data = desktop_context.create_checkpoint(directory, title=request.get("title", ""))
+        elif op == "checkpoint.delete":
+            from . import memory_store
+
+            _, ckpt = memory_store.memory_dirs(directory)
+            data = {"deleted": memory_store.delete_checkpoint_record(ckpt, str(request["checkpointId"]))}
         elif not store:
             return error("unavailable", t("native.service_unavailable", directory=directory))
         elif op == "connections.name":
@@ -477,7 +547,27 @@ def dispatch(request, directory=None):
         elif op == "projects.pick":
             data = pick_directory(request.get("initialPath"), directory=directory)
         elif op == "projects.add":
-            data = native_add(store.catalog(instance), request, directory=directory)
+            catalog = store.catalog(instance)
+            known_projects = catalog.get("projects") or {}
+            known = (
+                set(known_projects.keys())
+                if isinstance(known_projects, dict)
+                else {str(p.get("id")) for p in known_projects if isinstance(p, dict) and p.get("id")}
+            )
+            data = native_add(catalog, request, directory=directory)
+            new_id = data.get("id") if isinstance(data, dict) else None
+            if new_id and new_id not in known:
+                try:
+                    from . import desktop_auto
+
+                    store.apply_default_policy(
+                        instance,
+                        new_id,
+                        desktop_auto.load_ui_settings(directory)["defaultPolicy"],
+                        commands=bool((catalog.get("capabilities") or {}).get("command")),
+                    )
+                except Exception:  # noqa: BLE001
+                    log.exception("Could not apply default policy to new workspace")
         elif op == "projects.remove":
             data = native_remove(store.catalog(instance), request, directory=directory)
         elif op == "policy.save":

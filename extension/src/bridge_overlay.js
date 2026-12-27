@@ -291,6 +291,333 @@ function orbitGradient(high) {
   return `conic-gradient(from 0deg, ${stops.join(", ")})`;
 }
 
+const STYLE_THEME_CSS = `
+/* ======================================================
+ * 全局设计风格：apple（默认精修） / notion（纸感工作台） / claude（暖纸陶土）
+ * 通过 .gb-root[data-style] 作用域覆盖 token、圆角、按钮形态与动效，不改 DOM 结构。
+ * ====================================================== */
+.gb-root[data-style="apple"] .gb-btn-ghost:active:not(:disabled),
+.gb-root[data-style="apple"] .gb-link-btn:active:not(:disabled) { transform: scale(0.97); }
+
+/* ---------- Notion 纸感工作台 ---------- */
+.gb-root[data-style="notion"] {
+  --bg: #202020;
+  --bg-grad: #202020;
+  --bg-deep: #191919;
+  --bg-elev: #2a2a2a;
+  --bg-hover: #333331;
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --ink: #ebebea;
+  --ink-sec: #c7c6c4;
+  --ink-muted: #9b9a97;
+  --cobalt: #529cca;
+  --cobalt-grad: #529cca;
+  --cobalt-hover: #6bb0dc;
+  --cobalt-soft: rgba(82, 156, 202, 0.16);
+  --cobalt-soft-grad: rgba(82, 156, 202, 0.10);
+  --cobalt-ink: #8ec5e8;
+  --ok: #4daa6f;
+  --ok-soft: rgba(77, 170, 111, 0.16);
+  --warn: #e5a13c;
+  --warn-soft: rgba(229, 161, 60, 0.14);
+  --auto: #e5a13c;
+  --auto-ink: #f0c27a;
+  --auto-soft: rgba(229, 161, 60, 0.14);
+  --auto-border: rgba(229, 161, 60, 0.30);
+  --auto-glow: rgba(229, 161, 60, 0.18);
+  --danger: #eb5757;
+  --danger-soft: rgba(235, 87, 87, 0.15);
+  --danger-soft-grad: rgba(235, 87, 87, 0.10);
+  --danger-solid: #eb5757;
+  --code-accent: #f0c27a;
+  --diff-add-bg: rgba(77, 170, 111, 0.14);
+  --diff-add-ink: #8ed6a8;
+  --diff-del-bg: rgba(235, 87, 87, 0.14);
+  --diff-del-ink: #f19b9b;
+  --diff-hunk-bg: rgba(82, 156, 202, 0.12);
+  --diff-hunk-ink: #8ec5e8;
+  --shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.30);
+  --shadow-bar: 0 4px 14px -6px rgba(0, 0, 0, 0.40);
+  --primary-bg: #2383e2;
+  --primary-bg-hover: #1b74cc;
+  --primary-ink: #ffffff;
+  --font-display: Georgia, "Times New Roman", "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", serif;
+}
+.gb-root[data-style="notion"][data-theme="light"] {
+  --bg: #ffffff;
+  --bg-grad: #ffffff;
+  --bg-deep: #fbfbfa;
+  --bg-elev: #f1f1ef;
+  --bg-hover: #e9e9e6;
+  --border: rgba(55, 53, 47, 0.10);
+  --border-strong: rgba(55, 53, 47, 0.18);
+  --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --ink: #37352f;
+  --ink-sec: #5f5e5b;
+  --ink-muted: #9b9a97;
+  --cobalt: #2383e2;
+  --cobalt-grad: #2383e2;
+  --cobalt-hover: #1b74cc;
+  --cobalt-soft: rgba(35, 131, 226, 0.10);
+  --cobalt-soft-grad: rgba(35, 131, 226, 0.06);
+  --cobalt-ink: #1a6fc4;
+  --ok: #2f8a57;
+  --ok-soft: rgba(47, 138, 87, 0.10);
+  --warn: #b26a00;
+  --warn-soft: rgba(229, 161, 60, 0.14);
+  --auto: #b26a00;
+  --auto-ink: #8a5200;
+  --auto-soft: rgba(229, 161, 60, 0.12);
+  --auto-border: rgba(178, 106, 0, 0.22);
+  --auto-glow: rgba(178, 106, 0, 0.14);
+  --danger: #d44c47;
+  --danger-soft: rgba(212, 76, 71, 0.09);
+  --danger-soft-grad: rgba(212, 76, 71, 0.06);
+  --danger-solid: #d44c47;
+  --code-accent: #8a5200;
+  --diff-add-bg: rgba(47, 138, 87, 0.10);
+  --diff-add-ink: #1f6b40;
+  --diff-del-bg: rgba(212, 76, 71, 0.09);
+  --diff-del-ink: #a93631;
+  --diff-hunk-bg: rgba(35, 131, 226, 0.07);
+  --diff-hunk-ink: #1a6fc4;
+  --shadow: 0 8px 28px -14px rgba(15, 15, 15, 0.22), 0 1px 3px rgba(15, 15, 15, 0.06);
+  --shadow-bar: 0 2px 10px -4px rgba(15, 15, 15, 0.12);
+  --primary-bg: #37352f;
+  --primary-bg-hover: #2b2a26;
+  --primary-ink: #ffffff;
+}
+.gb-root[data-style="notion"] .gb-drawer { border-radius: 10px; box-shadow: var(--shadow); }
+.gb-root[data-style="notion"] .gb-drawer-head { padding: 11px 15px; }
+.gb-root[data-style="notion"] .gb-mode-card,
+.gb-root[data-style="notion"] .gb-box,
+.gb-root[data-style="notion"] .gb-defpol,
+.gb-root[data-style="notion"] .gb-ws-box,
+.gb-root[data-style="notion"] .gb-ws-drop { border-radius: 6px; }
+.gb-root[data-style="notion"] .gb-mode-card {
+  background: var(--bg);
+  padding: 11px 12px;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+.gb-root[data-style="notion"] .gb-mode-card:hover:not(:disabled) {
+  transform: none;
+  background: var(--bg-elev);
+  border-color: var(--border);
+  box-shadow: none;
+}
+.gb-root[data-style="notion"] .gb-mode-card[aria-checked="true"] {
+  background: var(--bg-elev);
+  border-color: var(--border);
+  box-shadow: inset 2px 0 0 var(--ink);
+}
+.gb-root[data-style="notion"] :is(.gb-btn-primary, .gb-btn-tonal, .gb-btn-danger, .gb-btn-danger-solid, .gb-btn-ghost, .gb-link-btn, .gb-select, .gb-tri-btn, .gb-session-seg-btn, .gb-mini-btn, .gb-icon-badge) {
+  border-radius: 5px;
+}
+.gb-root[data-style="notion"] .gb-btn-primary {
+  background: var(--primary-bg);
+  color: var(--primary-ink);
+  box-shadow: none;
+}
+.gb-root[data-style="notion"] .gb-btn-primary:hover:not(:disabled) {
+  background: var(--primary-bg-hover);
+  box-shadow: none;
+}
+.gb-root[data-style="notion"] .gb-btn-tonal { background: transparent; border-color: var(--border-strong); }
+.gb-root[data-style="notion"] .gb-btn-tonal:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border-strong); }
+.gb-root[data-style="notion"] :is(.gb-btn-primary, .gb-btn-tonal, .gb-btn-danger, .gb-btn-danger-solid):active:not(:disabled) {
+  transform: none;
+  filter: brightness(0.94);
+}
+.gb-root[data-style="notion"] .gb-btn-ghost:hover:not(:disabled) { background: var(--bg-hover); }
+.gb-root[data-style="notion"] .gb-btn-ghost:active:not(:disabled) { transform: none; background: var(--bg-hover); }
+.gb-root[data-style="notion"] .gb-chip {
+  border-radius: 4px;
+  background: transparent;
+  border: 1px solid var(--border);
+}
+.gb-root[data-style="notion"] .gb-toast { border-radius: 6px; }
+.gb-root[data-style="notion"] .gb-icon-badge {
+  background: transparent;
+  color: var(--ink-sec);
+  border: 1px solid var(--border);
+}
+.gb-root[data-style="notion"] .gb-ws-input { border-radius: 5px; background: var(--bg-deep); }
+.gb-root[data-style="notion"] .gb-ws-drop {
+  border-style: solid;
+  border-color: var(--border-strong);
+  background: var(--bg-deep);
+}
+.gb-root[data-style="notion"] .gb-ws-drop[data-pickable="true"]:hover { border-color: var(--ink-muted); background: var(--bg-elev); }
+.gb-root[data-style="notion"] .gb-ws-drop[data-has-path="true"] { border-color: var(--ink-muted); background: var(--bg-deep); }
+.gb-root[data-style="notion"] :is(.gb-box-title, .gb-defpol-title, .gb-mode-title, .gb-ws-title, .gb-setup-title, .gb-empty-title, .gb-drawer-title) {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+/* ---------- Claude 暖纸陶土 ---------- */
+.gb-root[data-style="claude"] {
+  --bg: #262624;
+  --bg-grad: #262624;
+  --bg-deep: #1f1e1c;
+  --bg-elev: #30302e;
+  --bg-hover: #3b3a37;
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.17);
+  --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --ink: #f5f4ee;
+  --ink-sec: #d0cdc4;
+  --ink-muted: #a5a199;
+  --cobalt: #e08b6f;
+  --cobalt-grad: #e08b6f;
+  --cobalt-hover: #ec9d83;
+  --cobalt-soft: rgba(224, 139, 111, 0.16);
+  --cobalt-soft-grad: rgba(224, 139, 111, 0.10);
+  --cobalt-ink: #f0b49e;
+  --ok: #63b98c;
+  --ok-soft: rgba(99, 185, 140, 0.15);
+  --warn: #e8a273;
+  --warn-soft: rgba(232, 162, 115, 0.14);
+  --auto: #e8a273;
+  --auto-ink: #f2c4a4;
+  --auto-soft: rgba(232, 162, 115, 0.14);
+  --auto-border: rgba(232, 162, 115, 0.30);
+  --auto-glow: rgba(232, 162, 115, 0.18);
+  --danger: #ef8a6d;
+  --danger-soft: rgba(239, 138, 109, 0.15);
+  --danger-soft-grad: rgba(239, 138, 109, 0.10);
+  --danger-solid: #d9613f;
+  --code-accent: #f2c4a4;
+  --diff-add-bg: rgba(99, 185, 140, 0.14);
+  --diff-add-ink: #8fd6b1;
+  --diff-del-bg: rgba(239, 138, 109, 0.14);
+  --diff-del-ink: #f3ab95;
+  --diff-hunk-bg: rgba(224, 139, 111, 0.12);
+  --diff-hunk-ink: #f0b49e;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.30), 0 18px 40px -18px rgba(0, 0, 0, 0.65);
+  --shadow-bar: 0 4px 16px -8px rgba(0, 0, 0, 0.50);
+  --primary-bg: #d97757;
+  --primary-bg-hover: #e08b6f;
+  --primary-ink: #fffdf9;
+  --font-display: "Tiempos Text", Georgia, "Songti SC", "STSong", "Noto Serif CJK SC", serif;
+}
+.gb-root[data-style="claude"][data-theme="light"] {
+  --bg: #faf9f5;
+  --bg-grad: #faf9f5;
+  --bg-deep: #ffffff;
+  --bg-elev: #f0eee6;
+  --bg-hover: #e9e6db;
+  --border: #e8e6dc;
+  --border-strong: #d8d5c8;
+  --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --ink: #141413;
+  --ink-sec: #3d3d3a;
+  --ink-muted: #6e6b64;
+  --cobalt: #d97757;
+  --cobalt-grad: #d97757;
+  --cobalt-hover: #c6613f;
+  --cobalt-soft: rgba(217, 119, 87, 0.12);
+  --cobalt-soft-grad: rgba(217, 119, 87, 0.07);
+  --cobalt-ink: #b0562f;
+  --ok: #2f7d5c;
+  --ok-soft: rgba(47, 125, 92, 0.11);
+  --warn: #a8571b;
+  --warn-soft: rgba(217, 119, 87, 0.14);
+  --auto: #a8571b;
+  --auto-ink: #8a4514;
+  --auto-soft: rgba(217, 119, 87, 0.12);
+  --auto-border: rgba(168, 87, 27, 0.24);
+  --auto-glow: rgba(168, 87, 27, 0.16);
+  --danger: #c0492c;
+  --danger-soft: rgba(192, 73, 44, 0.09);
+  --danger-soft-grad: rgba(192, 73, 44, 0.06);
+  --danger-solid: #c0492c;
+  --code-accent: #8a4514;
+  --diff-add-bg: rgba(47, 125, 92, 0.10);
+  --diff-add-ink: #1f6749;
+  --diff-del-bg: rgba(192, 73, 44, 0.09);
+  --diff-del-ink: #9c3a22;
+  --diff-hunk-bg: rgba(217, 119, 87, 0.10);
+  --diff-hunk-ink: #b0562f;
+  --shadow: 0 1px 2px rgba(20, 20, 19, 0.05), 0 16px 36px -18px rgba(20, 20, 19, 0.32);
+  --shadow-bar: 0 2px 12px -6px rgba(20, 20, 19, 0.16);
+  --primary-bg: #d97757;
+  --primary-bg-hover: #c6613f;
+  --primary-ink: #fffdf9;
+}
+.gb-root[data-style="claude"] .gb-drawer { border-radius: 18px; }
+.gb-root[data-style="claude"] :is(.gb-mode-card, .gb-box, .gb-defpol, .gb-ws-box) {
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.05);
+}
+.gb-root[data-style="claude"] .gb-mode-card {
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, background-color 0.2s ease;
+}
+.gb-root[data-style="claude"] .gb-mode-card:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px -14px rgba(20, 20, 19, 0.35);
+  border-color: color-mix(in srgb, var(--cobalt) 45%, var(--border));
+}
+.gb-root[data-style="claude"] .gb-mode-card[aria-checked="true"] {
+  border-color: var(--cobalt);
+  box-shadow: 0 0 0 1px var(--cobalt), 0 8px 20px -14px var(--cobalt);
+}
+.gb-root[data-style="claude"] :is(.gb-btn-primary, .gb-btn-tonal, .gb-btn-danger, .gb-btn-danger-solid, .gb-btn-ghost) {
+  border-radius: 10px;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.22s cubic-bezier(0.22, 1, 0.36, 1), filter 0.2s ease;
+}
+.gb-root[data-style="claude"] .gb-btn-primary {
+  background: var(--primary-bg);
+  color: var(--primary-ink);
+  box-shadow: 0 1px 0 rgba(20, 20, 19, 0.08), 0 8px 18px -10px color-mix(in srgb, var(--cobalt) 80%, transparent);
+}
+.gb-root[data-style="claude"] .gb-btn-primary:hover:not(:disabled) {
+  background: var(--primary-bg-hover);
+  box-shadow: 0 1px 0 rgba(20, 20, 19, 0.08), 0 10px 22px -10px color-mix(in srgb, var(--cobalt) 85%, transparent);
+}
+.gb-root[data-style="claude"] :is(.gb-btn-primary, .gb-btn-tonal, .gb-btn-danger, .gb-btn-danger-solid):active:not(:disabled) {
+  transform: translateY(1px) scale(0.99);
+  filter: none;
+}
+.gb-root[data-style="claude"] .gb-btn-ghost { border-radius: 9px; }
+.gb-root[data-style="claude"] .gb-btn-ghost:active:not(:disabled) { transform: translateY(1px); }
+.gb-root[data-style="claude"] .gb-chip { border-radius: 6px; }
+.gb-root[data-style="claude"] .gb-toast { border-radius: 12px; }
+.gb-root[data-style="claude"] .gb-icon-badge { border-radius: 10px; }
+.gb-root[data-style="claude"] :is(.gb-link-btn, .gb-select, .gb-tri-btn, .gb-session-seg-btn, .gb-mini-btn) { border-radius: 8px; }
+.gb-root[data-style="claude"] .gb-ws-input { border-radius: 10px; background: var(--bg-deep); }
+.gb-root[data-style="claude"] .gb-ws-drop { border-radius: 12px; }
+.gb-root[data-style="claude"] .gb-ws-drop[data-pickable="true"]:hover {
+  border-color: var(--cobalt);
+  background: color-mix(in srgb, var(--cobalt) 7%, var(--bg));
+  box-shadow: 0 6px 18px -14px var(--cobalt);
+}
+.gb-root[data-style="claude"] :is(.gb-box-title, .gb-defpol-title, .gb-mode-title, .gb-ws-title, .gb-setup-title, .gb-empty-title, .gb-drawer-title) {
+  font-family: var(--font-display);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+@keyframes gb-style-ring-in {
+  from { outline-offset: 0; outline-color: color-mix(in srgb, var(--cobalt) 55%, transparent); }
+  to { outline-offset: 2px; outline-color: var(--cobalt); }
+}
+.gb-root[data-style="claude"] :focus-visible { animation: gb-style-ring-in 0.22s cubic-bezier(0.22, 1, 0.36, 1); }
+
+.gb-root[data-style="notion"] .gb-wsm-card { border-radius: 6px; }
+.gb-root[data-style="notion"] .gb-wsm-card[data-selected="true"] { background: var(--bg-elev); border-color: var(--border); box-shadow: inset 2px 0 0 var(--ink); }
+.gb-root[data-style="notion"] .gb-wsm-add { border-radius: 5px; background: transparent; border-color: var(--border-strong); color: var(--ink); }
+.gb-root[data-style="notion"] .gb-wsm-add:hover { background: var(--bg-hover); }
+.gb-root[data-style="notion"] .gb-wsm-title,
+.gb-root[data-style="notion"] .gb-perm-head-title { font-family: var(--font-display); font-weight: 600; }
+.gb-root[data-style="claude"] .gb-wsm-card { border-radius: 12px; }
+.gb-root[data-style="claude"] .gb-wsm-card[data-selected="true"] { border-color: var(--cobalt); background: color-mix(in srgb, var(--cobalt) 8%, var(--bg)); }
+.gb-root[data-style="claude"] .gb-wsm-add { border-radius: 9px; }
+.gb-root[data-style="claude"] .gb-wsm-title,
+.gb-root[data-style="claude"] .gb-perm-head-title { font-family: var(--font-display); font-weight: 500; letter-spacing: -0.01em; }
+`;
+
 const OVERLAY_CSS = `
 :host {
   all: initial;
@@ -322,92 +649,93 @@ const OVERLAY_CSS = `
 }
 
 .gb-root {
-  --bg: #17191f;
-  --bg-grad: linear-gradient(180deg, rgba(28, 30, 38, 0.96) 0%, rgba(20, 22, 27, 0.98) 100%);
-  --bg-deep: #101217;
-  --bg-elev: #22252e;
-  --bg-hover: #2b2f3a;
-  --border: rgba(255, 255, 255, 0.075);
-  --border-strong: rgba(255, 255, 255, 0.145);
-  --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.065);
-  --ink: #f1f3f8;
-  --ink-sec: #b9c0ce;
-  --ink-muted: #7f8798;
-  --cobalt: #3b71f3;
-  --cobalt-grad: linear-gradient(180deg, #4b80ff 0%, #3164e3 100%);
-  --cobalt-hover: linear-gradient(180deg, #5a8bff 0%, #3d70f0 100%);
-  --cobalt-soft: rgba(75, 128, 255, 0.14);
-  --cobalt-soft-grad: linear-gradient(155deg, rgba(75, 128, 255, 0.19) 0%, rgba(51, 103, 232, 0.08) 100%);
-  --cobalt-ink: #a4c6ff;
-  --ok: #6fd8a0;
-  --ok-soft: rgba(111, 216, 160, 0.14);
-  --warn: #f5c96e;
-  --warn-soft: rgba(245, 201, 110, 0.14);
-  --auto: #e6b76c;
-  --auto-ink: #f3d299;
-  --auto-soft: rgba(230, 183, 108, 0.12);
-  --auto-border: rgba(230, 183, 108, 0.30);
-  --auto-glow: rgba(230, 183, 108, 0.24);
-  --danger: #f48c84;
-  --danger-soft: rgba(244, 140, 132, 0.13);
-  --danger-soft-grad: linear-gradient(155deg, rgba(238, 96, 86, 0.19) 0%, rgba(217, 48, 37, 0.08) 100%);
-  --danger-solid: linear-gradient(180deg, #e5493f 0%, #c92d23 100%);
-  --code-accent: #f4cd78;
-  --diff-add-bg: rgba(111, 216, 160, 0.11);
-  --diff-add-ink: #82e3af;
-  --diff-del-bg: rgba(244, 140, 132, 0.12);
-  --diff-del-ink: #f89f97;
-  --diff-hunk-bg: rgba(138, 180, 248, 0.1);
-  --diff-hunk-ink: #a4c6ff;
-  --shadow: 0 18px 44px -12px rgba(0, 0, 0, 0.62), 0 2px 8px rgba(0, 0, 0, 0.28);
-  --shadow-bar: 0 6px 20px -8px rgba(0, 0, 0, 0.45);
-  --mono: "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --bg: #1d1d1f;
+  --bg-grad: #1d1d1f;
+  --bg-deep: #000000;
+  --bg-elev: #2a2a2c;
+  --bg-hover: #333336;
+  --border: rgba(255, 255, 255, 0.10);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --ink: #f5f5f7;
+  --ink-sec: #cccccc;
+  --ink-muted: #86868b;
+  --cobalt: #2997ff;
+  --cobalt-grad: #2997ff;
+  --cobalt-hover: #4aa8ff;
+  --cobalt-soft: rgba(41, 151, 255, 0.16);
+  --cobalt-soft-grad: rgba(41, 151, 255, 0.12);
+  --cobalt-ink: #7cc0ff;
+  --ok: #30d158;
+  --ok-soft: rgba(48, 209, 88, 0.16);
+  --warn: #ffd60a;
+  --warn-soft: rgba(255, 214, 10, 0.14);
+  --auto: #ff9f0a;
+  --auto-ink: #ffcc80;
+  --auto-soft: rgba(255, 159, 10, 0.14);
+  --auto-border: rgba(255, 159, 10, 0.32);
+  --auto-glow: rgba(255, 159, 10, 0.22);
+  --danger: #ff453a;
+  --danger-soft: rgba(255, 69, 58, 0.15);
+  --danger-soft-grad: rgba(255, 69, 58, 0.12);
+  --danger-solid: #ff453a;
+  --code-accent: #ffd60a;
+  --diff-add-bg: rgba(48, 209, 88, 0.13);
+  --diff-add-ink: #6fe39a;
+  --diff-del-bg: rgba(255, 69, 58, 0.14);
+  --diff-del-ink: #ff8a80;
+  --diff-hunk-bg: rgba(41, 151, 255, 0.12);
+  --diff-hunk-ink: #7cc0ff;
+  --shadow: 0 18px 44px -12px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow-bar: 0 6px 20px -8px rgba(0, 0, 0, 0.42);
+  --mono: "SF Mono", "JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   color: var(--ink);
+  font-family: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   width: 100%;
   box-sizing: border-box;
 }
 
 .gb-root[data-theme="light"] {
   --bg: #ffffff;
-  --bg-grad: linear-gradient(180deg, #ffffff 0%, #f9fafd 100%);
-  --bg-deep: #f3f6fb;
-  --bg-elev: #ebf0f8;
-  --bg-hover: #e1e8f3;
-  --border: rgba(15, 23, 42, 0.085);
-  --border-strong: rgba(15, 23, 42, 0.16);
+  --bg-grad: #ffffff;
+  --bg-deep: #f5f5f7;
+  --bg-elev: #f5f5f7;
+  --bg-hover: #ebebed;
+  --border: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.16);
   --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --ink: #11141c;
-  --ink-sec: #485060;
-  --ink-muted: #727b8e;
-  --cobalt: #3367e8;
-  --cobalt-grad: linear-gradient(180deg, #4276f5 0%, #2a5cd9 100%);
-  --cobalt-hover: linear-gradient(180deg, #4f81fa 0%, #3466e5 100%);
-  --cobalt-soft: rgba(51, 103, 232, 0.1);
-  --cobalt-soft-grad: linear-gradient(155deg, rgba(51, 103, 232, 0.12) 0%, rgba(51, 103, 232, 0.04) 100%);
-  --cobalt-ink: #1f4ec7;
-  --ok: #1d7a4a;
-  --ok-soft: rgba(29, 122, 74, 0.11);
-  --warn: #9f5900;
-  --warn-soft: rgba(217, 130, 14, 0.13);
-  --auto: #9c6a18;
-  --auto-ink: #7d530e;
-  --auto-soft: rgba(168, 114, 24, 0.10);
-  --auto-border: rgba(168, 114, 24, 0.28);
-  --auto-glow: rgba(168, 114, 24, 0.18);
-  --danger: #c6352e;
-  --danger-soft: rgba(198, 53, 46, 0.1);
-  --danger-soft-grad: linear-gradient(155deg, rgba(217, 48, 37, 0.12) 0%, rgba(217, 48, 37, 0.04) 100%);
-  --danger-solid: linear-gradient(180deg, #df3f35 0%, #c1281e 100%);
-  --code-accent: #8f4f00;
-  --diff-add-bg: rgba(29, 122, 74, 0.1);
-  --diff-add-ink: #17603b;
-  --diff-del-bg: rgba(198, 53, 46, 0.1);
-  --diff-del-ink: #a5241e;
-  --diff-hunk-bg: rgba(51, 103, 232, 0.08);
-  --diff-hunk-ink: #2758d4;
-  --shadow: 0 14px 36px -10px rgba(15, 23, 42, 0.15), 0 2px 8px rgba(15, 23, 42, 0.06);
-  --shadow-bar: 0 4px 14px -6px rgba(15, 23, 42, 0.1);
+  --ink: #1d1d1f;
+  --ink-sec: #424245;
+  --ink-muted: #6e6e73;
+  --cobalt: #0066cc;
+  --cobalt-grad: #0066cc;
+  --cobalt-hover: #0071e3;
+  --cobalt-soft: rgba(0, 102, 204, 0.09);
+  --cobalt-soft-grad: rgba(0, 102, 204, 0.06);
+  --cobalt-ink: #0055b3;
+  --ok: #248a3d;
+  --ok-soft: rgba(36, 138, 61, 0.10);
+  --warn: #b25000;
+  --warn-soft: rgba(255, 159, 10, 0.12);
+  --auto: #b25000;
+  --auto-ink: #8a3f00;
+  --auto-soft: rgba(255, 159, 10, 0.10);
+  --auto-border: rgba(178, 80, 0, 0.22);
+  --auto-glow: rgba(178, 80, 0, 0.16);
+  --danger: #d70015;
+  --danger-soft: rgba(215, 0, 21, 0.09);
+  --danger-soft-grad: rgba(215, 0, 21, 0.06);
+  --danger-solid: #d70015;
+  --code-accent: #8a3f00;
+  --diff-add-bg: rgba(36, 138, 61, 0.10);
+  --diff-add-ink: #1a6a2f;
+  --diff-del-bg: rgba(215, 0, 21, 0.09);
+  --diff-del-ink: #b00016;
+  --diff-hunk-bg: rgba(0, 102, 204, 0.07);
+  --diff-hunk-ink: #0055b3;
+  --shadow: 0 14px 36px -10px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
+  --shadow-bar: 0 4px 14px -6px rgba(0, 0, 0, 0.10);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -720,6 +1048,13 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 }
 
 .gb-apr-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: auto;
+}
+
+.gb-perm-actions {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -1659,39 +1994,148 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   font-weight: 560;
   color: var(--ink-sec);
 }
-.gb-ws-path-row {
+.gb-ws-drop {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 11px;
+  padding: 12px 13px;
+  border-radius: 12px;
+  border: 1.5px dashed var(--border-strong);
+  background: var(--bg);
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
 }
-.gb-ws-path-row .gb-ws-input {
-  flex: 1 1 auto;
-  min-width: 0;
+.gb-ws-drop[data-pickable="true"] {
+  cursor: pointer;
 }
-.gb-ws-browse-btn {
+.gb-ws-drop[data-pickable="true"]:hover,
+.gb-ws-drop[data-pickable="true"]:focus-visible {
+  border-color: color-mix(in srgb, var(--cobalt) 55%, var(--border-strong));
+  background: color-mix(in srgb, var(--cobalt) 5%, var(--bg));
+  outline: none;
+}
+.gb-ws-drop[data-has-path="true"] {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--cobalt) 40%, var(--border));
+  background: color-mix(in srgb, var(--cobalt) 6%, var(--bg));
+}
+.gb-ws-drop[data-picking="true"] {
+  opacity: 0.7;
+}
+.gb-ws-drop-icon {
   flex: 0 0 auto;
+  width: 34px;
   height: 34px;
-  padding: 0 11px;
-  border-radius: 9px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  color: var(--ink);
-  font: 500 12px/1 var(--sans);
+  border-radius: 10px;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}
-.gb-ws-browse-btn:hover:not(:disabled) {
-  background: var(--surface-hover);
-  border-color: color-mix(in srgb, var(--cobalt) 48%, var(--border-strong));
+  justify-content: center;
   color: var(--cobalt-hi);
+  background: var(--cobalt-soft);
 }
-.gb-ws-browse-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
+.gb-ws-drop-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.gb-ws-drop-title {
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--ink);
+}
+.gb-ws-drop-action {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink-sec);
+  font-size: 11.5px;
+  font-weight: 520;
+  white-space: nowrap;
+}
+.gb-ws-path-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-sec);
+  font: 11.5px/1.45 var(--mono);
+  text-overflow: ellipsis;
+  outline: none;
+  cursor: inherit;
+}
+.gb-ws-path-input::placeholder {
+  color: var(--ink-muted);
+  opacity: 0.8;
+  font-family: var(--mono);
+}
+.gb-ws-path-input:disabled {
+  opacity: 0.6;
+}
+
+.gb-defpol {
+  margin-bottom: 10px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+  overflow: hidden;
+}
+.gb-defpol-head {
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  transition: background-color 0.14s ease;
+}
+.gb-defpol-head:hover {
+  background: var(--bg-elev);
+}
+.gb-defpol-head-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.gb-defpol-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.gb-defpol-summary {
+  font-size: 11px;
+  color: var(--ink-muted);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gb-defpol-body {
+  padding: 0 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.gb-defpol-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+.gb-defpol-note {
+  font-size: 11px;
+  color: var(--ink-muted);
 }
 .gb-ws-input {
   width: 100%;
@@ -2034,24 +2478,10 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   aspect-ratio: auto;
   transform: none;
   animation: none;
-  background: linear-gradient(
-    90deg,
-    rgba(62, 118, 255, 0.24) 0%,
-    rgba(104, 162, 255, 0.68) 32%,
-    rgba(168, 208, 255, 0.84) 50%,
-    rgba(104, 162, 255, 0.68) 68%,
-    rgba(62, 118, 255, 0.24) 100%
-  );
+  background: rgba(41, 151, 255, 0.62);
 }
 .gb-bar-shell[data-glow-paused="true"][data-risk="high"] .gb-bar-orbit {
-  background: linear-gradient(
-    90deg,
-    rgba(235, 92, 82, 0.24) 0%,
-    rgba(244, 128, 118, 0.68) 32%,
-    rgba(255, 184, 176, 0.84) 50%,
-    rgba(244, 128, 118, 0.68) 68%,
-    rgba(235, 92, 82, 0.24) 100%
-  );
+  background: rgba(255, 69, 58, 0.62);
 }
 .gb-bar-shell[data-glow-paused="true"] .gb-bar-halo {
   --glow-op: 0.34;
@@ -3542,14 +3972,42 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 @media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
   @supports (backdrop-filter: blur(1px)) {
     .gb-root :is(.gb-drawer,.gb-approval-body,.gb-connector-picker,.gb-toast,.gb-bar-shell:not([data-liquid]) .gb-bar) {
-      background:linear-gradient(135deg,#ffffff14,transparent 65%),color-mix(in srgb,var(--bg) 79%,transparent);
+      background:color-mix(in srgb,var(--bg) 88%,transparent);
       backdrop-filter:blur(24px) saturate(165%);
       box-shadow:inset 0 1px #ffffff35,0 10px 32px #0f19341a,0 2px 5px #0f19340a;
     }
     .gb-root .gb-box { background:color-mix(in srgb,var(--bg) 58%,transparent); }
   }
 }
-`;
+/* ---------- 工作区管理与权限区（工作区列表 → 全局默认 → 当前工作区权限） ---------- */
+.gb-wsm { display: flex; flex-direction: column; gap: 7px; margin-bottom: 12px; }
+.gb-wsm-head { display: flex; align-items: center; gap: 6px; }
+.gb-wsm-title { margin: 0; font-size: 12.5px; font-weight: 640; color: var(--ink); }
+.gb-wsm-count { font-size: 11px; color: var(--ink-muted); }
+.gb-wsm-add { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 10px 0 8px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--cobalt) 42%, var(--border)); background: var(--cobalt-soft); color: var(--cobalt-ink); font-size: 11.5px; font-weight: 560; cursor: pointer; transition: background-color 0.14s ease, border-color 0.14s ease; }
+.gb-wsm-add:hover { background: color-mix(in srgb, var(--cobalt) 22%, transparent); }
+.gb-wsm-hint { margin: 0; font-size: 11px; line-height: 1.45; color: var(--ink-muted); }
+.gb-wsm-list { display: flex; flex-direction: column; gap: 6px; }
+.gb-wsm-card { display: flex; align-items: stretch; gap: 4px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg-deep); transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease; }
+.gb-wsm-card:hover { border-color: var(--border-strong); background: var(--bg-elev); }
+.gb-wsm-card[data-selected="true"] { border-color: color-mix(in srgb, var(--cobalt) 56%, transparent); background: var(--cobalt-soft); box-shadow: 0 0 0 1px color-mix(in srgb, var(--cobalt) 24%, transparent); }
+.gb-wsm-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 8px 4px 8px 11px; border: 0; background: transparent; text-align: left; color: inherit; cursor: pointer; }
+.gb-wsm-main:disabled { cursor: wait; opacity: 0.72; }
+.gb-wsm-row1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.gb-wsm-name { font-size: 12.5px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gb-wsm-dot { flex: none; width: 6px; height: 6px; border-radius: 999px; background: var(--cobalt); box-shadow: 0 0 0 3px color-mix(in srgb, var(--cobalt) 20%, transparent); }
+.gb-wsm-spacer { flex: 1; }
+.gb-wsm-mode { flex: none; max-width: 168px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; }
+.gb-wsm-path { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size: 10.5px; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gb-wsm-del { flex: none; align-self: center; margin-right: 5px; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--ink-muted); opacity: 0.62; cursor: pointer; transition: background-color 0.12s ease, color 0.12s ease, opacity 0.12s ease; }
+.gb-wsm-del:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); opacity: 1; }
+.gb-wsm-del:disabled { opacity: 0.35; cursor: wait; }
+.gb-wsm-confirm { width: 100%; }
+.gb-perm-head { display: flex; align-items: center; gap: 6px; margin: 14px 0 8px; }
+.gb-perm-head-title { font-size: 12.5px; font-weight: 640; color: var(--ink); }
+.gb-perm-detail { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+
+` + STYLE_THEME_CSS;
 
 export function connectionNameForm(connection, tr, save, done, prompt = false) {
   const form = document.createElement("form");
@@ -5704,7 +6162,13 @@ export function isExtensionContextInvalidated(err) {
   return /extension context invalidated|context invalidated/i.test(String(msg));
 }
 
-export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode = "closed" }) {
+const STYLE_THEME_IDS = ["apple", "notion", "claude"];
+function normalizeStyleTheme(value) {
+  const key = String(value ?? "").trim().toLowerCase();
+  return STYLE_THEME_IDS.includes(key) ? key : "apple";
+}
+
+export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode = "closed", style = "apple" }) {
   const desktop = transport.mode === "desktop";
   const toolbarOnly = desktop && transport.toolbarOnly;
   let toolbarLayout = null;
@@ -5715,6 +6179,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   let readingConnector = false;
   const state = {
     theme,
+    style: normalizeStyleTheme(style),
     dashboard: null,
     transportError: null,
     approvals: [],
@@ -5765,6 +6230,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     // 添加工作区表单状态：{ path: string, name: string, makeDefault: boolean, submitting: boolean, error: string } | null
     workspaceAddForm: null,
+    // 拖拽创建进行中（用于按钮禁用与 toast 去重）
+    workspaceDropBusy: false,
+    // 全局默认权限（新建工作区继承）：远端设置值 / 编辑草稿
+    globalPolicy: null,
+    globalPolicyDraft: null,
+    globalPolicyLoading: false,
+    globalPolicySaving: false,
+    globalPolicyOpen: false,
+    globalPolicyError: "",
     // 移除工作区二次确认/提交状态
     removingProjectConfirmId: null,
     removingProjectId: null,
@@ -5821,6 +6295,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     updateInfo: null,
     updateChecking: false,
     dismissedUpdateVersion: "",
+    toolbarExtras: null,
     toast: null,
   };
 
@@ -6205,8 +6680,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     `;
   }
 
-  const topRoot = el("div", { class: "gb-root", "data-theme": state.theme });
-  const bottomRoot = el("div", { class: "gb-root", "data-theme": state.theme });
+  const topRoot = el("div", { class: "gb-root", "data-theme": state.theme, "data-style": state.style });
+  const bottomRoot = el("div", { class: "gb-root", "data-theme": state.theme, "data-style": state.style });
   document.documentElement?.setAttribute?.("data-gb-theme", state.theme);
   const particleLayer = el("div", { class: "gb-particle-layer", "aria-hidden": "true" });
 
@@ -6269,6 +6744,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   let toastTimer = null;
   let pollTimer = null;
   let liveTimer = null;
+  let toolbarExtrasTimer = null;
   let desktopActive = true;
   let countdownTimer = null;
   let recentCallTimer = null;
@@ -6583,6 +7059,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     topRoot.setAttribute("data-theme", nextTheme);
     bottomRoot.setAttribute("data-theme", nextTheme);
     document.documentElement?.setAttribute?.("data-gb-theme", nextTheme);
+  }
+
+  function setStyle(nextStyle) {
+    state.style = normalizeStyleTheme(nextStyle);
+    topRoot.setAttribute("data-style", state.style);
+    bottomRoot.setAttribute("data-style", state.style);
   }
 
   function setSkipWebConsent(enabled) {
@@ -7265,6 +7747,99 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return Boolean(dash?.capabilities?.workspaceRemove) && typeof transport.removeWorkspace === "function";
   }
 
+  function folderDisplayName(rawPath) {
+    const parts = String(rawPath ?? "").split(/[\\/]+/).filter(Boolean);
+    return parts[parts.length - 1] ?? "";
+  }
+
+  function newWorkspaceAddForm(path = "") {
+    const dash = state.dashboard;
+    const clean = String(path ?? "").trim();
+    return {
+      path: clean,
+      name: clean ? folderDisplayName(clean) : "",
+      makeDefault: (dash?.projects?.length ?? 0) === 0,
+      submitting: false,
+      picking: false,
+      drivePrompt: false,
+      error: "",
+    };
+  }
+
+  function canEditGlobalPolicy() {
+    return Boolean(
+      desktop &&
+        typeof transport.getGlobalPolicy === "function" &&
+        typeof transport.setGlobalPolicy === "function"
+    );
+  }
+
+  function normalizeGlobalPolicy(raw) {
+    const out = { read: "deny", write: "deny", command: "deny", delete: "deny", push: "deny", power: "deny", commandAllowPrefixes: [] };
+    if (!raw || typeof raw !== "object") return out;
+    for (const key of ["read", "write", "command", "delete", "push", "power"]) {
+      if (raw[key] === "allow" || raw[key] === "ask" || raw[key] === "deny") out[key] = raw[key];
+    }
+    if (Array.isArray(raw.commandAllowPrefixes)) {
+      out.commandAllowPrefixes = raw.commandAllowPrefixes
+        .filter((item) => typeof item === "string" && item.trim())
+        .map((item) => item.trim())
+        .slice(0, 64);
+    }
+    return out;
+  }
+
+  function ensureGlobalPolicy() {
+    if (!canEditGlobalPolicy() || state.globalPolicy || state.globalPolicyLoading) return;
+    state.globalPolicyLoading = true;
+    Promise.resolve(transport.getGlobalPolicy())
+      .then((reply) => {
+        state.globalPolicyLoading = false;
+        const source = reply && typeof reply === "object" && "policy" in reply ? reply.policy : reply;
+        state.globalPolicy = normalizeGlobalPolicy(source);
+        state.globalPolicyDraft = normalizeGlobalPolicy(state.globalPolicy);
+        if (!destroyed && state.drawerTab === "settings") renderTop();
+      })
+      .catch(() => {
+        state.globalPolicyLoading = false;
+      });
+  }
+
+  async function saveGlobalPolicyDraft() {
+    if (!canEditGlobalPolicy() || state.globalPolicySaving || !state.globalPolicyDraft) return;
+    state.globalPolicySaving = true;
+    state.globalPolicyError = "";
+    renderTop();
+    try {
+      const reply = await transport.setGlobalPolicy({ ...state.globalPolicyDraft });
+      const saved = normalizeGlobalPolicy(reply && typeof reply === "object" && "policy" in reply ? reply.policy : reply);
+      state.globalPolicy = saved;
+      state.globalPolicyDraft = normalizeGlobalPolicy(saved);
+      showToast(tr("overlay.globalDefaultSaved"), "ok");
+    } catch (error) {
+      state.globalPolicyError = error?.message || tr("overlay.globalDefaultSaveFailed");
+      showToast(state.globalPolicyError, "error");
+    } finally {
+      state.globalPolicySaving = false;
+      if (!destroyed) renderTop();
+    }
+  }
+
+  function globalPolicySummaryText(policy) {
+    const keys = [
+      ["read", "overlay.permRead"],
+      ["write", "overlay.permWrite"],
+      ["command", "overlay.permCmd"],
+      ["delete", "overlay.permDelete"],
+      ["push", "overlay.permPush"],
+      ["power", "overlay.permPower"],
+    ];
+    const triKey = (v) => `overlay.tri.${v === "allow" ? "allow" : v === "ask" ? "ask" : "deny"}`;
+    return keys
+      .map(([key, labelKey]) => `${tr(labelKey)} ${tr(triKey(policy?.[key]))}`)
+      .join(" · ");
+  }
+
   function openWorkspaceAddForm() {
     const dash = state.dashboard;
     if (!canAddWorkspace(dash)) return;
@@ -7273,15 +7848,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.riskConfirm = null;
     state.removingProjectConfirmId = null;
     state.driveRootsConfirm = false;
-    state.workspaceAddForm = {
-      path: "",
-      name: "",
-      makeDefault: (dash?.projects?.length ?? 0) === 0,
-      submitting: false,
-      picking: false,
-      drivePrompt: false,
-      error: "",
-    };
+    state.workspaceAddForm = newWorkspaceAddForm();
     renderAll();
   }
 
@@ -7301,6 +7868,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         state.workspaceAddForm.drivePrompt = false;
         state.workspaceAddForm.path = picked;
         state.workspaceAddForm.error = "";
+        if (!String(state.workspaceAddForm.name ?? "").trim()) {
+          state.workspaceAddForm.name = folderDisplayName(picked);
+        }
       }
       renderTop();
     } catch (err) {
@@ -7367,6 +7937,76 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         }
         renderTop();
       }
+    }
+  }
+
+  async function handleWorkspaceDrop(payload) {
+    const paths = Array.isArray(payload?.paths)
+      ? payload.paths.filter((item) => typeof item === "string" && item.trim())
+      : [];
+    if (!paths.length) {
+      if (payload?.error === "not_folder") showToast(tr("overlay.wsDropNotFolder"), "error");
+      return;
+    }
+    if (!state.dashboard) {
+      try {
+        await refreshAll(true, false);
+      } catch {
+        /* 等待下次刷新时会再同步 */
+      }
+      if (destroyed) return;
+    }
+    const dash = state.dashboard;
+    if (!dash || !canAddWorkspace(dash) || typeof transport.addWorkspace !== "function") return;
+    const rawPath = paths[0].trim();
+    if (state.workspaceAddForm) {
+      if (state.workspaceAddForm.submitting || state.workspaceAddForm.picking) return;
+      state.workspaceAddForm.path = rawPath;
+      state.workspaceAddForm.drivePrompt = false;
+      state.workspaceAddForm.error = "";
+      if (!String(state.workspaceAddForm.name ?? "").trim()) {
+        state.workspaceAddForm.name = folderDisplayName(rawPath);
+      }
+      renderAll();
+      showToast(tr("overlay.wsDropFilled"), "ok");
+      return;
+    }
+    if (state.workspaceDropBusy) return;
+    state.workspaceDropBusy = true;
+    state.drawerTab = "settings";
+    state.projectMenuOpen = false;
+    state.riskConfirm = null;
+    renderAll();
+    try {
+      const added = await transport.addWorkspace(rawPath, "", (dash.projects?.length ?? 0) === 0);
+      if (destroyed) return;
+      const nextId = typeof added?.id === "string" && added.id ? added.id : "";
+      await refreshAll(true, false);
+      if (destroyed) return;
+      if (nextId && state.dashboard?.projects?.some((p) => p.id === nextId)) {
+        state.selectedProjectId = nextId;
+        syncPolicySelection(true);
+      }
+      renderAll();
+      showToast(
+        added?.isDefault
+          ? tr("overlay.wsReadyDefault", { name: nextId || rawPath })
+          : tr("overlay.wsAddedSelected", { name: nextId || rawPath })
+      );
+    } catch (err) {
+      if (destroyed) return;
+      if (err?.code === "drive_root_disabled") {
+        const form = newWorkspaceAddForm(rawPath);
+        if (state.dashboard?.driveRootsLocked) form.error = tr("overlay.driveRootsLocked");
+        else form.drivePrompt = true;
+        state.workspaceAddForm = form;
+        renderAll();
+        return;
+      }
+      showToast(err?.message || tr("overlay.wsAddFailed"), "error");
+    } finally {
+      state.workspaceDropBusy = false;
+      if (!destroyed) renderAll();
     }
   }
 
@@ -8866,6 +9506,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   async function applyApproveMode() {
     const dash = state.dashboard;
     if (!dash || !state.selectedProjectId) return;
+    if (desktop && typeof transport.setUiSettings === "function") {
+      Promise.resolve(transport.setUiSettings({ autoApproveAll: false })).catch(() => {});
+    }
     const project = dash.projects.find((p) => p.id === state.selectedProjectId);
     const installedPlugins = Array.isArray(dash.plugins) ? dash.plugins : [];
     const withCommand = supportsCommandPolicy(dash, state.policyDraft);
@@ -8896,6 +9539,16 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (req.kind === "auto_all") {
       const dash = state.dashboard;
       if (!dash || !state.selectedProjectId) return;
+      if (desktop && typeof transport.setUiSettings === "function") {
+        try {
+          await transport.setUiSettings({ autoApproveAll: true });
+          await refreshAll(true, true);
+        } catch (error) {
+          showToast(error?.message || tr("overlay.errSaveFailed", { msg: "" }), "error");
+        }
+        renderAll();
+        return;
+      }
       const project = dash.projects.find((p) => p.id === state.selectedProjectId);
       const installedPlugins = Array.isArray(dash.plugins) ? dash.plugins : [];
       const withCommand = supportsCommandPolicy(dash, state.policyDraft);
@@ -9298,7 +9951,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       ]),
       el("p", {
         class: "gb-risk-msg",
-        text: isLocalAll ? tr("overlay.riskPromptLocal") : tr("overlay.riskPromptCloud"),
+        text: isLocalAll
+          ? tr(desktop ? "overlay.riskPromptLocalDesktop" : "overlay.riskPromptLocal")
+          : tr("overlay.riskPromptCloud"),
       }),
       ...(isLocalAll ? [] : buildSkipWebPolicyBlocks())
     );
@@ -9337,6 +9992,247 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return box;
   }
 
+  function renderWorkspaceSection(dash, { allowAdd, allowRemove }) {
+    const projects = dash.projects ?? [];
+    const showList = projects.length > 1 || allowAdd || allowRemove;
+    if (!showList) return null;
+    const installedPlugins = Array.isArray(dash.plugins) ? dash.plugins : [];
+    const curSess = currentChatSession(dash);
+    const wrap = el("section", { class: "gb-wsm", "data-section": "workspace-manager" });
+
+    const head = el("div", { class: "gb-wsm-head" }, [
+      el("h4", { class: "gb-wsm-title", text: tr("overlay.wsmTitle") }),
+      el("span", { class: "gb-wsm-count", text: tr("overlay.wsmCount", { count: projects.length }) }),
+    ]);
+    if (allowAdd) {
+      const addBtn = el("button", {
+        type: "button",
+        class: "gb-wsm-add",
+        "data-action": "open-workspace-add",
+        "aria-label": tr("overlay.addWorkspaceBtn"),
+      }, [svgIcon("plus", 12), el("span", { text: tr("overlay.addWorkspaceBtn") })]);
+      addBtn.addEventListener("click", () => openWorkspaceAddForm());
+      head.append(addBtn);
+    }
+    wrap.append(head);
+    wrap.append(el("p", { class: "gb-wsm-hint", text: tr("overlay.wsmHint") }));
+
+    if (state.workspaceAddForm) wrap.append(renderWorkspaceAddBox());
+
+    const list = el("div", { class: "gb-wsm-list", role: "radiogroup", "aria-label": tr("overlay.wsmListAria") });
+    for (const p of projects) {
+      const selected = p.id === state.selectedProjectId;
+      const boundToSession = Boolean(curSess?.project && curSess.project === p.id);
+      const confirmingThis = Boolean(allowRemove) && state.removingProjectConfirmId === p.id;
+      const busyRemovingThis = state.removingProjectId === p.id;
+      // 当前选中的工作区优先用草稿摘要，未保存的改动也能即时反映在卡片上
+      const matchedPolicy =
+        (p.id === state.selectedProjectId && state.policyDraft) ||
+        (dash.policies || []).find(
+          (entry) => entry.projectId === p.id && entry.policy?.connectionId === state.selectedConnectionId
+        )?.policy ||
+        null;
+      const summary = describePolicySummary(
+        normalizePolicy(matchedPolicy, state.selectedConnectionId, p, installedPlugins, supportsCommandPolicy(dash, matchedPolicy)),
+        p,
+        installedPlugins
+      );
+      const tone = summary.mode === "auto" ? "auto" : summary.mode === "approve" ? "cobalt" : "neutral";
+
+      const card = el("div", {
+        class: "gb-wsm-card",
+        "data-selected": String(selected),
+        "data-project-id": p.id,
+      });
+      const main = el("button", {
+        type: "button",
+        class: "gb-wsm-main",
+        role: "radio",
+        "aria-checked": String(selected),
+        disabled: Boolean(state.sessionProjectSaving),
+        title: p.path || p.id,
+      }, [
+        el("span", { class: "gb-wsm-row1" }, [
+          el("span", { class: "gb-wsm-name", text: p.id }),
+          selected ? el("span", { class: "gb-wsm-dot", "aria-hidden": "true" }) : null,
+          boundToSession ? el("span", { class: "gb-proj-default", text: tr("overlay.sessionBoundBadge") }) : null,
+          p.isDefault ? el("span", { class: "gb-proj-default", text: tr("overlay.defaultBadge") }) : null,
+          p.driveRootDisabled ? el("span", { class: "gb-proj-default", text: tr("overlay.driveRootDisabledBadge") }) : null,
+          el("span", { class: "gb-wsm-spacer" }),
+          el("span", {
+            class: "gb-chip gb-wsm-mode",
+            "data-tone": tone,
+            title: summary.detail || summary.barLabel,
+            text: summary.barLabel,
+          }),
+        ]),
+        el("span", { class: "gb-wsm-path", text: p.path || "" }),
+      ]);
+      main.addEventListener("click", () => {
+        if (state.sessionProjectSaving || selected) return;
+        state.projectMenuOpen = false;
+        state.riskConfirm = null;
+        state.workspaceAddForm = null;
+        state.removingProjectConfirmId = null;
+        submitSessionProject(p.id);
+      });
+      card.append(main);
+
+      if (allowRemove) {
+        const delBtn = el("button", {
+          type: "button",
+          class: "gb-wsm-del",
+          "data-action": "request-workspace-remove",
+          "data-project-id": p.id,
+          disabled: Boolean(state.removingProjectId) || confirmingThis,
+          title: tr("overlay.removeWsBtnTitle", { id: p.id }),
+          "aria-label": tr("overlay.removeWsBtnAria", { id: p.id }),
+        }, [svgIcon("trash", 13)]);
+        delBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          state.removingProjectConfirmId = p.id;
+          state.projectMenuOpen = false;
+          renderTop();
+        });
+        card.append(delBtn);
+      }
+      list.append(card);
+
+      if (confirmingThis) {
+        const confirmBtn = el("button", {
+          type: "button",
+          class: "gb-proj-confirm-ok",
+          "data-action": "confirm-workspace-remove",
+          "data-project-id": p.id,
+          disabled: busyRemovingThis,
+          title: tr("overlay.removeWsConfirmTitle"),
+          text: busyRemovingThis ? tr("overlay.removing") : tr("overlay.confirmRemove"),
+        });
+        confirmBtn.addEventListener("click", () => confirmRemoveWorkspace(p.id));
+        const cancelBtn = el("button", {
+          type: "button",
+          class: "gb-proj-confirm-cancel",
+          "data-action": "cancel-workspace-remove",
+          disabled: busyRemovingThis,
+          text: tr("overlay.cancel"),
+        });
+        cancelBtn.addEventListener("click", () => {
+          state.removingProjectConfirmId = null;
+          renderTop();
+        });
+        list.append(
+          el("div", {
+            class: "gb-wsm-confirm gb-proj-confirm-row",
+            role: "group",
+            "aria-label": tr("overlay.removeWsAria", { id: p.id }),
+          }, [
+            el("span", {
+              class: "gb-proj-confirm-text",
+              title: tr("overlay.removeWsPromptTitle", { id: p.id }),
+              text: tr("overlay.removeWsPrompt", { id: p.id }),
+            }),
+            el("div", { class: "gb-proj-confirm-acts" }, [confirmBtn, cancelBtn]),
+          ])
+        );
+      }
+    }
+    wrap.append(list);
+    return wrap;
+  }
+
+  function renderGlobalDefaultPolicyCard() {
+    if (!canEditGlobalPolicy() || !state.globalPolicy) return null;
+    const current = state.globalPolicyDraft || state.globalPolicy;
+    const open = Boolean(state.globalPolicyOpen);
+    const saving = Boolean(state.globalPolicySaving);
+    const chev = svgIcon("chevRight", 11, "gb-chev");
+    chev.setAttribute("data-open", String(open));
+    const head = el(
+      "button",
+      {
+        type: "button",
+        class: "gb-defpol-head",
+        "aria-expanded": String(open),
+        "data-action": "toggle-global-policy",
+      },
+      [
+        el("span", { class: "gb-icon-badge", "data-tone": "cobalt" }, [svgIcon("sliders", 13)]),
+        el("span", { class: "gb-defpol-head-main" }, [
+          el("span", { class: "gb-defpol-title", text: tr("overlay.globalDefaultTitle") }),
+          el("span", { class: "gb-defpol-summary", text: globalPolicySummaryText(current) }),
+        ]),
+        chev,
+      ]
+    );
+    head.addEventListener("click", () => {
+      state.globalPolicyOpen = !state.globalPolicyOpen;
+      state.globalPolicyError = "";
+      if (state.globalPolicyOpen) state.globalPolicyDraft = normalizeGlobalPolicy(state.globalPolicy);
+      renderTop();
+    });
+
+    const wrap = el("div", { class: "gb-defpol", "data-open": String(open) }, [head]);
+    if (!open) return wrap;
+
+    const setKey = (key, value) => {
+      state.globalPolicyDraft = { ...(state.globalPolicyDraft || {}), [key]: value };
+      state.globalPolicyError = "";
+      renderTop();
+    };
+    const row = (labelKey, descKey, key, warn = false) =>
+      el("div", { class: "gb-prow" }, [
+        el("div", { class: "gb-prow-info" }, [
+          el("div", { class: "gb-prow-name", text: tr(labelKey) }),
+          el("div", { class: warn ? "gb-prow-sub warn" : "gb-prow-sub", text: tr(descKey) }),
+        ]),
+        renderTri(current[key] ?? "deny", saving, (v) => setKey(key, v)),
+      ]);
+
+    const body = el("div", { class: "gb-defpol-body" }, [
+      el("p", { class: "gb-defpol-hint", text: tr("overlay.globalDefaultHint") }),
+      el("div", { class: "gb-box" }, [
+        row("overlay.permRead", "overlay.permReadDesc", "read"),
+        row("overlay.permWrite", "overlay.permWriteDesc", "write"),
+        row("overlay.permCmd", "overlay.permCmdDesc", "command", current.command === "allow"),
+        row("overlay.permDelete", "overlay.permDeleteDesc", "delete"),
+        row("overlay.permPush", "overlay.permPushDesc", "push"),
+        row("overlay.permPower", "overlay.permPowerDesc", "power", true),
+      ]),
+    ]);
+    if (state.globalPolicyError) {
+      body.append(el("div", { class: "gb-ws-error", role: "alert", text: state.globalPolicyError }));
+    }
+    const dirty = JSON.stringify(current) !== JSON.stringify(state.globalPolicy);
+    const resetBtn = el("button", {
+      type: "button",
+      class: "gb-btn-ghost",
+      "data-action": "reset-global-policy",
+      disabled: saving || !dirty,
+      text: tr("overlay.reset"),
+    });
+    resetBtn.addEventListener("click", () => {
+      state.globalPolicyDraft = normalizeGlobalPolicy(state.globalPolicy);
+      state.globalPolicyError = "";
+      renderTop();
+    });
+    const saveBtn = el("button", {
+      type: "button",
+      class: "gb-btn-primary",
+      "data-action": "save-global-policy",
+      disabled: saving || !dirty,
+      text: saving ? tr("overlay.saving") : tr("overlay.globalDefaultSave"),
+    });
+    saveBtn.addEventListener("click", () => saveGlobalPolicyDraft());
+    body.append(
+      el("div", { class: "gb-perm-foot" }, [
+        el("span", { class: "gb-defpol-note", text: tr("overlay.globalDefaultNote") }),
+        el("div", { class: "gb-perm-actions" }, [resetBtn, saveBtn]),
+      ])
+    );
+    wrap.append(body);
+    return wrap;
+  }
+
   function renderWorkspaceAddBox() {
     const formState = state.workspaceAddForm;
     const win = isWindowsPlatform();
@@ -9364,8 +10260,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     const pathInput = document.createElement("input");
     pathInput.type = "text";
-    pathInput.className = "gb-ws-input";
+    pathInput.className = "gb-ws-path-input";
     pathInput.name = "workspace-path";
+    pathInput.readOnly = true;
     pathInput.setAttribute("data-field", "workspace-path");
     pathInput.setAttribute("autocomplete", "off");
     pathInput.setAttribute("spellcheck", "false");
@@ -9427,6 +10324,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         }
       } else if (ev.key === "Enter" && !ev.isComposing) {
         ev.stopPropagation();
+        if (ev.target === pathInput && canPickWorkspaceDirectory(state.dashboard)) {
+          ev.preventDefault();
+          pickWorkspaceDirectory();
+        }
       }
     };
 
@@ -9456,27 +10357,51 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       submitWorkspaceAdd();
     });
 
-    let pathControl = pathInput;
-    if (canPickWorkspaceDirectory(state.dashboard)) {
-      const browseBtn = el(
-        "button",
-        {
-          type: "button",
-          class: "gb-ws-browse-btn",
-          "data-action": "pick-workspace-dir",
-          title: tr("overlay.wsBrowseTitle"),
-          disabled: busy,
-        },
-        [svgIcon("folder", 13), el("span", { text: formState.picking ? tr("overlay.wsBrowsing") : tr("overlay.wsBrowse") })]
-      );
-      browseBtn.addEventListener("click", () => pickWorkspaceDirectory());
-      pathControl = el("div", { class: "gb-ws-path-row" }, [pathInput, browseBtn]);
+    const canPick = canPickWorkspaceDirectory(state.dashboard);
+    const dropZone = el(
+      "div",
+      {
+        class: "gb-ws-drop",
+        "data-has-path": String(Boolean(String(formState.path || "").trim())),
+        "data-picking": String(Boolean(formState.picking)),
+        "data-pickable": String(canPick),
+        role: canPick ? "button" : null,
+        tabindex: canPick ? "0" : null,
+        "data-action": canPick ? "pick-workspace-dir" : null,
+        title: tr("overlay.wsDropTitle"),
+      },
+      [
+        el("span", { class: "gb-ws-drop-icon" }, [svgIcon("folder", 16)]),
+        el("div", { class: "gb-ws-drop-main" }, [
+          el("div", {
+            class: "gb-ws-drop-title",
+            text: formState.picking
+              ? tr("overlay.wsBrowsing")
+              : canPick
+                ? tr("overlay.wsDropTitle")
+                : tr("overlay.wsDropTitleOnly"),
+          }),
+          pathInput,
+        ]),
+        canPick
+          ? el("span", { class: "gb-ws-drop-action", text: tr("overlay.wsBrowse") })
+          : null,
+      ]
+    );
+    if (canPick) {
+      dropZone.addEventListener("click", () => pickWorkspaceDirectory());
+      dropZone.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          pickWorkspaceDirectory();
+        }
+      });
     }
 
     form.append(
       el("div", { class: "gb-ws-field" }, [
         el("span", { class: "gb-ws-label", text: tr("overlay.wsPathLabel") }),
-        pathControl,
+        dropZone,
       ]),
       el("label", { class: "gb-ws-field" }, [
         el("span", { class: "gb-ws-label", text: tr("overlay.wsNameLabel") }),
@@ -10569,7 +11494,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const notInstalled = dash.enforcement !== "active";
       if (dash.service?.state !== "ready") {
         body.append(renderSetupGuideContent());
-      } else if (state.workspaceAddForm) {
+      } else if (state.workspaceAddForm && dash.projects.length === 0) {
         body.append(renderWorkspaceAddBox());
       } else if (dash.projects.length === 0) {
         if (allowWorkspaceAdd) {
@@ -10593,6 +11518,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               addBtn,
             ])
           );
+          const globalPolicyCardEmpty = renderGlobalDefaultPolicyCard();
+          if (globalPolicyCardEmpty) body.append(globalPolicyCardEmpty);
         } else {
           body.append(el("div", { class: "gb-empty", text: tr("overlay.noProjectHint", { path: sampleProjectPath() }) }));
         }
@@ -10612,6 +11539,19 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         const effectivePolicy = state.policyBaseline || draft;
         const summary = describePolicySummary(effectivePolicy, project, installedPlugins);
         const simpleMode = summary.mode;
+        const workspaceSection = renderWorkspaceSection(dash, {
+          allowAdd: allowWorkspaceAdd,
+          allowRemove: allowWorkspaceRemove,
+        });
+        if (workspaceSection) body.append(workspaceSection);
+        const globalPolicyCard = renderGlobalDefaultPolicyCard();
+        if (globalPolicyCard) body.append(globalPolicyCard);
+        body.append(
+          el("div", { class: "gb-perm-head" }, [
+            el("span", { class: "gb-perm-head-title", text: tr("overlay.permSecTitle") }),
+            el("span", { class: "gb-chip", text: project.id }),
+          ])
+        );
 
         if ((!desktop || currentChatSession(dash)) && dash?.capabilities?.sessionModes && typeof transport.setSessionMode === "function") {
           const curSess = currentChatSession(dash);
@@ -10710,7 +11650,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             ]),
             el("span", {
               class: "gb-mode-desc",
-              text: tr("overlay.modeAutoDesc"),
+              text: tr(desktop ? "overlay.modeAutoDescDesktop" : "overlay.modeAutoDesc"),
             }),
           ]
         );
@@ -10786,77 +11726,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           body.append(errRow);
         }
 
-        // 3. 全部细粒度控制默认收起在「更多设置」
-        const moreChev = svgIcon("chevRight", 12, "gb-chev");
-        moreChev.setAttribute("data-open", String(state.moreSettingsOpen));
-        const moreBtn = el(
-          "button",
-          {
-            type: "button",
-            class: "gb-more-toggle",
-            "aria-expanded": String(state.moreSettingsOpen),
-          },
-          [
-            moreChev,
-            el("span", { text: state.moreSettingsOpen ? tr("overlay.hideMoreSettings") : tr("overlay.moreSettings") }),
-          ]
-        );
-        moreBtn.addEventListener("click", () => {
-          state.moreSettingsOpen = !state.moreSettingsOpen;
-          state.confirmDesktopAuth = null;
-          state.driveRootsConfirm = false;
-          renderTop();
-        });
-        body.append(moreBtn);
-
-        if (state.moreSettingsOpen) {
-          const adv = el("div", { class: "gb-advanced-wrap" });
-
-          if (dash.connections.length > 1) {
-            const connSel = el("select", { class: "gb-select", "aria-label": tr("overlay.connIdentityAria") });
-            for (const c of dash.connections) {
-              const opt = el("option", { value: c.id, text: c.label || c.id });
-              if (c.id === state.selectedConnectionId) opt.selected = true;
-              connSel.append(opt);
-            }
-            connSel.addEventListener("change", () => {
-              state.selectedConnectionId = connSel.value;
-              state.preferredConnectionId = connSel.value;
-              transport.setPreferredConnectionId?.(connSel.value);
-              syncPolicySelection(true);
-              renderAll();
-            });
-            adv.append(el("div", {}, [el("span", { class: "gb-select-wrap" }, [connSel])]));
-
-            const current = dash.connections.find(c => c.id === state.selectedConnectionId);
-            if (current && transport.setConnectionName) {
-              const form = connectionNameForm(current, tr, transport.setConnectionName, () => {
-                state.nameDrafts.delete(current.id);
-                return refreshAll(false);
-              });
-              const input = form.querySelector("input");
-              input.setAttribute("data-field", "connection-name");
-              input.value = state.nameDrafts.get(current.id) ?? "";
-              input.addEventListener("input", () => state.nameDrafts.set(current.id, input.value));
-              adv.append(el("div", { text: tr("connection.label") }), form);
-            }
-          }
-
-          if (curSessForHeader?.number && transport.setSessionName) {
-            const { number, name } = curSessForHeader;
-            const title = tr("session.label", { number });
-            const form = connectionNameForm({ id: number, label: name || title }, tr,
-              transport.setSessionName, () => {
-                state.nameDrafts.delete(number);
-                return refreshAll(false);
-              });
-            const input = form.querySelector("input");
-            input.setAttribute("data-field", "session-name");
-            input.value = state.nameDrafts.get(number) ?? "";
-            input.addEventListener("input", () => state.nameDrafts.set(number, input.value));
-            adv.append(el("div", { text: title }), form);
-          }
-
+        // 3. 当前工作区的权限明细直接展示：基础三项 + 高危独立管控 + 任务/插件 + 保存栏
+        const permDetail = el("div", { class: "gb-perm-detail", "data-section": "workspace-permission-detail" });
           const setField = (k, v) => {
             draft[k] = v;
             state.policyDirty = JSON.stringify(draft) !== state.policyBaseline;
@@ -10941,7 +11812,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             makeRow(tr("overlay.permPower"), tr("overlay.permPowerDesc"), draft.power, (v) => setField("power", v), true),
           ]);
 
-          adv.append(el("div", { class: "gb-perm-cols" }, [leftBox, rightBox]));
+          permDetail.append(el("div", { class: "gb-perm-cols" }, [leftBox, rightBox]));
 
           // 仅当后端加载了可选插件（如 Godot 扩展包）时才动态渲染插件权限分组
           if (installedPlugins.length > 0) {
@@ -10957,10 +11828,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 )
               ),
             ]);
-            adv.append(pluginBox);
+            permDetail.append(pluginBox);
           }
 
-          const footActions = el("div", { class: "gb-apr-actions" });
+          const footActions = el("div", { class: "gb-perm-actions" });
           if (state.policyDirty && !saving) {
             const resetBtn = el("button", { type: "button", class: "gb-btn-ghost", text: tr("overlay.reset") });
             resetBtn.addEventListener("click", () => {
@@ -10979,7 +11850,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           saveBtn.addEventListener("click", () => savePolicyObject(state.policyDraft));
           footActions.append(saveBtn);
 
-          adv.append(
+          permDetail.append(
             el("div", { class: "gb-perm-foot" }, [
               el("span", {
                 style: "font-size:11.5px;color:var(--ink-muted);",
@@ -10992,6 +11863,79 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               footActions,
             ])
           );
+
+        body.append(permDetail);
+
+        // 4. 「更多设置」只收纳与工作区权限无关的连接 / 界面项
+        const moreChev = svgIcon("chevRight", 12, "gb-chev");
+        moreChev.setAttribute("data-open", String(state.moreSettingsOpen));
+        const moreBtn = el(
+          "button",
+          {
+            type: "button",
+            class: "gb-more-toggle",
+            "aria-expanded": String(state.moreSettingsOpen),
+          },
+          [
+            moreChev,
+            el("span", { text: state.moreSettingsOpen ? tr("overlay.hideMoreSettings") : tr("overlay.moreSettings") }),
+          ]
+        );
+        moreBtn.addEventListener("click", () => {
+          state.moreSettingsOpen = !state.moreSettingsOpen;
+          state.confirmDesktopAuth = null;
+          state.driveRootsConfirm = false;
+          renderTop();
+        });
+        body.append(moreBtn);
+
+        if (state.moreSettingsOpen) {
+          const adv = el("div", { class: "gb-advanced-wrap" });
+
+          if (dash.connections.length > 1) {
+            const connSel = el("select", { class: "gb-select", "aria-label": tr("overlay.connIdentityAria") });
+            for (const c of dash.connections) {
+              const opt = el("option", { value: c.id, text: c.label || c.id });
+              if (c.id === state.selectedConnectionId) opt.selected = true;
+              connSel.append(opt);
+            }
+            connSel.addEventListener("change", () => {
+              state.selectedConnectionId = connSel.value;
+              state.preferredConnectionId = connSel.value;
+              transport.setPreferredConnectionId?.(connSel.value);
+              syncPolicySelection(true);
+              renderAll();
+            });
+            adv.append(el("div", {}, [el("span", { class: "gb-select-wrap" }, [connSel])]));
+
+            const current = dash.connections.find(c => c.id === state.selectedConnectionId);
+            if (current && transport.setConnectionName) {
+              const form = connectionNameForm(current, tr, transport.setConnectionName, () => {
+                state.nameDrafts.delete(current.id);
+                return refreshAll(false);
+              });
+              const input = form.querySelector("input");
+              input.setAttribute("data-field", "connection-name");
+              input.value = state.nameDrafts.get(current.id) ?? "";
+              input.addEventListener("input", () => state.nameDrafts.set(current.id, input.value));
+              adv.append(el("div", { text: tr("connection.label") }), form);
+            }
+          }
+
+          if (curSessForHeader?.number && transport.setSessionName) {
+            const { number, name } = curSessForHeader;
+            const title = tr("session.label", { number });
+            const form = connectionNameForm({ id: number, label: name || title }, tr,
+              transport.setSessionName, () => {
+                state.nameDrafts.delete(number);
+                return refreshAll(false);
+              });
+            const input = form.querySelector("input");
+            input.setAttribute("data-field", "session-name");
+            input.value = state.nameDrafts.get(number) ?? "";
+            input.addEventListener("input", () => state.nameDrafts.set(number, input.value));
+            adv.append(el("div", { text: title }), form);
+          }
 
           // Gemini 网页 @ 菜单挂载的目标连接名称（供「激活工具」按钮精准选中）
           const connInput = el("input", {
@@ -12660,6 +13604,39 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       midExtras.push(consentChip);
     }
 
+    if (toolbarOnly && state.toolbarExtras) {
+      const extras = state.toolbarExtras;
+      if (extras.ctx && Number.isFinite(Number(extras.ctx.percent))) {
+        const percent = Math.max(0, Math.round(Number(extras.ctx.percent)));
+        const level = extras.ctx.level || "ok";
+        const ctxLabel = tr("context.chip", { percent });
+        const ctxBtn = el("button", {
+          type: "button",
+          class: "gb-bar-btn",
+          "data-action": "toolbar-context",
+          "data-tone": level === "high" ? "danger" : level === "warn" ? "warn" : null,
+          title: tr("context.chipTitle"),
+          "aria-label": ctxLabel,
+          text: ctxLabel,
+        });
+        ctxBtn.addEventListener("click", () => transport.openTab?.("prefs:general"));
+        midExtras.push(ctxBtn);
+      }
+      if (Number.isFinite(Number(extras.memCount))) {
+        const memLabel = `${tr("drawerNav.memory")} ${Number(extras.memCount)}`;
+        const memBtn = el("button", {
+          type: "button",
+          class: "gb-bar-btn",
+          "data-action": "toolbar-memory",
+          title: tr("memory.title"),
+          "aria-label": memLabel,
+          text: memLabel,
+        });
+        memBtn.addEventListener("click", () => transport.openTab?.("memory"));
+        midExtras.push(memBtn);
+      }
+    }
+
     const right = el("div", { class: "gb-bar-right" });
     if (svcState === "ready" && !needsPair) {
       const isActivated = isConnectorActiveNow();
@@ -12842,6 +13819,22 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         ]
       );
       settingsBtn.addEventListener("click", () => openOrToggleDrawer("settings"));
+      if (toolbarOnly && state.toolbarExtras?.update?.hasUpdate) {
+        const updateInfo = state.toolbarExtras.update;
+        const tag = String(updateInfo.latestTag || (updateInfo.latestVersion ? `v${updateInfo.latestVersion}` : "")).trim();
+        const updateLabel = tag ? `⬆ ${tag}` : "⬆";
+        const updatePill = el("button", {
+          type: "button",
+          class: "gb-bar-btn",
+          "data-action": "toolbar-update",
+          "data-tone": "warn",
+          title: tr("update.title"),
+          "aria-label": updateLabel,
+          text: updateLabel,
+        });
+        updatePill.addEventListener("click", () => transport.openTab?.("prefs:advanced"));
+        right.append(updatePill);
+      }
       right.append(settingsBtn);
     }
 
@@ -14507,6 +15500,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
       if (dash?.uiLanguage) syncLangFromDashboard(dash.uiLanguage);
       state.transportError = null;
+      ensureGlobalPolicy();
       const nextServiceState = dash?.service?.state || "";
       const nextSessionRev = currentChatSession(dash)?.revision ?? null;
       if (
@@ -15057,6 +16051,29 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         refreshAll(false, true);
       }
     }, 1200);
+    if (toolbarOnly && typeof transport.getToolbarExtras === "function") {
+      let lastExtrasKey = "";
+      const loadToolbarExtras = async () => {
+        if (destroyed) return;
+        try {
+          const extras = await transport.getToolbarExtras();
+          if (destroyed || !extras) return;
+          const key = JSON.stringify([
+            extras.ctx?.percent ?? null,
+            extras.ctx?.level ?? null,
+            extras.memCount ?? null,
+            extras.update?.hasUpdate ?? false,
+            extras.update?.latestTag ?? "",
+          ]);
+          if (key === lastExtrasKey) return;
+          lastExtrasKey = key;
+          state.toolbarExtras = extras;
+          renderBottom();
+        } catch {}
+      };
+      loadToolbarExtras();
+      toolbarExtrasTimer = setInterval(loadToolbarExtras, 5000);
+    }
   } else if (transport.mode === "extension") {
     const scheduleLivePoll = () => {
       if (destroyed || isExtensionContextInvalidated(state.transportError)) return;
@@ -15141,6 +16158,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     clearInterval(routeWatchTimer);
     if (desktop) clearInterval(liveTimer);
     else clearTimeout(liveTimer);
+    clearInterval(toolbarExtrasTimer);
     clearTimeout(recentCallTimer);
     clearTimeout(recentCallFadeTimer);
     clearTimeout(glowFadeTimer);
@@ -15169,6 +16187,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   return {
     refresh: (reset = false) => refreshAll(reset, false),
     setTheme,
+    setStyle,
     setToolbarLayout,
     openDrawer: (tab, approvalId = null) => {
       const tabChanged = state.drawerTab !== tab;
@@ -15207,6 +16226,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     },
     activateConnector: (overrideName = "") => triggerActivateConnector(overrideName),
     deactivateConnector: () => triggerDeactivateConnector(),
+    handleWorkspaceDrop: (payload) => handleWorkspaceDrop(payload),
     destroy: destroyOverlay,
   };
 }

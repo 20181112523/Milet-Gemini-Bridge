@@ -593,10 +593,11 @@ class ToolbarApi:
 
     def open_tab(self, tab):
         frame = self._host.frame
-        if not frame or not (
-            tab in ("setup", "records", "settings", "notes")
-            or tab.startswith("approval:")
-        ):
+        allowed = (
+            "setup", "records", "settings", "notes", "memory",
+            "memory:checkpoints", "memory:projects", "prefs:general", "prefs:advanced",
+        )
+        if not frame or not (tab in allowed or tab.startswith("approval:")):
             return
         x, y, w, h = frame[0]
         self._host.island.show_console(

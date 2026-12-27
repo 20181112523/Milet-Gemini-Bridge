@@ -27,6 +27,38 @@ def drawer_rect(work, anchor, scale, height):
     return x, min(max(y, top + pad), bottom - pad - h), w, h
 
 
+def bind_document_drop(window, on_paths):
+    """把拖入窗口的本地文件/文件夹真实路径交给回调（WebView2 + pywebview DOM drop）。"""
+    try:
+        from webview.dom import DOMEventHandler, _dnd_state
+    except Exception:
+        return False
+
+    def _handle(event=None):
+        paths = []
+        files = ((event or {}).get("dataTransfer") or {}).get("files") if isinstance(event, dict) else None
+        for item in files or []:
+            if isinstance(item, dict) and isinstance(item.get("pywebviewFullPath"), str):
+                paths.append(item["pywebviewFullPath"])
+        rest = [path for _name, path in list(_dnd_state.get("paths") or [])]
+        if rest:
+            _dnd_state["paths"] = []
+        paths.extend(rest)
+        if not paths:
+            return
+        try:
+            on_paths(paths)
+        except Exception:
+            log.exception("Workspace drop handler failed")
+
+    try:
+        window.dom.document.events.drop += DOMEventHandler(_handle, prevent_default=True)
+        return True
+    except Exception:
+        log.exception("Could not bind workspace drop handler")
+        return False
+
+
 class DrawerHost:
     def __init__(self, wake):
         self.wake = wake
@@ -53,6 +85,7 @@ class DrawerHost:
         self._frames = {}
         self._active_tab = None
         self._refresh_gen = 0
+        self._last_drop = 0.0
 
     def _on_ui(self, callback):
         from System import Action
@@ -125,7 +158,47 @@ class DrawerHost:
             hit = gui.WindowFromPoint(point)
             if hit and win32process.GetWindowThreadProcessId(hit)[1] == os.getpid():
                 return
-            self.dismiss()
+            self._schedule_outside(point, self.owner)
+
+    def _schedule_outside(self, point, owner):
+        threading.Thread(
+            target=self._deferred_outside, args=(point, owner), daemon=True, name="BridgeOutsidePress"
+        ).start()
+
+    def _press_was_drag(self, point):
+        """按钮仍按住且指针移动过：视为拖拽（例如从资源管理器拖文件夹进来）而非点外关闭。"""
+        import time
+        import win32api as api
+        import win32con as c
+        import win32gui as gui
+
+        time.sleep(0.16)
+        try:
+            if not (api.GetAsyncKeyState(c.VK_LBUTTON) & 0x8000):
+                return False
+            moved = False
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                cx, cy = gui.GetCursorPos()
+                if abs(cx - point[0]) + abs(cy - point[1]) > 10:
+                    moved = True
+                if not (api.GetAsyncKeyState(c.VK_LBUTTON) & 0x8000):
+                    break
+                time.sleep(0.04)
+            return moved
+        except Exception:
+            return False
+
+    def _deferred_outside(self, point, owner):
+        import time
+
+        drag = self._press_was_drag(point)
+        if drag and time.monotonic() - self._last_drop < 1.8:
+            return
+        with self.lock:
+            if self.owner != owner:
+                return
+        self.dismiss()
 
     def dismiss(self):
         with self.lock:

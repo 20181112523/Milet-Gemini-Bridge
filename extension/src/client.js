@@ -256,3 +256,13 @@ export async function cfApply(payload) {
   if (!IS_DESKTOP) return { ok: false, code: "desktop_only" };
   return realApi.cfApply(payload);
 }
+
+export async function getUiSettings() {
+  if (!IS_DESKTOP) return null;
+  return realApi.getUiSettings();
+}
+
+export async function setUiSettings(config) {
+  if (!IS_DESKTOP) return null;
+  return realApi.setUiSettings(config);
+}

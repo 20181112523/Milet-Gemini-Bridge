@@ -937,6 +937,18 @@ function makeDoc(...cards) {
   assert.ok(getShell().querySelector(".gb-bar-live")?.textContent.includes("unscoped.txt"));
 
   overlay.destroy();
+
+  // 全局设计风格：挂载带初始 data-style，setStyle 可切换，未知值回退 apple
+  const styled = mountGeminiBridgeOverlay({ transport, shadowMode: "open", style: "claude" });
+  await new Promise((r) => setTimeout(r, 20));
+  const styleRoot = () => globalThis.document.querySelector('[data-gemini-bridge-host="top"]')?._shadow?.querySelector(".gb-root");
+  assert.equal(styleRoot()?.getAttribute("data-style"), "claude", "overlay 根节点应写入初始 data-style");
+  assert.equal(typeof styled.setStyle, "function", "overlay 应暴露 setStyle");
+  styled.setStyle("notion");
+  assert.equal(styleRoot()?.getAttribute("data-style"), "notion", "setStyle 应切换 data-style");
+  styled.setStyle("bogus");
+  assert.equal(styleRoot()?.getAttribute("data-style"), "apple", "未知风格应回退 apple");
+  styled.destroy();
 }
 
 // ---------- 测试 5：首页顶部灵动岛默认对称收拢（仅图标 + 名称），点击/有活动自动展开 ----------
@@ -1863,9 +1875,21 @@ function makeDoc(...cards) {
   const bottomRm = docRm.querySelector('[data-gemini-bridge-host="bottom"]');
   const topRm = docRm.querySelector('[data-gemini-bridge-host="top"]');
   bottomRm._shadow.querySelectorAll(".gb-bar-btn").find((b) => b.textContent.includes("demo-app")).click();
+
+  // 权限页「工作区管理」：列出全部工作区 + 权限摘要，点卡片切换选中
+  const wsCard = (id) => topRm._shadow.querySelectorAll(".gb-wsm-card").find((c) => c.getAttribute("data-project-id") === id);
+  assert.equal(topRm._shadow.querySelectorAll(".gb-wsm-card").length, 2, "权限页应有工作区管理列表，每个工作区一张卡");
+  assert.equal(wsCard("demo-app")?.getAttribute("data-selected"), "true", "默认工作区应在列表中被标记为当前选中");
+  assert.ok(topRm._shadow.querySelector('[data-section="workspace-manager"]').textContent.includes("审批"), "工作区卡片应展示各自的权限摘要");
+  wsCard("video-kit").querySelector(".gb-wsm-main").click();
+  assert.equal(wsCard("video-kit")?.getAttribute("data-selected"), "true", "点击工作区卡片应切换当前工作区");
+  assert.ok(topRm._shadow.querySelector('[data-section="workspace-permission-detail"]'), "当前工作区的权限明细应直接展示，不再藏在更多设置里");
+  wsCard("demo-app").querySelector(".gb-wsm-main").click();
+  assert.equal(wsCard("demo-app")?.getAttribute("data-selected"), "true", "切回工作区卡片应恢复选中态");
+
   topRm._shadow.querySelector(".gb-proj-trigger").click();
 
-  const reqDelBtns = topRm._shadow.querySelectorAll('[data-action="request-workspace-remove"]');
+  const reqDelBtns = topRm._shadow.querySelector(".gb-proj-menu").querySelectorAll('[data-action="request-workspace-remove"]');
   assert.equal(reqDelBtns.length, 2, "每个工作区菜单项旁应有移除图标按钮");
 
   // 点击第一个默认工作区（demo-app）移除图标 -> 弹出确认条但尚未触发真实移除

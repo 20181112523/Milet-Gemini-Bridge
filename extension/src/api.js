@@ -323,3 +323,120 @@ export async function cfApply(payload) {
   const api = await waitForDesktopApi();
   return api.cf_apply(payload ?? {});
 }
+
+// 本地自动审批与提示音设置（仅独立桌面伴侣支持）
+export async function getUiSettings() {
+  const api = await waitForDesktopApi();
+  return api.ui_settings();
+}
+
+export async function setUiSettings(config) {
+  const api = await waitForDesktopApi();
+  return api.set_ui_settings(config ?? {});
+}
+
+export async function playUiChime(level = "normal") {
+  const api = await waitForDesktopApi();
+  return api.play_ui_chime(String(level || "normal"));
+}
+
+// 上下文水位、检查点与记忆库（仅独立桌面伴侣支持）
+export async function getContextMetrics() {
+  const api = await waitForDesktopApi();
+  return api.context_metrics();
+}
+
+export async function setContextLimit(limit) {
+  const api = await waitForDesktopApi();
+  return api.set_context_limit(Number(limit));
+}
+
+export async function resetContextBaseline() {
+  const api = await waitForDesktopApi();
+  return api.reset_context_baseline();
+}
+
+export async function getCompactPrompt() {
+  const api = await waitForDesktopApi();
+  return api.compact_prompt();
+}
+
+export async function createCheckpoint(title = "") {
+  const api = await waitForDesktopApi();
+  return api.create_checkpoint(String(title ?? ""));
+}
+
+export async function getMemoryProjects() {
+  const api = await waitForDesktopApi();
+  return api.memory_projects();
+}
+
+export async function listMemories(query = "", project = "", kind = "") {
+  const api = await waitForDesktopApi();
+  return api.memory_list(String(query ?? ""), String(project ?? ""), String(kind ?? ""));
+}
+
+export async function saveMemory(record) {
+  const api = await waitForDesktopApi();
+  return api.memory_save(record ?? {});
+}
+
+export async function deleteMemory(memoryId) {
+  const api = await waitForDesktopApi();
+  return api.memory_delete(String(memoryId ?? ""));
+}
+
+export async function listCheckpoints(query = "") {
+  const api = await waitForDesktopApi();
+  return api.checkpoint_list(String(query ?? ""));
+}
+
+export async function readCheckpoint(checkpointId) {
+  const api = await waitForDesktopApi();
+  return api.checkpoint_read(String(checkpointId ?? ""));
+}
+
+export async function deleteCheckpoint(checkpointId) {
+  const api = await waitForDesktopApi();
+  return api.checkpoint_delete(String(checkpointId ?? ""));
+}
+
+export async function injectMemory(payload) {
+  const api = await waitForDesktopApi();
+  return api.memory_inject(payload ?? {});
+}
+
+export async function getMemoryStats() {
+  const api = await waitForDesktopApi();
+  return api.memory_stats();
+}
+
+export async function setAutoMemory(enabled = false) {
+  const api = await waitForDesktopApi();
+  return api.set_auto_memory(Boolean(enabled));
+}
+
+export async function getUpdateBadge() {
+  const api = await waitForDesktopApi();
+  return api.update_badge();
+}
+
+export async function checkUpdate(force = false) {
+  const api = await waitForDesktopApi();
+  return api.update_check(Boolean(force));
+}
+
+export async function applyUpdate(downloadUrl = "") {
+  const api = await waitForDesktopApi();
+  return api.update_apply(String(downloadUrl ?? ""));
+}
+
+export async function getGlobalPolicy() {
+  const api = await waitForDesktopApi();
+  return api.global_policy();
+}
+
+export async function setGlobalPolicy(policy) {
+  const api = await waitForDesktopApi();
+  return api.set_global_policy(policy ?? {});
+}
