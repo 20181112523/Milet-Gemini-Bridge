@@ -14,6 +14,34 @@ Zero port-forwarding and zero VPS required: works out of the box with a free **C
 
 Supports **Linux, macOS, and Windows**. Optional headless web preview is available across platforms, the standalone Desktop Companion targets Windows, and Godot playtesting/recording is verified on Linux. Web screenshots are saved locally alongside console/network diagnostics; if Gemini Web occasionally fails to read an MCP image block directly, attach the saved screenshot file to the chat.
 
+## Personal Enhanced Edition
+
+This repository is a **personal enhanced edition** of Gemini Bridge (maintained on top of v0.3.0), adding desktop and workflow features to the original project together with a batch of bug fixes.
+
+### Added Features
+
+- **Full Auto-Approve Mode**: one switch sets every workspace × paired connector policy to allow and silently releases pending/new approvals on a 400ms poll (no approval card, no chime); turning it off restores per-action prompting.
+- **Global Default Policy (inherited by new workspaces)**: configure defaults for the six permission keys (`read` / `write` / `delete` / `push` / `power` / `command` plus command-prefix allowlist); newly registered workspaces inherit the policy per connector without overriding existing ones.
+- **Workspace Management & Drag-and-Drop Creation**: the Permissions page becomes workspace cards plus current-workspace permissions with inline add/remove/switch and live summary chips; add a workspace by picking a folder or dropping one from Explorer; fine-grained permissions stay expanded.
+- **Context Watermark & `/compact` Checkpoints**: estimates context usage per chat (128K / 256K / 1M tiers, 60% / 85% thresholds), with baseline reset and one-click checkpoint Markdown plus a copyable resume prompt (never auto-sent).
+- **Memory Library, Checkpoints & Dual-Pane Memory Studio**: shared local memory library (SQLite + Markdown mirror; pin / pitfall / asset / fact) and checkpoint snapshots, with a three-view drawer (memories / snapshots / project packs), dual-pane editor, multi-select merge-and-inject, and optional auto-memory that archives completed activity as fact memories.
+- **Desktop Chimes**: distinct sounds for approval arrivals and background task completion, with master/task-done toggles and a 0–100 volume slider.
+- **In-Place Self-Update with Rollback**: bound to `20181112523/Milet-Gemini-Bridge` GitHub Releases; optional auto-check (off by default), rate-limit fallback, ZIP path-traversal guards, backup before overwrite and automatic rollback on failure—never touches user preferences, databases, tunnel config or the memory library.
+- **Three Global Style Themes**: Apple refined / Notion paper / Claude warm paper, switched live across the extension and desktop drawer using flat colours (no gradients).
+- **Desktop Toolbar Shortcuts**: context, memory and version-update chips that jump straight to the matching settings or memory page.
+
+### Fixes & Polish
+
+- Fixed secret-URL confirmation getting lost across origin switches and service restarts.
+- Fixed desktop drawer background flashes, button stretching, corner rounding and native dropdown issues; unified the two-level menu and smooth height animations.
+- Fixed console windows flashing when spawning Windows commands/tasks (`CREATE_NO_WINDOW`).
+- Fixed Named Tunnel HTTP/2 handling, unhealthy-tunnel rebuild on restart and initial probe delay.
+- Fixed concurrent same-session mutating calls not escalating to approval.
+- Fixed Windows 11 26H2 tray-overflow traversal, redundant MCP payload bloat on long sessions, and desktop manual-channel tab default after restart.
+- Added cross-platform connection settings and CLI Relay support, activity pagination / clear / full timestamps, and guided Cloudflare Named Tunnel setup.
+
+> These enhancements only extend local control surfaces and persistence. They keep the existing security boundary (approvals only via browser Native Messaging, no public control port, Google web consent never auto-acknowledged by default): *auto-skip web consent* remains off by default.
+
 ## Key Features
 
 - **Native-Feeling Gemini Web UI**: Injects an isolated Shadow DOM control island and compact approval cards that match Gemini's light and dark themes without breaking page layout. Docks centered at the top on new chats and smoothly settles beneath the prompt box once a conversation starts.
