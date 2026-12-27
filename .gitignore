@@ -30,3 +30,5 @@ Thumbs.db
 
 # WorkBuddy local memory
 .workbuddy/
+.idea
+
