@@ -28,19 +28,35 @@ from . import (
     desktop_auto,
     desktop_context,
     desktop_sound,
-    desktop_updater,
     memory_store,
-    native_host,
 )
 from .i18n import load_ui_lang_pref, resolve_lang, t, ui_language_payload
-from .owner_auth import OwnerAuth, TICKET, ensure_secret_url_token
 from .settings import read_json, state_dir, state_lock, write_json
 
 logger = logging.getLogger(__name__)
 
+TICKET = re.compile(r"(?:[A-Za-z0-9_-]{32}|[0-9a-f]{48})")
 ALLOWED_STATIC_EXTS = {".html", ".js", ".css", ".svg", ".png", ".ico"}
 OWNER_URL_TICKET_RE = re.compile(r"/owner/([A-Za-z0-9_-]{32}|[0-9a-f]{48})(?:[/?#]|$)")
 APPROVE_CMD_TICKET_RE = re.compile(r"\bapprove\s+(?:--\s+)?([A-Za-z0-9_-]{32}|[0-9a-f]{48})\b")
+
+
+def __getattr__(name):
+    """按需转出历史模块级属性，避免模块导入时提前加载重型依赖。"""
+    if name in {"native_host", "desktop_updater"}:
+        from importlib import import_module
+
+        module = import_module(f".{name}", __package__)
+        globals()[name] = module
+        return module
+    if name in {"OwnerAuth", "ensure_secret_url_token"}:
+        from importlib import import_module
+
+        module = import_module(".owner_auth", __package__)
+        value = getattr(module, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def extract_approval_code(raw: str) -> str | None:
@@ -918,6 +934,8 @@ class ServiceController:
                 and self._worker.is_alive()
                 and self._active_auth == "secret-url"
             )
+        from .owner_auth import ensure_secret_url_token
+
         ensure_secret_url_token(self.directory, rotate=True)
         if should_restart:
             try:
@@ -946,6 +964,7 @@ class DesktopBridgeApi:
         self._managed_state = managed_state if managed_state is not None else {}
         self._controller = controller
         self._skill_dir = skill_dir if skill_dir is not None else resolve_skill_dir()
+        self._pending_workspace = {"cid": "", "project": ""}
         self._window = None
         self._drawer = None
         self._island = None
@@ -1004,6 +1023,15 @@ class DesktopBridgeApi:
             {**previous, "defaultPolicy": policy if isinstance(policy, dict) else {}},
         )
         return {"ok": True, "policy": saved["defaultPolicy"]}
+
+    def pending_workspace(self) -> dict:
+        return dict(self._pending_workspace)
+
+    def set_pending_workspace(self, project=None, cid=None) -> dict:
+        project_id = project.strip() if isinstance(project, str) else ""
+        connection_id = cid.strip() if isinstance(cid, str) else ""
+        self._pending_workspace = {"cid": connection_id, "project": project_id}
+        return dict(self._pending_workspace)
 
     def play_ui_chime(self, level: str = "normal") -> bool:
         settings = desktop_auto.load_ui_settings(self.directory)
@@ -1147,6 +1175,8 @@ class DesktopBridgeApi:
     # ---- 原地自更新 ----
 
     def update_badge(self) -> dict:
+        from . import desktop_updater
+
         settings = desktop_auto.load_ui_settings(self.directory)
         if not settings["updateAutoCheck"]:
             return {"enabled": False, "hasUpdate": False}
@@ -1162,9 +1192,13 @@ class DesktopBridgeApi:
         }
 
     def update_check(self, force=False) -> dict:
+        from . import desktop_updater
+
         return desktop_updater.check_update(self.directory, force=bool(force))
 
     def update_apply(self, download_url="") -> dict:
+        from . import desktop_updater
+
         url = str(download_url or "").strip()
         if not url:
             info = desktop_updater.check_update(self.directory)
@@ -1191,7 +1225,7 @@ class DesktopBridgeApi:
     def dispatch(self, request: dict) -> dict:
         """与浏览器 Native Messaging 完全一致的控制面分发（显式传递状态目录，无全局 env 竞态）。"""
         if (isinstance(request, dict) and request.get("op") == "dashboard.get"
-                and self._drawer and self._drawer.owner == "island" and self._island.toolbar):
+                and self._drawer and self._island is not None and self._island.toolbar):
             return self._island.toolbar.dashboard(request)
         return self._with_desktop_mcp_endpoint(request, self._dispatch(request))
 
@@ -1223,6 +1257,8 @@ class DesktopBridgeApi:
         return reply
 
     def _dispatch(self, request):
+        from . import native_host
+
         return native_host.dispatch(request, directory=self._directory)
 
     def get_desktop_info(self) -> dict:
@@ -1330,6 +1366,8 @@ class DesktopBridgeApi:
             if res.get("ok"):
                 return {"ok": True, "message": t("desktop.secret_rotated", directory=directory), **res}
             return {"ok": False, **res}
+        from .owner_auth import ensure_secret_url_token
+
         ensure_secret_url_token(directory, rotate=True)
         return {"ok": True, "message": t("desktop.secret_rotated_after_restart", directory=directory)}
 
@@ -1367,6 +1405,8 @@ class DesktopBridgeApi:
         runtime = read_json(directory / "runtime.json", {})
         if not runtime or not runtime.get("origin"):
             return {"ok": False, "error": t("desktop.pairing_service_unavailable", directory=directory)}
+        from .owner_auth import OwnerAuth
+
         auth = OwnerAuth(directory / "owner.sqlite3", runtime["origin"], "registered project permissions")
         if not auth.approve(code):
             return {"ok": False, "error": t("desktop.pairing_code_invalid", directory=directory)}
@@ -1951,7 +1991,7 @@ def run_desktop_companion(
         from .desktop_drawer import DRAWER_HEIGHT, DrawerHost, bind_document_drop
 
         drawer_height = DRAWER_HEIGHT
-        from .desktop_island import DesktopIsland
+        from .desktop_island import DesktopIsland, load_automation
         from .desktop_toolbar import ToolbarHost
         from .island_activity import IslandActivity
         from .control_store import pending_connection_names, pending_session_names
@@ -1963,6 +2003,11 @@ def run_desktop_companion(
         island.taskbar_dot = lambda: taskbar.dot_center if taskbar else None
         # Keep the island visible while the closing drawer returns to its dot.
         island.drawer_handle = lambda: drawer.hwnd if drawer.origin is not None else None
+        try:
+            # 单线程预热 .NET 自动化，避免多线程同时首次导入 clr 触发加载竞态。
+            load_automation()
+        except Exception:
+            logger.exception("Could not preload .NET UI Automation")
 
     approval_refresh = 0.0
     last_activity_status = None

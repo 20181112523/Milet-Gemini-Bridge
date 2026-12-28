@@ -1387,6 +1387,7 @@ function makeDoc(...cards) {
         enqueueNote: async () => {},
         getDashboard: async () => ({
           ...await shuttleTransport.getDashboard(),
+          projects: [],
           connections: paired ? [{ id: "conn_1", label: "Gemini" }] : [],
           chatSessions: [{ cid: "conn_1", path: chatPath }],
           capabilities: { sessionTickets: true },
@@ -2202,8 +2203,15 @@ function makeDoc(...cards) {
     const ticketBottom = ticketScene.doc.querySelector('[data-gemini-bridge-host="bottom"]')._shadow;
     const ticketTop = ticketScene.doc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
     ticketBottom.querySelector('[data-action="open-settings"]').click();
-    ticketTop.querySelector(".gb-proj-trigger").click();
-    ticketTop.querySelectorAll(".gb-proj-item").find((el) => el.textContent.includes("draft-project")).click();
+    // 新语义：顶部项目菜单只切换「策略作用的工作区」；会话工作区绑定必须走会话工作区块
+    const ticketSessSection = ticketTop.querySelector('[data-section="session-workspace"]');
+    assert.ok(ticketSessSection, "设置面板应渲染会话工作区区块");
+    const ticketBindDraft = ticketSessSection
+      .querySelectorAll('[data-action="bind-session-workspace"]')
+      .find((el) => el.getAttribute("data-project-id") === "draft-project");
+    assert.ok(ticketBindDraft, "设置面板应渲染会话工作区的绑定按钮");
+    ticketBindDraft.click();
+    await new Promise((r) => setTimeout(r, 20));
     await ticketOverlay.activateConnector();
     assert.equal(projectRequests.length, 1);
     assert.ok(!ticketScene.editor.value.includes(token), "未保存工作区时不能填入凭证");
@@ -3143,6 +3151,7 @@ function makeDoc(...cards) {
   ];
   const enqueuedPayloads = [];
   const cancelledOvIds = [];
+  const deletedOvIds = [];
   let nextDashboardRead;
   const ovDash = {
     service: { state: "ready" },
@@ -3182,6 +3191,12 @@ function makeDoc(...cards) {
         if (target) target.status = "cancelled";
         return { note: target ?? null };
       },
+      deleteNote: async (id) => {
+        deletedOvIds.push(id);
+        const idx = liveNotes.findIndex((n) => n.id === id);
+        if (idx >= 0) liveNotes.splice(idx, 1);
+        return { deleted: idx >= 0 };
+      },
     },
     theme: "dark",
     shadowMode: "open",
@@ -3211,12 +3226,21 @@ function makeDoc(...cards) {
   ovSendBtn.click();
   await new Promise((r) => setTimeout(r, 25));
   assert.deepEqual(enqueuedPayloads, [{ text: "先停一下，别动构建脚本", mode: "note", cid: "*", scope: "global" }]);
+  assert.equal(topShadow.querySelector('[data-gb-note-input="1"]')?.value, "", "发送补充后应清空插话输入框");
+  assert.ok(topShadow.querySelector(".gb-toast"), "发送补充后应显示浮动提示");
 
   const ovCancelBtn = topShadow.querySelectorAll('[data-action="gb-note-cancel"]').find((b) => b.getAttribute("data-note-id") === "ov_1");
   assert.ok(ovCancelBtn, "排队中的旧插话应提供撤回按钮");
   ovCancelBtn.click();
   await new Promise((r) => setTimeout(r, 25));
   assert.deepEqual(cancelledOvIds, ["ov_1"]);
+  const ovDeleteBtn = topShadow.querySelectorAll('[data-action="gb-note-delete"]').find((b) => b.getAttribute("data-note-id") === "ov_1");
+  assert.ok(ovDeleteBtn, "已撤回的插话应提供删除按钮");
+  ovDeleteBtn.click();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.deepEqual(deletedOvIds, ["ov_1"]);
+  assert.equal(topShadow.querySelector('[data-note-id="ov_1"]'), null, "删除后已撤回插话应从列表移除");
+  assert.ok(topShadow.querySelector('[data-gb-note-input="1"]'), "插话输入框应仍保留");
 
   // An external native writer changes only ownerNotes while the drawer stays open.
   liveNotes.unshift(
@@ -4506,6 +4530,7 @@ function makeDoc(...cards) {
     { cid: "conn_1", path: "/app/chat-b", mode: "inherit", project: "beta", revision: 2 },
   ];
   const projCalls = [];
+  const resetCalls = [];
   let finishSave;
   const ov = mountGeminiBridgeOverlay({
     transport: {
@@ -4561,6 +4586,15 @@ function makeDoc(...cards) {
         }
         return target;
       },
+      resetSessionProject: async (cid, path, normal) => {
+        resetCalls.push({ cid, path, normal });
+        const target = liveSessions.find((s) => s.cid === cid && s.path === path);
+        if (target) {
+          target.project = normal ? "" : null;
+          target.revision += 1;
+        }
+        return target;
+      },
     },
     theme: "dark",
     shadowMode: "open",
@@ -4569,63 +4603,79 @@ function makeDoc(...cards) {
     await new Promise((r) => setTimeout(r, 30));
     const bottomShadow = pDoc.querySelector('[data-gemini-bridge-host="bottom"]')?._shadow;
     const topShadow = pDoc.querySelector('[data-gemini-bridge-host="top"]')?._shadow;
+    const sessSection = () => topShadow.querySelector('[data-section="session-workspace"]');
+    const pickIn = (id) => sessSection()?.querySelectorAll('[data-action="bind-session-workspace"]')
+      .find((el) => el.getAttribute("data-project-id") === id);
 
-    // 1) 在已绑定 beta 的 /app/chat-b 上，底栏应自动同步为 beta（而非全局默认 alpha）
+    // 1) 已绑定 beta 的会话：策略目标仍独立显示默认 alpha，不被会话绑定劫持；会话工作区区块只读显示 beta
     const barBtnB = bottomShadow.querySelector('[data-action="open-settings"]');
-    assert.ok(barBtnB?.textContent.includes("beta"), "chat-b 启动时应同步显示其绑定的 beta 工作区");
+    assert.ok(barBtnB?.textContent.includes("alpha"), "底栏应显示策略作用的工作区（默认 alpha），不随会话绑定切换");
+    barBtnB.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(sessSection()?.getAttribute("data-state"), "bound", "已绑定会话应显示为已绑定态");
+    assert.ok(sessSection()?.textContent.includes("beta"), "已绑定会话应显示其绑定的 beta 工作区");
+    assert.ok(sessSection()?.querySelector('[data-action="reset-session-project"]'), "已绑定会话应提供重置入口");
+    assert.equal(
+      topShadow.querySelectorAll(".gb-wsm-card").find((c) => c.getAttribute("data-project-id") === "alpha")?.getAttribute("data-selected"),
+      "true",
+      "策略面板仍应选中策略目标 alpha"
+    );
 
-    // 2) 切换到未绑定的 /app/chat-a，底栏应切回全局默认 alpha
+    // 2) 切换到未绑定的 chat-a：区块为未绑定态并提供候选；点 beta 绑定调用 setSessionProject，保存期间禁用其他候选
     globalThis.location.pathname = "/app/chat-a";
     ov.refresh(false);
     await new Promise((r) => setTimeout(r, 30));
-    const barBtnA = bottomShadow.querySelector('[data-action="open-settings"]');
-    assert.ok(barBtnA?.textContent.includes("alpha"), "切到未绑定的 chat-a 应回退全局默认 alpha");
-
-    // 3) 在 /app/chat-a 打开设置下拉并选择 beta，应持久化调用 setSessionProject("conn_1", "/app/chat-a", "beta")
-    barBtnA.click();
-    await new Promise((r) => setTimeout(r, 20));
-    const projTrigger = topShadow.querySelector(".gb-proj-trigger");
-    assert.ok(projTrigger, "多工作区时应渲染工作区下拉按钮");
-    projTrigger.click();
-    const betaOption = topShadow.querySelectorAll(".gb-proj-item").find((el) => el.textContent.includes("beta"));
-    assert.ok(betaOption, "下拉菜单应包含 beta 工作区");
-    const alphaOption = topShadow.querySelectorAll(".gb-proj-item").find((el) => el.textContent.includes("alpha"));
-    betaOption.click();
-    assert.equal(topShadow.querySelector(".gb-proj-trigger").disabled, true);
-    alphaOption.click(); // Even a stale click must not change the selection while saving.
-    assert.ok(bottomShadow.querySelector('[data-action="open-settings"]').textContent.includes("alpha"));
+    assert.equal(sessSection()?.getAttribute("data-state"), "unbound", "未绑定会话应显示为未绑定态");
+    const betaPick = pickIn("beta");
+    const alphaPick = pickIn("alpha");
+    assert.ok(betaPick && alphaPick, "未绑定会话应渲染全部工作区候选按钮");
+    betaPick.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(topShadow.querySelector(".gb-proj-trigger")?.disabled, true, "保存会话工作区期间设置入口应禁用");
+    assert.ok(bottomShadow.querySelector('[data-action="open-settings"]').textContent.includes("alpha"), "绑定过程中策略目标不被改动");
+    alphaPick.click(); // 保存中（已禁用）的过期点击不得改写
     finishSave();
     await new Promise((r) => setTimeout(r, 30));
     assert.deepEqual(projCalls, [{ cid: "conn_1", path: "/app/chat-a", project: "beta" }]);
-    assert.ok(
-      bottomShadow.querySelector('[data-action="open-settings"]')?.textContent.includes("beta"),
-      "绑定 beta 后 chat-a 底栏应显示 beta"
-    );
+    assert.equal(sessSection()?.getAttribute("data-state"), "bound", "绑定成功后区块应转为已绑定态");
+    assert.ok(sessSection()?.textContent.includes("beta"), "绑定成功后应显示 beta 工作区");
+    assert.ok(bottomShadow.querySelector('[data-action="open-settings"]').textContent.includes("alpha"), "会话绑定不改变策略目标");
 
-    liveSessions[0].project = null;
-    liveSessions[0].revision++;
-    await ov.refresh(false);
-    assert.ok(bottomShadow.querySelector('[data-action="open-settings"]').textContent.includes("alpha"),
-      "清除当前会话绑定后，即使 beta 仍存在也应恢复默认工作区");
+    // 3) 重置会话工作区：点重置先出二次确认，取消不调用；确认后写回未绑定并按解绑状态展示
+    sessSection().querySelector('[data-action="reset-session-project"]').click();
+    assert.ok(topShadow.querySelector('[data-action="confirm-reset-session-project"]'), "点重置应进入二次确认");
+    topShadow.querySelector('[data-action="cancel-reset-session-project"]').click();
+    assert.equal(topShadow.querySelector('[data-action="confirm-reset-session-project"]'), null, "取消后应退出确认态");
+    assert.equal(resetCalls.length, 0, "取消重置不得调用后端");
+    sessSection().querySelector('[data-action="reset-session-project"]').click();
+    topShadow.querySelector('[data-action="confirm-reset-session-project"]').click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.deepEqual(resetCalls, [{ cid: "conn_1", path: "/app/chat-a", normal: false }], "确认重置应调用 resetSessionProject");
+    assert.equal(sessSection()?.getAttribute("data-state"), "unbound", "重置后区块回到未绑定态");
 
-    // 4) 切到未登记凭证的 /app/chat-unregistered，底栏回到全局默认 alpha，且切换下拉仅在本地查看策略不误调后端报错
+    // 4) 未登记凭证的会话：点候选只先记待绑定（不立即请求 setSessionProject），策略目标切换与之互不覆盖
     globalThis.location.pathname = "/app/chat-unregistered";
     ov.refresh(false);
     await new Promise((r) => setTimeout(r, 30));
-    assert.ok(
-      bottomShadow.querySelector('[data-action="open-settings"]')?.textContent.includes("alpha"),
-      "未登记会话应显示全局默认 alpha"
-    );
-    const triggerUnreg = topShadow.querySelector(".gb-proj-trigger");
-    triggerUnreg.click();
-    const betaUnreg = topShadow.querySelectorAll(".gb-proj-item").find((el) => el.textContent.includes("beta"));
-    betaUnreg.click();
+    assert.equal(projCalls.length, 1, "切到未登记会话不应产生额外 setSessionProject");
+    pickIn("beta").click();
     await new Promise((r) => setTimeout(r, 25));
-    assert.equal(projCalls.length, 1, "未登记凭证的会话切换下拉时不应直接报错请求 setSessionProject");
-    assert.ok(
-      bottomShadow.querySelector('[data-action="open-settings"]')?.textContent.includes("beta"),
-      "未登记会话仍可在本地切换查看 beta 策略"
+    assert.equal(projCalls.length, 1, "未登记凭证的会话选工作区应先记待绑定，不直接请求 setSessionProject");
+    assert.equal(sessSection()?.getAttribute("data-state"), "pending", "待绑定工作区应显示待绑定态");
+    assert.ok(sessSection()?.textContent.includes("beta"), "待绑定区块应显示所选 beta");
+    const triggerUnreg = topShadow.querySelector(".gb-proj-trigger");
+    assert.ok(triggerUnreg, "策略面板应有工作区下拉触发器");
+    triggerUnreg.click();
+    const betaPolicyItem = topShadow.querySelectorAll(".gb-proj-item").find((el) => el.textContent.includes("beta"));
+    betaPolicyItem.click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(projCalls.length, 1, "切换策略工作区不得触发会话绑定请求");
+    assert.equal(
+      topShadow.querySelectorAll(".gb-wsm-card").find((c) => c.getAttribute("data-project-id") === "beta")?.getAttribute("data-selected"),
+      "true",
+      "策略目标切到 beta 后策略卡片应选中 beta"
     );
+    assert.ok(sessSection()?.textContent.includes("beta"), "策略目标切换不得影响会话工作区区块");
   } finally {
     ov.destroy();
     globalThis.document = prevDoc;
@@ -4942,9 +4992,11 @@ function makeDoc(...cards) {
 
     const dashCalls = [];
     const projCalls = [];
+    const resetCalls = [];
     let currentOrigin = "https://old-origin.trycloudflare.com";
     let sessions = [];
     let failNextProjectSave = false;
+    let failNextReset = false;
     let dashDelayMs = 0;
 
     const ov = mountGeminiBridgeOverlay({
@@ -4997,6 +5049,19 @@ function makeDoc(...cards) {
           }
           return row;
         },
+        resetSessionProject: async (cid, chatPath, normal) => {
+          resetCalls.push({ cid, chatPath, normal });
+          if (failNextReset) {
+            failNextReset = false;
+            throw new Error("backend busy");
+          }
+          const row = sessions.find((s) => s.cid === cid && s.path === chatPath);
+          if (row) {
+            row.project = normal ? "" : null;
+            row.revision += 1;
+          }
+          return row;
+        },
       },
       theme: "dark",
       shadowMode: "open",
@@ -5014,37 +5079,38 @@ function makeDoc(...cards) {
       const actBtn = bottomShadow.querySelector('[data-action="activate-connector"]');
       assert.equal(actBtn?.getAttribute("data-activated"), "false", "普通文本提到 Gemini Bridge 不应误翻为已激活");
 
-      // 3) 兄弟连接 conn_1 拥有会话行（当前选中 conn_2）+ 静默刷新：nextSig 必须感知 chatSessions 变化并渲染 beta + 只读角标
+      // 3) 兄弟连接 conn_1 拥有会话行（当前选中 conn_2）+ 静默刷新：会话工作区区块应识别 sibling 绑定 beta，底栏仍显示策略目标 alpha + 只读角标
       sessions = [{ cid: "conn_1", path: "/app/sig-chat", mode: "readonly", project: "beta", revision: 2 }];
       currentOrigin = "https://new-origin.trycloudflare.com";
       await ov.refresh(false);
       await new Promise((r) => setTimeout(r, 25));
       const settingsBtn = bottomShadow.querySelector('[data-action="open-settings"]');
-      assert.ok(settingsBtn?.textContent.includes("beta"), "sibling fallback + nextSig 应自动同步 beta 工作区");
+      assert.ok(settingsBtn?.textContent.includes("alpha"), "策略目标独立显示默认 alpha，不被会话绑定替换");
       assert.ok(settingsBtn?.textContent.includes("只读"), "nextSig 应自动同步会话只读角标");
-
-      // 4) 点击解绑（跟随全局默认）但后端报错 -> 不得乐观错位，仍保持 beta
       ov.openDrawer("settings");
-      topShadow.querySelector(".gb-proj-trigger").click();
-      const unbindFailBtn = topShadow.querySelector('[data-action="unbind-session-project"]');
-      assert.ok(unbindFailBtn, "已绑定工作区的会话下拉菜单应提供「跟随全局默认」解绑选项");
-      failNextProjectSave = true;
-      unbindFailBtn.click();
-      await new Promise((r) => setTimeout(r, 35));
-      assert.deepEqual(projCalls[0], { cid: "conn_1", chatPath: "/app/sig-chat", project: null }, "应向实际拥有会话的 sibling cid 发送解绑请求");
-      assert.ok(
-        bottomShadow.querySelector('[data-action="open-settings"]')?.textContent.includes("beta"),
-        "setSessionProject 失败时不得乐观错位，仍应显示 beta"
-      );
+      await new Promise((r) => setTimeout(r, 15));
+      const sessSection = () => topShadow.querySelector('[data-section="session-workspace"]');
+      assert.equal(sessSection()?.getAttribute("data-state"), "bound", "sibling 会话绑定应显示为已绑定态");
+      assert.ok(sessSection()?.textContent.includes("beta"), "sibling fallback + nextSig 应识别会话绑定的 beta 工作区");
 
-      // 5) 再次点击解绑成功 -> serverSessionProject 由 beta 重置为 null，syncPolicySelection 必须切回默认 alpha
-      topShadow.querySelector(".gb-proj-trigger").click();
-      topShadow.querySelector('[data-action="unbind-session-project"]').click();
+      // 4) 重置会话工作区但后端报错 -> 不得乐观错位，仍显示已绑定 beta
+      sessSection().querySelector('[data-action="reset-session-project"]').click();
+      failNextReset = true;
+      topShadow.querySelector('[data-action="confirm-reset-session-project"]').click();
       await new Promise((r) => setTimeout(r, 35));
-      assert.ok(
-        bottomShadow.querySelector('[data-action="open-settings"]')?.textContent.includes("alpha"),
-        "同一会话 project 由 beta 重置为 null 后必须自动回退全局默认 alpha"
+      assert.deepEqual(
+        resetCalls[0],
+        { cid: "conn_1", chatPath: "/app/sig-chat", normal: false },
+        "应向实际拥有会话的 sibling cid 发送重置请求"
       );
+      assert.equal(sessSection()?.getAttribute("data-state"), "bound", "重置失败时应保持已绑定态");
+      assert.ok(sessSection()?.textContent.includes("beta"), "重置失败后仍应显示 beta");
+
+      // 5) 再次重置成功 -> 区块回到未绑定态
+      sessSection().querySelector('[data-action="reset-session-project"]').click();
+      topShadow.querySelector('[data-action="confirm-reset-session-project"]').click();
+      await new Promise((r) => setTimeout(r, 35));
+      assert.equal(sessSection()?.getAttribute("data-state"), "unbound", "同一会话重置成功后应回到未绑定态");
 
       // 6) refreshAll 并发合并：慢请求 #1 在途时触发 #2，不得丢弃 #2
       dashDelayMs = 40;
@@ -5055,10 +5121,8 @@ function makeDoc(...cards) {
       const p2 = ov.refresh(false);
       await Promise.all([p1, p2]);
       await new Promise((r) => setTimeout(r, 20));
-      assert.ok(
-        bottomShadow.querySelector('[data-action="open-settings"]')?.textContent.includes("beta"),
-        "在途刷新期间触发的后续刷新必须合并执行而非丢弃"
-      );
+      assert.equal(sessSection()?.getAttribute("data-state"), "bound", "在途刷新期间触发的后续刷新必须合并执行而非丢弃");
+      assert.ok(sessSection()?.textContent.includes("beta"), "合并刷新后应识别会话重新绑定的 beta");
     } finally {
       ov.destroy();
       globalThis.document = prevDoc;
@@ -6967,6 +7031,817 @@ function makeDoc(...cards) {
   overlay.destroy();
 }
 
+// ============================================================
+// 23. 桌面权限页：全放开总开关 / 审批覆盖确认 / 恢复全局默认 / 会话工作区真实切换
+// ============================================================
+{
+  setUiLangPref("zh-CN", { persistLocal: false, silent: true });
+  const composer = new MockElement("div", { "data-gemini-bridge-composer": "1" });
+  composer._rect = { left: 260, top: 640, width: 760, height: 96, right: 1020, bottom: 736 };
+  const doc = makeDoc(composer);
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  const prevWin = globalThis.window;
+  globalThis.document = doc;
+  globalThis.location = { pathname: "/app/desk-chat", href: "https://gemini.google.com/app/desk-chat", origin: "https://gemini.google.com" };
+  globalThis.window = {
+    innerWidth: 1440,
+    innerHeight: 900,
+    location: globalThis.location,
+    addEventListener() {},
+    removeEventListener() {},
+    getComputedStyle: () => ({ position: "static", zIndex: "auto", backgroundColor: "rgb(19, 19, 20)" }),
+    matchMedia: () => ({ matches: true }),
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  };
+
+  let chatPath = "/app/desk-chat";
+  const sessions = [{ cid: "conn_d", path: "/app/desk-chat", mode: "inherit", project: null, revision: 1 }];
+  const policies = [
+    {
+      projectId: "alpha",
+      revision: 1,
+      policy: { connectionId: "conn_d", read: "allow", write: "ask", delete: "deny", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [], tasks: {}, plugins: {} },
+    },
+    {
+      projectId: "beta",
+      revision: 4,
+      policy: { connectionId: "conn_d", read: "allow", write: "allow", delete: "allow", push: "deny", power: "deny", command: "allow", commandAllowPrefixes: [], tasks: {}, plugins: {} },
+    },
+  ];
+  const globalDefault = { read: "ask", write: "ask", delete: "deny", push: "deny", power: "deny", command: "ask", commandAllowPrefixes: [] };
+  let uiSettings = { autoApproveAll: false };
+  const uiWrites = [];
+  const savedPolicies = [];
+  const sessionBindings = [];
+  const resetCalls = [];
+  const ticketCalls = [];
+  const pendingWrites = [];
+  let serverPending = { cid: "", project: "" };
+  const dash = () => ({
+    service: { state: "ready" },
+    enforcement: "active",
+    registry: "ready",
+    capabilities: { command: true, workspaceAdd: true, workspaceRemove: true, sessionProjects: true, sessionModes: true },
+    connections: [{ id: "conn_d", label: "Gemini · Desktop" }],
+    projects: [
+      { id: "alpha", path: "/ws/alpha", isDefault: true, tasks: [] },
+      { id: "beta", path: "/ws/beta", isDefault: false, tasks: [] },
+    ],
+    plugins: [],
+    policies: structuredClone(policies),
+    desktopChatPath: chatPath,
+    pendingWorkspace: { ...serverPending },
+    chatSessions: structuredClone(sessions),
+    pendingCount: 0,
+    activeCalls: [],
+    lastToolCall: null,
+    ownerNotes: [],
+    progressUpdates: [],
+  });
+
+  const ov = mountGeminiBridgeOverlay({
+    shadowMode: "open",
+    transport: {
+      mode: "desktop",
+      getDashboard: async () => dash(),
+      listApprovals: async () => ({ items: [], nextCursor: null }),
+      listActivity: async () => ({ items: [], nextCursor: null }),
+      getGlobalPolicy: async () => ({ policy: { ...globalDefault } }),
+      setGlobalPolicy: async (policy) => ({ policy }),
+      getUiSettings: async () => ({ ...uiSettings }),
+      setUiSettings: async (patch) => {
+        uiWrites.push({ ...patch });
+        uiSettings = { ...uiSettings, ...patch };
+        return { ...uiSettings };
+      },
+      saveProjectPolicy: async (projectId, policy, revision) => {
+        savedPolicies.push({ projectId, policy: structuredClone(policy), revision });
+        const row = policies.find((r) => r.projectId === projectId);
+        row.policy = structuredClone(policy);
+        row.revision += 1;
+        return structuredClone(row);
+      },
+      setSessionProject: async (cid, path, project) => {
+        sessionBindings.push({ cid, path, project });
+        let target = sessions.find((s) => s.cid === cid && s.path === path);
+        if (!target && path.startsWith("/app/")) {
+          target = { cid, path, mode: "inherit", project: null, revision: 1 };
+          sessions.push(target);
+        }
+        if (target) {
+          target.project = project;
+          target.revision += 1;
+          return { ...target };
+        }
+        return null;
+      },
+      resetSessionProject: async (cid, path, normal) => {
+        resetCalls.push({ cid, path, normal });
+        const target = sessions.find((s) => s.cid === cid && s.path === path);
+        if (target) {
+          target.project = normal ? "" : null;
+          target.revision += 1;
+          return { ...target };
+        }
+        return null;
+      },
+      chatTicket: async (cid, path, draftToken, lookupOnly = false) => {
+        ticketCalls.push({ cid, path, draftToken, lookupOnly });
+        let target = sessions.find((s) => s.cid === cid && s.path === path);
+        if (!target && path.startsWith("/app/") && !lookupOnly) {
+          target = { cid, path, mode: "inherit", project: null, revision: 1 };
+          sessions.push(target);
+        }
+        return target
+          ? { sessionToken: "GB-TEST-0000-0001", mode: target.mode, project: target.project, revision: target.revision }
+          : { sessionToken: null };
+      },
+      setPendingWorkspace: async (project, cid) => {
+        pendingWrites.push({ project, cid });
+        serverPending = { cid: cid || "", project: project || "" };
+        return { ...serverPending };
+      },
+      getSkipWebConsent: async () => false,
+      setSkipWebConsent: async () => {},
+      onSkipWebConsentChange: () => () => {},
+    },
+  });
+
+  const wait = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+  try {
+    await wait();
+    ov.openDrawer("settings");
+    await wait();
+    const topShadow = doc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
+    const masterRow = () => topShadow.querySelector('[data-section="auto-master"]');
+    const masterToggle = () => masterRow()?.querySelector('[role="switch"]');
+    const approveCardEl = () => topShadow.querySelectorAll(".gb-mode-card").find((b) => b.getAttribute("data-auto") !== "true");
+    const cardOf = (id) => topShadow.querySelectorAll(".gb-wsm-card").find((c) => c.getAttribute("data-project-id") === id);
+    const sessSection = () => topShadow.querySelector('[data-section="session-workspace"]');
+    const pickIn = (id) => sessSection()?.querySelectorAll('[data-action="bind-session-workspace"]')
+      .find((el) => el.getAttribute("data-project-id") === id);
+
+    // 1) 全放开总开关独立存在，初始关闭；开启前需风险确认（不出现平台政策告警块）
+    assert.ok(masterRow(), "桌面端权限页应渲染独立的「全放开」总开关");
+    assert.equal(masterToggle().getAttribute("aria-checked"), "false");
+    masterToggle().click();
+    const masterRisk = topShadow.querySelector(".gb-risk-confirm");
+    assert.ok(masterRisk, "开启全放开总开关应弹出风险确认框");
+    assert.equal(masterRisk.querySelector(".gb-risk-warning"), null, "全放开总开关弹窗不应展示网页自动跳过政策告警块");
+    assert.equal(masterRisk.querySelector(".gb-btn-danger-solid").disabled, true, "未勾选前确认按钮应禁用");
+    const masterCb = masterRisk.querySelector("input");
+    masterCb.checked = true;
+    masterCb.dispatchEvent({ type: "change" });
+    masterRisk.querySelector(".gb-btn-danger-solid").click();
+    await wait();
+    assert.deepEqual(uiWrites, [{ autoApproveAll: true }], "开启总开关只写全局 UI 设置，不逐个改写工作区策略");
+    assert.equal(savedPolicies.length, 0, "开启总开关不应调用 saveProjectPolicy");
+    assert.equal(masterToggle().getAttribute("aria-checked"), "true");
+    assert.equal(approveCardEl().disabled, true, "总开关开启时模式卡应禁用");
+    assert.equal(topShadow.querySelector('[data-section="workspace-permission-detail"]').getAttribute("data-locked"), "true");
+    assert.ok(topShadow.querySelector('[data-section="auto-master-note"]'), "总开关开启时应展示接管提示");
+    assert.ok([...topShadow.querySelectorAll(".gb-perm-detail .gb-tri-btn")].every((b) => b.disabled), "总开关开启时权限明细按钮应全部禁用");
+    assert.equal(topShadow.querySelector('[data-action="restore-workspace-default"]').disabled, true, "总开关开启时恢复默认按钮应禁用");
+
+    // 2) 关闭总开关：直接生效，不弹风险框、不弹覆盖确认，也不改写任何工作区策略
+    masterToggle().click();
+    await wait();
+    assert.equal(topShadow.querySelector(".gb-risk-confirm"), null, "关闭总开关是安全操作，不应弹确认框");
+    assert.deepEqual(uiWrites[1], { autoApproveAll: false });
+    assert.equal(savedPolicies.length, 0, "关闭总开关不应改写任何工作区策略");
+    assert.equal(masterToggle().getAttribute("aria-checked"), "false");
+
+    // 3) 面板解耦：点策略工作区卡片只切换策略目标；会话绑定必须走会话工作区区块
+    assert.equal(cardOf("alpha").getAttribute("data-selected"), "true", "初始策略目标为默认工作区 alpha");
+    assert.equal(sessSection()?.getAttribute("data-state"), "unbound", "未绑定会话应显示未绑定态");
+    cardOf("beta").querySelector(".gb-wsm-main").click();
+    await wait();
+    assert.equal(sessionBindings.length, 0, "点策略工作区卡片不得写入会话绑定");
+    assert.equal(cardOf("beta").getAttribute("data-selected"), "true", "策略目标应切换到 beta");
+    pickIn("beta").click();
+    await wait();
+    assert.deepEqual(sessionBindings, [{ cid: "conn_d", path: "/app/desk-chat", project: "beta" }], "会话工作区区块绑定应写入 setSessionProject");
+    assert.equal(sessSection()?.getAttribute("data-state"), "bound", "绑定后会话区块应显示已绑定态");
+    assert.ok(sessSection()?.textContent.includes("beta"), "绑定后会话区块应显示 beta");
+    assert.equal(cardOf("beta").getAttribute("data-selected"), "true", "策略目标保持 beta 不被会话绑定覆盖");
+
+    // 4) 自定义策略工作区点「审批」：先弹覆盖确认（无勾选框），确认后才保存审批预设
+    approveCardEl().click();
+    const overwriteRisk = topShadow.querySelector(".gb-risk-confirm");
+    assert.ok(overwriteRisk, "自定义策略点审批应先弹覆盖确认");
+    assert.equal(overwriteRisk.querySelector("input"), null, "覆盖确认不需要勾选框");
+    assert.ok(!overwriteRisk.querySelector(".gb-btn-danger-solid").disabled, "覆盖确认按钮应默认可点");
+    assert.equal(savedPolicies.length, 0, "未确认前不应保存策略");
+    overwriteRisk.querySelector(".gb-btn-danger-solid").click();
+    await wait();
+    assert.equal(savedPolicies.length, 1);
+    assert.equal(savedPolicies[0].projectId, "beta");
+    assert.equal(savedPolicies[0].policy.write, "ask");
+    assert.equal(savedPolicies[0].policy.read, "allow");
+
+    // 5) 每张工作区卡片「恢复为全局默认」：按全局默认权限整行覆盖
+    const restoreBtn = cardOf("beta").querySelector('[data-action="restore-workspace-default"]');
+    assert.ok(restoreBtn, "工作区卡片应提供恢复为全局默认按钮");
+    restoreBtn.click();
+    await wait(40);
+    assert.equal(savedPolicies.length, 2);
+    assert.equal(savedPolicies[1].projectId, "beta");
+    assert.equal(savedPolicies[1].policy.read, "ask");
+    assert.equal(savedPolicies[1].policy.write, "ask");
+    assert.equal(savedPolicies[1].policy.delete, "deny");
+    assert.equal(savedPolicies[1].policy.command, "ask");
+
+    // 6) 无活跃对话（首页）：策略目标与会话待绑定互相独立；点选会话工作区写入待绑定状态
+    chatPath = "";
+    ov.refresh(false);
+    await wait();
+    assert.equal(cardOf("beta").getAttribute("data-selected"), "true", "切到首页后策略目标保持不变");
+    assert.equal(sessSection()?.getAttribute("data-state"), "unbound", "首页无待绑定时应为未绑定态");
+    serverPending = { cid: "conn_d", project: "beta" };
+    ov.refresh(false);
+    await wait();
+    assert.equal(cardOf("beta").getAttribute("data-selected"), "true", "待绑定工作区不得覆盖策略目标");
+    assert.equal(sessSection()?.getAttribute("data-state"), "pending", "其他窗口写入的待绑定工作区应在首页显示待绑定态");
+    assert.ok(sessSection()?.textContent.includes("beta"), "待绑定区块应显示 beta");
+    serverPending = { cid: "", project: "" };
+    ov.refresh(false);
+    await wait();
+    assert.equal(sessSection()?.getAttribute("data-state"), "unbound", "待绑定状态清除后会话区块应回到未绑定态");
+    const bindsBefore = sessionBindings.length;
+    pickIn("beta").click();
+    await wait();
+    assert.equal(sessionBindings.length, bindsBefore, "无活跃会话时不得写入会话绑定");
+    assert.equal(sessSection()?.getAttribute("data-state"), "pending", "首页点选工作区应进入待绑定态");
+    assert.ok(topShadow.querySelector(".gb-toast")?.textContent.includes("打开对话后自动绑定"), "应提示没有活跃对话并说明稍后自动绑定");
+    assert.deepEqual(pendingWrites.at(-1), { project: "beta", cid: "conn_d" }, "无活跃会话时选工作区应写入待绑定状态");
+
+    // 7) 新建对话打开后自动绑定到先前选中的工作区
+    chatPath = "/app/new-desk-chat";
+    sessions.push({ cid: "conn_d", path: "/app/new-desk-chat", mode: "inherit", project: null, revision: 1 });
+    ov.refresh(false);
+    await wait(80);
+    assert.deepEqual(
+      sessionBindings.at(-1),
+      { cid: "conn_d", path: "/app/new-desk-chat", project: "beta" },
+      "新对话打开后应自动绑定先前选中的工作区"
+    );
+    assert.equal(pendingWrites.at(-1).project, null, "自动绑定成功后应清除待绑定状态");
+    assert.equal(serverPending.project, "", "后端待绑定状态应被清空");
+    assert.equal(sessSection()?.getAttribute("data-state"), "bound", "自动绑定后会话区块应为已绑定态");
+    assert.ok(sessSection()?.textContent.includes("beta"), "自动绑定后会话区块应显示 beta");
+
+    // 已绑定后：点策略卡片只切策略目标，不改写会话绑定；需先重置才能换绑
+    const bindsAfterAuto = sessionBindings.length;
+    cardOf("alpha").querySelector(".gb-wsm-main").click();
+    await wait(80);
+    assert.equal(sessionBindings.length, bindsAfterAuto, "已绑定会话点策略卡片不得改写会话绑定");
+    assert.equal(cardOf("alpha").getAttribute("data-selected"), "true", "策略目标应切换为 alpha");
+    assert.equal(sessSection()?.getAttribute("data-state"), "bound", "会话仍保持已绑定 beta");
+    assert.ok(sessSection()?.textContent.includes("beta"), "会话区块仍显示 beta");
+    sessSection().querySelector('[data-action="reset-session-project"]').click();
+    topShadow.querySelector('[data-action="confirm-reset-session-project"]').click();
+    await wait(80);
+    assert.deepEqual(resetCalls.at(-1), { cid: "conn_d", path: "/app/new-desk-chat", normal: false }, "重置应调用 resetSessionProject");
+    assert.equal(sessSection()?.getAttribute("data-state"), "unbound", "重置后会话区块回到未绑定态");
+    pickIn("alpha").click();
+    await wait(80);
+    assert.deepEqual(
+      sessionBindings.at(-1),
+      { cid: "conn_d", path: "/app/new-desk-chat", project: "alpha" },
+      "重置后应可绑定到 alpha"
+    );
+    assert.equal(sessSection()?.getAttribute("data-state"), "bound", "重新绑定后会话区块应为已绑定态");
+
+    // 9) 当前对话尚未签发会话票据（新对话未连接）：选工作区应补签后再绑定，不能落入待绑定
+    chatPath = "/app/fresh-nosession";
+    ov.refresh(false);
+    await wait(80);
+    assert.equal(sessSection()?.getAttribute("data-state"), "unbound", "新对话初始应为未绑定态");
+    const ticketCount = ticketCalls.length;
+    pickIn("beta").click();
+    await wait(120);
+    assert.deepEqual(
+      ticketCalls.at(-1),
+      { cid: "conn_d", path: "/app/fresh-nosession", draftToken: null, lookupOnly: false },
+      "绑定工作区前应为无票据的新对话补签会话"
+    );
+    assert.equal(ticketCalls.length, ticketCount + 1);
+    assert.deepEqual(
+      sessionBindings.at(-1),
+      { cid: "conn_d", path: "/app/fresh-nosession", project: "beta" },
+      "新对话也应能绑定到所选工作区"
+    );
+    assert.equal(sessSection()?.getAttribute("data-state"), "bound", "新对话绑定后会话区块应为已绑定态");
+    sessSection().querySelector('[data-action="reset-session-project"]').click();
+    topShadow.querySelector('[data-action="confirm-reset-session-project"]').click();
+    await wait(100);
+    assert.equal(sessSection()?.getAttribute("data-state"), "unbound", "重置后新对话回到未绑定态");
+    pickIn("alpha").click();
+    await wait(120);
+    assert.deepEqual(
+      sessionBindings.at(-1),
+      { cid: "conn_d", path: "/app/fresh-nosession", project: "alpha" },
+      "新对话重置后应能重新绑定 alpha"
+    );
+
+    // 8) 底栏窗口（toolbarOnly）：会话工作区由独立 chip 展示待绑定状态（不覆盖策略目标按钮）
+    chatPath = "";
+    serverPending = { cid: "conn_d", project: "beta" };
+    const toolbarDoc = makeDoc();
+    const toolbarOv = mountGeminiBridgeOverlay({
+      shadowMode: "open",
+      transport: {
+        mode: "desktop",
+        toolbarOnly: true,
+        supportsTickets: true,
+        getDashboard: async () => dash(),
+        getUiSettings: async () => ({ ...uiSettings }),
+        getGlobalPolicy: async () => ({ policy: { ...globalDefault } }),
+        listApprovals: async () => ({ items: [], nextCursor: null }),
+        listActivity: async () => ({ items: [], nextCursor: null }),
+        onSkipWebConsentChange: () => () => {},
+      },
+    });
+    await wait(40);
+    const toolbarBar = toolbarDoc.querySelector('[data-gemini-bridge-host="bottom"]')._shadow;
+    const toolbarSettings = toolbarBar.querySelector('[data-action="open-settings"]');
+    assert.ok(toolbarSettings, "底栏窗口应渲染权限设置按钮");
+    const wsChip = toolbarBar.querySelector(".gb-ws-chip");
+    assert.ok(wsChip, "底栏应渲染会话工作区 chip");
+    assert.equal(wsChip.getAttribute("data-state"), "pending", "待绑定工作区 chip 应显示待绑定态");
+    assert.ok(wsChip.textContent.includes("beta"), `待绑定 chip 应显示 beta，实际: ${wsChip.textContent}`);
+    assert.ok((wsChip.getAttribute("title") || "").includes("beta"), "待绑定 chip 提示应包含 beta");
+    toolbarOv.destroy();
+    globalThis.document = doc;
+  } finally {
+    ov.destroy();
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+    globalThis.window = prevWin;
+  }
+}
+
+// ============================================================
+// 24. 会话工作区新语义：失效/普通会话状态、工具栏激活门槛与待激活续跑、策略/绑定解耦
+// ============================================================
+{
+  setUiLangPref("zh-CN", { persistLocal: false, silent: true });
+  const makeWindow = () => ({
+    innerWidth: 1440,
+    innerHeight: 900,
+    location: globalThis.location,
+    addEventListener() {},
+    removeEventListener() {},
+    getComputedStyle: () => ({ position: "static", zIndex: "auto", backgroundColor: "rgb(19, 19, 20)" }),
+    matchMedia: () => ({ matches: true }),
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  });
+  const wait = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  const prevWin = globalThis.window;
+
+  // 24A. 工具栏激活门槛：未绑定拦截并聚焦会话工作区；绑定/普通会话后自动续跑激活；已绑定 chip 只读
+  {
+    const doc = makeDoc();
+    globalThis.document = doc;
+    globalThis.location = { pathname: "/app", href: "https://gemini.google.com/app", origin: "https://gemini.google.com" };
+    globalThis.window = makeWindow();
+    let projects = [
+      { id: "alpha", path: "/ws/alpha", isDefault: true, tasks: [] },
+      { id: "beta", path: "/ws/beta", isDefault: false, tasks: [] },
+    ];
+    const sessions = [{ cid: "conn_1", path: "/app/chat-1", mode: "inherit", project: null, revision: 1 }];
+    const chatPath = "/app/chat-1";
+    const connectorCalls = [];
+    const openTabs = [];
+    const bindCalls = [];
+    const resetCalls = [];
+    const pendingWrites = [];
+    const dash = () => ({
+      service: { state: "ready" },
+      enforcement: "active",
+      registry: "ready",
+      capabilities: { sessionProjects: true, sessionTickets: true, sessionModes: true },
+      connections: [{ id: "conn_1", label: "Gemini · 桌面" }],
+      projects: structuredClone(projects),
+      plugins: [],
+      policies: [],
+      pendingCount: 0,
+      activeCalls: [],
+      lastToolCall: null,
+      ownerNotes: [],
+      progressUpdates: [],
+      desktopChatPath: chatPath,
+      pendingWorkspace: { cid: "", project: "" },
+      chatSessions: structuredClone(sessions),
+    });
+    const toolbarOv = mountGeminiBridgeOverlay({
+      shadowMode: "open",
+      transport: {
+        mode: "desktop",
+        toolbarOnly: true,
+        supportsTickets: true,
+        defaultConnectorName: "Gemini Bridge",
+        openTab: (tab) => openTabs.push(tab),
+        getDashboard: async () => dash(),
+        getUiSettings: async () => ({ autoApproveAll: false }),
+        getGlobalPolicy: async () => ({ policy: null }),
+        listApprovals: async () => ({ items: [], nextCursor: null }),
+        listActivity: async () => ({ items: [], nextCursor: null }),
+        getSkipWebConsent: async () => false,
+        setSkipWebConsent: async () => {},
+        onSkipWebConsentChange: () => () => {},
+        setSessionProject: async (cid, path, project) => {
+          bindCalls.push({ cid, path, project });
+          const row = sessions.find((s) => s.cid === cid && s.path === path);
+          if (!row) return null;
+          row.project = project;
+          row.revision += 1;
+          return { ...row };
+        },
+        resetSessionProject: async (cid, path, normal) => {
+          resetCalls.push({ cid, path, normal });
+          const row = sessions.find((s) => s.cid === cid && s.path === path);
+          if (!row) return null;
+          row.project = normal ? "" : null;
+          row.revision += 1;
+          return { ...row };
+        },
+        setPendingWorkspace: async (project, cid) => {
+          pendingWrites.push({ project, cid });
+          return { project: project || "", cid: cid || "" };
+        },
+        chatTicket: async () => ({ sessionToken: "ticket" }),
+        setConnector: async (name, active, cid) => {
+          connectorCalls.push({ name, active, cid });
+          const sess = sessions.find((s) => s.cid === cid && s.path === chatPath);
+          if (active) {
+            if (!sess || sess.project === null) return { available: true, active: false, needsProject: true };
+            if (sess.project && !projects.some((p) => p.id === sess.project)) {
+              return { available: true, active: false, needsProject: true, projectInvalid: true };
+            }
+            return { available: true, active: true, chatPath, ticketFilled: true };
+          }
+          return { available: true, active: false, chatPath };
+        },
+      },
+    });
+    try {
+      await wait(40);
+      const bar = () => doc.querySelector('[data-gemini-bridge-host="bottom"]')._shadow;
+      assert.ok(
+        bar().querySelector('[data-action="open-settings"]')?.textContent.includes("工作区权限"),
+        "灵动岛最右设置入口文案应为「工作区权限」"
+      );
+      const clickActivate = () => bar().querySelector('[data-action="activate-connector"]')
+        .dispatchEvent({ type: "click", isTrusted: true });
+
+      // 1) 未绑定会话：chip 为可点击按钮；点激活被拦截并在工具栏内联弹出工作区列表（带搜索）
+      const unboundChip = bar().querySelector(".gb-ws-chip");
+      assert.equal(unboundChip?.getAttribute("data-state"), "unbound", "未绑定会话 chip 应为未绑定态");
+      assert.equal(unboundChip?.getAttribute("data-action"), "session-workspace-chip", "未绑定 chip 应可点击选择工作区");
+      const picker = () => bar().querySelector(".gb-wsp");
+      const pickerRows = () => picker().querySelectorAll(".gb-wsp-item");
+      const pickerSearch = () => picker().querySelector(".gb-wsp-search").querySelector("input");
+      clickActivate();
+      await wait(20);
+      assert.equal(connectorCalls.length, 0, "未绑定工作区时不得直接调用 setConnector");
+      assert.deepEqual(openTabs, [], "不再跳转配置面板，改为工具栏内弹出列表");
+      assert.ok(picker(), "未绑定时应弹出内联工作区列表");
+      assert.equal(picker()?.getAttribute("data-state"), "unbound", "列表应处于未绑定态");
+      assert.ok(pickerSearch(), "弹出列表应包含搜索框");
+      assert.equal(picker()?.querySelector(".gb-wsp-list")?.getAttribute("data-field"), "ws-picker-list", "列表容器应固定为 5 行高度");
+      assert.deepEqual(
+        pickerRows().map((n) => n.getAttribute("data-project-id")),
+        ["alpha", "beta"],
+        "列表应列出全部工作区"
+      );
+      // 搜索实时过滤 + 空态
+      pickerSearch().value = "be";
+      pickerSearch().dispatchEvent({ type: "input" });
+      assert.deepEqual(
+        pickerRows().map((n) => n.getAttribute("data-project-id")),
+        ["beta"],
+        "搜索应实时过滤工作区"
+      );
+      pickerSearch().value = "zzz";
+      pickerSearch().dispatchEvent({ type: "input" });
+      assert.equal(pickerRows().length, 0, "无匹配时应无列表项");
+      assert.ok(picker()?.querySelector(".gb-wsp-empty")?.textContent.includes("没有匹配"), "无匹配应显示空态提示");
+      pickerSearch().value = "";
+      pickerSearch().dispatchEvent({ type: "input" });
+      assert.equal(pickerRows().length, 2, "清空搜索后应恢复全部工作区");
+      assert.equal(bar().querySelector('[data-action="activate-connector"]')?.getAttribute("data-activated"), "false");
+
+      // 2) 在列表中选择 beta：绑定当前会话并自动续跑激活，chip 变为只读显示
+      pickerRows().find((n) => n.getAttribute("data-project-id") === "beta").click();
+      await wait(120);
+      assert.ok(!picker(), "选择工作区后列表应收起");
+      assert.deepEqual(
+        bindCalls,
+        [{ cid: "conn_1", path: "/app/chat-1", project: "beta" }],
+        "点击列表项应绑定当前会话工作区"
+      );
+      assert.equal(connectorCalls.length, 1, "绑定完成后应自动续跑激活");
+      assert.deepEqual(connectorCalls[0], { name: "Gemini Bridge", active: true, cid: "conn_1" });
+      assert.equal(bar().querySelector('[data-action="activate-connector"]')?.getAttribute("data-activated"), "true");
+      const boundChip = bar().querySelector(".gb-ws-chip");
+      assert.equal(boundChip?.getAttribute("data-state"), "bound", "已绑定会话 chip 应为已绑定态");
+      assert.equal(boundChip?.getAttribute("role"), "status", "已绑定 chip 应为只读状态");
+      assert.equal(boundChip?.getAttribute("data-action"), null, "已绑定 chip 不应可点击切换");
+      assert.ok(boundChip?.textContent.includes("beta"), "已绑定 chip 应显示 beta");
+
+      // 3) 工作区被移除（绑定失效）：chip 警告、点激活再次被拦截并弹出带警告的列表
+      await toolbarOv.deactivateConnector();
+      await wait(20);
+      connectorCalls.length = 0;
+      projects = [{ id: "alpha", path: "/ws/alpha", isDefault: true, tasks: [] }];
+      await toolbarOv.refresh(false);
+      await wait(40);
+      const invalidChip = bar().querySelector(".gb-ws-chip");
+      assert.equal(invalidChip?.getAttribute("data-state"), "invalid", "绑定工作区被移除后 chip 应显示失效警告");
+      clickActivate();
+      await wait(20);
+      assert.equal(connectorCalls.length, 0, "工作区失效时不得直接激活");
+      assert.ok(picker(), "失效时应弹出列表让用户重新选择");
+      assert.equal(picker()?.getAttribute("data-state"), "invalid", "列表应显示失效状态");
+      assert.ok(picker()?.querySelector(".gb-wsp-warn")?.textContent.includes("beta"), "失效提示应包含原绑定工作区名");
+      assert.ok(picker()?.querySelector('[data-action="session-workspace-normal"]'), "失效时应提供按普通会话继续入口");
+
+      // 4) 用户选择「按普通会话继续」→ 后端写 project='' → 刷新后自动续跑激活
+      picker().querySelector('[data-action="session-workspace-normal"]').click();
+      await wait(120);
+      assert.deepEqual(resetCalls, [{ cid: "conn_1", path: "/app/chat-1", normal: true }], "按普通会话继续应写入 normal 哨兵");
+      assert.equal(sessions[0].project, "", "普通会话应以空串哨兵记录");
+      assert.equal(connectorCalls.length, 1, "按普通会话继续后应自动续跑激活");
+      assert.deepEqual(connectorCalls[0], { name: "Gemini Bridge", active: true, cid: "conn_1" });
+      assert.equal(bar().querySelector(".gb-ws-chip")?.getAttribute("data-state"), "normal", "普通会话 chip 应为普通会话态");
+      assert.equal(bar().querySelector('[data-action="activate-connector"]')?.getAttribute("data-activated"), "true");
+
+      // 5) 普通会话下点击 chip 打开/收起列表；Esc 关闭；仍可从列表绑定工作区
+      bar().querySelector(".gb-ws-chip").click();
+      await wait(20);
+      assert.ok(picker(), "普通会话点击 chip 应弹出工作区列表");
+      assert.equal(picker()?.getAttribute("data-state"), "normal", "列表应显示普通会话态");
+      assert.ok(picker()?.querySelector(".gb-wsp-note")?.textContent.includes("普通会话"), "普通会话应附说明");
+      bar().querySelector(".gb-ws-chip").click();
+      await wait(20);
+      assert.ok(!picker(), "再次点击 chip 应收起列表");
+      bar().querySelector(".gb-ws-chip").click();
+      await wait(20);
+      pickerSearch().dispatchEvent({ type: "keydown", key: "Escape" });
+      await wait(20);
+      assert.ok(!picker(), "搜索框按 Esc 应关闭列表");
+      bar().querySelector(".gb-ws-chip").click();
+      await wait(20);
+      pickerRows().find((n) => n.getAttribute("data-project-id") === "alpha").click();
+      await wait(120);
+      assert.deepEqual(
+        bindCalls.at(-1),
+        { cid: "conn_1", path: "/app/chat-1", project: "alpha" },
+        "普通会话应可从弹出列表绑定工作区"
+      );
+      assert.equal(bar().querySelector(".gb-ws-chip")?.getAttribute("data-state"), "bound", "绑定后变为已绑定只读态");
+      assert.ok(bar().querySelector(".gb-ws-chip")?.textContent.includes("alpha"), "已绑定 chip 应显示 alpha");
+    } finally {
+      toolbarOv.destroy();
+    }
+  }
+
+  // 24C. 首页未开启对话：内联列表选择工作区 → 记为待绑定并同步后端 → 激活时直接放行；弹层尺寸上报包含列表区域
+  {
+    const doc = makeDoc();
+    globalThis.document = doc;
+    globalThis.location = { pathname: "/app", href: "https://gemini.google.com/app", origin: "https://gemini.google.com" };
+    globalThis.window = makeWindow();
+    const projects = [
+      { id: "alpha", path: "/ws/alpha", isDefault: true, tasks: [] },
+      { id: "beta", path: "/ws/beta", isDefault: false, tasks: [] },
+    ];
+    const pendingWrites = [];
+    const connectorCalls = [];
+    const boundsCalls = [];
+    let serverPending = { cid: "", project: "" };
+    const dash = () => ({
+      service: { state: "ready" },
+      enforcement: "active",
+      registry: "ready",
+      capabilities: { sessionProjects: true, sessionTickets: true, sessionModes: true },
+      connections: [{ id: "conn_1", label: "Gemini · 桌面" }],
+      projects: structuredClone(projects),
+      plugins: [],
+      policies: [],
+      pendingCount: 0,
+      activeCalls: [],
+      lastToolCall: null,
+      ownerNotes: [],
+      progressUpdates: [],
+      desktopChatPath: "/app",
+      pendingWorkspace: { ...serverPending },
+      chatSessions: [],
+    });
+    const ov = mountGeminiBridgeOverlay({
+      shadowMode: "open",
+      transport: {
+        mode: "desktop",
+        toolbarOnly: true,
+        supportsTickets: true,
+        defaultConnectorName: "Gemini Bridge",
+        reportBounds: (...args) => boundsCalls.push(args),
+        openTab: () => {},
+        getDashboard: async () => dash(),
+        getUiSettings: async () => ({ autoApproveAll: false }),
+        getGlobalPolicy: async () => ({ policy: null }),
+        listApprovals: async () => ({ items: [], nextCursor: null }),
+        listActivity: async () => ({ items: [], nextCursor: null }),
+        getSkipWebConsent: async () => false,
+        setSkipWebConsent: async () => {},
+        onSkipWebConsentChange: () => () => {},
+        setSessionProject: async () => null,
+        resetSessionProject: async () => null,
+        setPendingWorkspace: async (project, cid) => {
+          serverPending = { cid: cid || "", project: project || "" };
+          pendingWrites.push({ project: project || null, cid: cid || "" });
+          return { ...serverPending };
+        },
+        chatTicket: async () => ({ sessionToken: "ticket" }),
+        setConnector: async (name, active, cid) => {
+          connectorCalls.push({ name, active, cid });
+          if (!active) return { available: true, active: false, chatPath: "/app" };
+          if (!serverPending.project || !projects.some((p) => p.id === serverPending.project)) {
+            return { available: true, active: false, needsProject: true };
+          }
+          return { available: true, active: true, chatPath: "/app", ticketFilled: true };
+        },
+      },
+    });
+    try {
+      await wait(40);
+      ov.setToolbarLayout({ id: 1, home: true, cx: 600, top: 14, width: 480, left: 100, right: 900, above: false, motion: false });
+      await wait(20);
+      const bar = () => doc.querySelector('[data-gemini-bridge-host="bottom"]')._shadow;
+      const toolCss = bar().querySelector("style")?.textContent || "";
+      const chipStyleStart = toolCss.indexOf(".gb-ws-chip {");
+      assert.ok(
+        chipStyleStart >= 0 && /max-width:\s*none/.test(toolCss.slice(chipStyleStart, chipStyleStart + 400)),
+        "工作区 chip 不应截断名称，宽度应随工作区名称变化"
+      );
+      const toastStyleStart = toolCss.indexOf(".gb-toast {");
+      assert.ok(
+        toastStyleStart >= 0 && /position:\s*absolute/.test(toolCss.slice(toastStyleStart, toastStyleStart + 500)),
+        "控制面板提示应浮层显示，不得插入文档流把下方内容顶下去"
+      );
+      const picker = () => bar().querySelector(".gb-wsp");
+      assert.equal(bar().querySelector(".gb-ws-chip")?.getAttribute("data-state"), "unbound", "首页无待绑定工作区时应为未绑定态");
+      bar().querySelector(".gb-ws-chip").click();
+      await wait(20);
+      assert.ok(picker(), "首页点击 chip 应弹出内联列表");
+      const openBounds = boundsCalls.at(-1);
+      assert.equal(openBounds.length, 14, "弹层打开时上报应带条形区域 + 弹层区域 + 提示区域 + 基准编号");
+      assert.ok(openBounds.slice(6, 10).every((v) => v > 0), `弹层区域坐标应非零：${JSON.stringify(openBounds)}`);
+      assert.ok(openBounds.slice(10, 14).every((v) => v === 0), `无提示时提示区域应为零：${JSON.stringify(openBounds)}`);
+      bar().querySelector(".gb-wsp-list").querySelector('[data-project-id="beta"]').click();
+      await wait(60);
+      assert.deepEqual(pendingWrites.at(-1), { project: "beta", cid: "conn_1" }, "首页选择应写入待绑定工作区并同步后端");
+      assert.equal(serverPending.project, "beta", "后端待绑定状态应同步");
+      assert.equal(bar().querySelector(".gb-ws-chip")?.getAttribute("data-state"), "pending", "选择后 chip 应显示待绑定态");
+      assert.ok(bar().querySelector(".gb-ws-chip")?.textContent.includes("beta"), "待绑定 chip 应显示 beta");
+      const closedBounds = boundsCalls.at(-1);
+      assert.equal(closedBounds.length, 14, "列表收起后仍上报 14 个参数");
+      assert.ok(closedBounds.slice(6, 10).every((v) => v === 0), `列表收起后弹层区域应清零：${JSON.stringify(closedBounds)}`);
+      assert.ok(closedBounds[12] > 0 && closedBounds[13] > 0, `选择工作区后提示条应上报自身区域：${JSON.stringify(closedBounds)}`);
+      assert.ok(bar().querySelector(".gb-toolbar-toast"), "选择工作区后应在灵动岛上方浮动显示提示条");
+      assert.equal(bar().querySelector(".gb-toolbar-message"), null, "提示不应再塞进胶囊条内部");
+      // 待绑定态点击激活直接放行（门槛放行 pending，由后端校验已登记的待绑定工作区）
+      bar().querySelector('[data-action="activate-connector"]')
+        .dispatchEvent({ type: "click", isTrusted: true });
+      await wait(40);
+      assert.equal(connectorCalls.length, 1, "待绑定工作区存在时应允许激活");
+      assert.deepEqual(connectorCalls[0], { name: "Gemini Bridge", active: true, cid: "conn_1" });
+    } finally {
+      ov.destroy();
+    }
+  }
+
+  // 24B. 配置面板会话工作区区块：失效态 → 按普通会话继续 → 普通会话可再绑定 → 新工作区替换失效绑定
+  {
+    const doc = makeDoc();
+    globalThis.document = doc;
+    globalThis.location = { pathname: "/app/chat-x", href: "https://gemini.google.com/app/chat-x", origin: "https://gemini.google.com" };
+    globalThis.window = makeWindow();
+    const sessions = [{ cid: "conn_1", path: "/app/chat-x", mode: "inherit", project: "gone-ws", revision: 3 }];
+    let projects = [
+      { id: "alpha", path: "/ws/alpha", isDefault: true, tasks: [] },
+      { id: "beta", path: "/ws/beta", isDefault: false, tasks: [] },
+    ];
+    const resetCalls = [];
+    const bindCalls = [];
+    const dash = () => ({
+      service: { state: "ready" },
+      enforcement: "active",
+      registry: "ready",
+      capabilities: { sessionProjects: true, sessionModes: true, workspaceAdd: true },
+      connections: [{ id: "conn_1", label: "Gemini · 桌面" }],
+      projects: structuredClone(projects),
+      plugins: [],
+      policies: [],
+      pendingCount: 0,
+      activeCalls: [],
+      lastToolCall: null,
+      ownerNotes: [],
+      progressUpdates: [],
+      desktopChatPath: "/app/chat-x",
+      pendingWorkspace: { cid: "", project: "" },
+      chatSessions: structuredClone(sessions),
+    });
+    const ov = mountGeminiBridgeOverlay({
+      shadowMode: "open",
+      transport: {
+        mode: "desktop",
+        getDashboard: async () => dash(),
+        getUiSettings: async () => ({ autoApproveAll: false }),
+        getGlobalPolicy: async () => ({ policy: null }),
+        setGlobalPolicy: async (policy) => ({ policy }),
+        listApprovals: async () => ({ items: [], nextCursor: null }),
+        listActivity: async () => ({ items: [], nextCursor: null }),
+        resetSessionProject: async (cid, path, normal) => {
+          resetCalls.push({ cid, path, normal });
+          const row = sessions.find((s) => s.cid === cid && s.path === path);
+          if (row) {
+            row.project = normal ? "" : null;
+            row.revision += 1;
+          }
+          return row ? { ...row } : null;
+        },
+        setSessionProject: async (cid, path, project) => {
+          bindCalls.push({ cid, path, project });
+          const row = sessions.find((s) => s.cid === cid && s.path === path);
+          if (row) {
+            row.project = project;
+            row.revision += 1;
+          }
+          return row ? { ...row } : null;
+        },
+      },
+    });
+    try {
+      await wait(40);
+      ov.openDrawer("settings");
+      await wait(20);
+      const top = doc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
+      const sec = () => top.querySelector('[data-section="session-workspace"]');
+      const pickIn = (id) => sec()?.querySelectorAll('[data-action="bind-session-workspace"]')
+        .find((el) => el.getAttribute("data-project-id") === id);
+
+      // 失效态：警告 + 显示原绑定名 + 新工作区候选 + 按普通会话继续
+      assert.equal(sec()?.getAttribute("data-state"), "invalid", "绑定工作区被移除应显示已失效");
+      assert.ok(sec()?.textContent.includes("gone-ws"), "失效态应提示原绑定的工作区名");
+      assert.ok(sec()?.querySelector('[data-action="session-workspace-normal"]'), "失效态应提供按普通会话继续入口");
+      assert.ok(pickIn("beta"), "失效态应仍可选择新的工作区");
+
+      // 按普通会话继续 -> resetSessionProject(normal=true) -> 普通会话态
+      sec().querySelector('[data-action="session-workspace-normal"]').click();
+      await wait(60);
+      assert.deepEqual(resetCalls, [{ cid: "conn_1", path: "/app/chat-x", normal: true }], "按普通会话继续应写入 normal 哨兵");
+      assert.equal(sessions[0].project, "", "普通会话应以空串哨兵记录");
+      assert.equal(sec()?.getAttribute("data-state"), "normal", "写入哨兵后应显示普通会话态");
+
+      // 普通会话仍可后续绑定工作区
+      pickIn("alpha").click();
+      await wait(60);
+      assert.deepEqual(bindCalls, [{ cid: "conn_1", path: "/app/chat-x", project: "alpha" }], "普通会话应可再选择绑定工作区");
+      assert.equal(sec()?.getAttribute("data-state"), "bound", "绑定成功后应转为已绑定态");
+      assert.equal(sec()?.querySelectorAll('[data-action="bind-session-workspace"]').length, 0, "已绑定后不再展示切换候选");
+
+      // 绑定失效时可被新工作区直接替换
+      projects = [{ id: "gamma", path: "/ws/gamma", isDefault: true, tasks: [] }];
+      await ov.refresh(false);
+      await wait(40);
+      assert.equal(sec()?.getAttribute("data-state"), "invalid", "原绑定工作区被移除后再次进入失效态");
+      assert.ok(sec()?.textContent.includes("alpha"), "失效态显示原绑定名 alpha");
+      pickIn("gamma").click();
+      await wait(60);
+      assert.deepEqual(bindCalls.at(-1), { cid: "conn_1", path: "/app/chat-x", project: "gamma" }, "失效绑定可被新有效绑定替换");
+      assert.equal(sec()?.getAttribute("data-state"), "bound", "替换成功后显示已绑定 gamma");
+      assert.ok(sec()?.textContent.includes("gamma"), "区块应显示新工作区 gamma");
+    } finally {
+      ov.destroy();
+    }
+  }
+
+  globalThis.document = prevDoc;
+  globalThis.location = prevLoc;
+  globalThis.window = prevWin;
+}
+
 await import("./test_notifications.mjs");
 
-console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + session_projects + repo_update + activation_persistence + approved_status_meta + i18n_parity + file_cards_v1 + issue22_mention_filter + auto_all_skip_decouple + audit_p0_p1_p2_regressions + pair_connected_apps_guide + connector_readd_mcp_guide + context_invalidated_reload_prompt + bg_completion_notify + drive_roots_switch + progress_updates + browser_connection_settings)");
+console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + session_projects + repo_update + activation_persistence + approved_status_meta + i18n_parity + file_cards_v1 + issue22_mention_filter + auto_all_skip_decouple + audit_p0_p1_p2_regressions + pair_connected_apps_guide + connector_readd_mcp_guide + context_invalidated_reload_prompt + bg_completion_notify + drive_roots_switch + progress_updates + browser_connection_settings + perm_master_reset_session_bind)");

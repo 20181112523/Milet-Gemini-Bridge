@@ -107,6 +107,17 @@ class NoteRouting:
             ).fetchone()
             return self._note(db, row) if row else None
 
+    def delete_note(self, note_id):
+        if not isinstance(note_id, str) or not note_id.strip():
+            return False
+        with self.tx() as db:
+            db.execute("DELETE FROM note_deliveries WHERE note_id=?", (note_id,))
+            row = db.execute(
+                "DELETE FROM owner_notes WHERE id=? AND instance=? RETURNING id",
+                (note_id, self.note_instance),
+            ).fetchone()
+            return row is not None
+
     def list_notes(self, limit=10):
         cutoff = time.time() - NOTE_TTL
         with self.read_tx() as db:

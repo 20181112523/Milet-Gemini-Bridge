@@ -204,6 +204,8 @@ export const enqueueNote = (text, mode = "note", cid = "*", options = {}) =>
 
 export const cancelNote = (id) => request("notes.cancel", { id });
 
+export const deleteNote = (id) => request("notes.delete", { id });
+
 export const chatTicket = (cid, path, draftToken, lookupOnly = false) =>
   request("session.ticket", { cid, path, lookupOnly, ...(draftToken ? { draftToken } : {}) });
 
@@ -212,6 +214,16 @@ export const setSessionMode = (cid, path, mode) =>
 
 export const setSessionProject = (cid, path, project) =>
   request("session.project", { cid, path, project });
+
+export const resetSessionProject = (cid, path, normal = false) =>
+  request("session.projectReset", { cid, path, ...(normal ? { normal: true } : {}) });
+
+export async function setPendingWorkspace(project, cid = "") {
+  if (!isDesktopApp()) return null;
+  const api = await waitForDesktopApi();
+  if (typeof api.set_pending_workspace !== "function") return null;
+  return api.set_pending_workspace(project ?? null, String(cid ?? ""));
+}
 
 export const setSessionName = (number, name) => request("session.name", { number, name });
 export const setConnectionName = (cid, name) => request("connections.name", { cid, name });

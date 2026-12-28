@@ -162,6 +162,7 @@ const transport = {
   revealFileCard: (fileRef) => mock.revealPath(String(fileRef ?? ""), "acme-web"),
   enqueueNote: (text, mode = "note", cid = "*", options = {}) => mock.enqueueNote(text, mode, cid, options),
   cancelNote: (id) => mock.cancelNote(id),
+  deleteNote: (id) => mock.deleteNote(id),
   chatTicket: (cid, path, draftToken, lookupOnly = false) =>
     Promise.resolve({
       sessionToken: draftToken || "preview-token-0001",

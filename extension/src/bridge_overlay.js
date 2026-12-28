@@ -151,6 +151,10 @@ const ICON_PATHS = {
     ],
   ],
   plus: [["path", { d: "M12 5v14M5 12h14" }]],
+  search: [
+    ["circle", { cx: "11", cy: "11", r: "6.5" }],
+    ["path", { d: "M16 16l4.5 4.5" }],
+  ],
   check: [["path", { d: "M5 12.5l4.5 4.5L19 7.5" }]],
   plug: [
     ["path", { d: "M12 22v-5" }],
@@ -745,6 +749,7 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 :focus-visible { outline: 2px solid var(--cobalt); outline-offset: 2px; }
 
 .gb-stack {
+  position: relative;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -2888,6 +2893,234 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   flex: none;
 }
 
+.gb-proj-scope {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .03em;
+  color: var(--ink-muted);
+}
+
+.gb-ws-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--ink-sec);
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  max-width: none;
+}
+button.gb-ws-chip { cursor: pointer; transition: background-color .14s ease, border-color .14s ease, color .14s ease; }
+button.gb-ws-chip:hover { background: var(--bg-hover); color: var(--ink); }
+button.gb-ws-chip[data-state="unbound"] {
+  border-color: color-mix(in srgb, var(--cobalt) 55%, transparent);
+  background: color-mix(in srgb, var(--cobalt) 14%, transparent);
+  color: var(--cobalt);
+}
+button.gb-ws-chip[data-state="invalid"] {
+  border-color: color-mix(in srgb, var(--warn) 60%, transparent);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+}
+.gb-ws-chip[data-state="normal"] { color: var(--ink-muted); }
+
+.gb-swm {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.gb-swm[data-state="invalid"] {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn) 9%, var(--bg-elev));
+}
+.gb-swm[data-state="bound"] { border-color: color-mix(in srgb, var(--cobalt) 38%, var(--border)); }
+.gb-swm[data-focus="true"] { box-shadow: 0 0 0 2px color-mix(in srgb, var(--cobalt) 35%, transparent); }
+.gb-swm-head { display: flex; align-items: center; gap: 8px; }
+.gb-swm-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--ink); }
+.gb-swm-desc { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--ink-sec); }
+.gb-swm-bound-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gb-swm-bound-name { font-weight: 600; color: var(--ink); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gb-swm-lock { font-size: 10.5px; color: var(--ink-muted); }
+.gb-swm-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.gb-swm-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  max-width: 100%;
+}
+.gb-swm-pick:hover:not(:disabled) { background: var(--bg-hover); border-color: color-mix(in srgb, var(--cobalt) 55%, var(--border-strong)); }
+.gb-swm-pick[aria-pressed="true"] { border-color: var(--cobalt); }
+.gb-swm-pick:disabled { opacity: .55; cursor: default; }
+.gb-swm-pick-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gb-swm-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 9px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+}
+.gb-swm-confirm-text { font-size: 11.5px; line-height: 1.5; color: var(--ink); }
+.gb-swm-confirm-acts { display: flex; align-items: center; gap: 7px; justify-content: flex-end; }
+.gb-swm-normal-row { display: flex; justify-content: flex-start; }
+
+/* 工具栏内联工作区选择弹层：固定 5 行可视高度，支持滚轮/拖拽滚动与搜索 */
+.gb-wsp {
+  position: absolute;
+  z-index: 60;
+  width: 252px;
+  max-width: calc(100vw - 16px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow);
+  box-sizing: border-box;
+  cursor: default;
+}
+.gb-wsp[data-placement="above"] { bottom: calc(100% + 8px); }
+.gb-wsp[data-placement="below"] { top: calc(100% + 8px); }
+.gb-wsp-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 9px;
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  color: var(--ink-muted);
+  flex: 0 0 auto;
+  cursor: text;
+}
+.gb-wsp-search:focus-within { border-color: color-mix(in srgb, var(--cobalt) 55%, var(--border)); }
+.gb-wsp-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 0;
+}
+.gb-wsp-search input::placeholder { color: var(--ink-muted); }
+.gb-wsp-warn {
+  flex: 0 0 auto;
+  padding: 0 3px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--warn);
+}
+.gb-wsp-note {
+  flex: 0 0 auto;
+  padding: 0 3px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+}
+.gb-wsp-list {
+  --gb-wsp-row: 36px;
+  height: calc(var(--gb-wsp-row) * 5);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  scrollbar-width: thin;
+  touch-action: pan-y;
+  user-select: none;
+  flex: 0 0 auto;
+}
+.gb-wsp-list[data-dragging="true"] { cursor: grabbing; }
+.gb-wsp-list::-webkit-scrollbar { width: 6px; }
+.gb-wsp-list::-webkit-scrollbar-track { background: transparent; }
+.gb-wsp-list::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+.gb-wsp-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: var(--gb-wsp-row);
+  flex: 0 0 var(--gb-wsp-row);
+  padding: 0 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.gb-wsp-item:hover, .gb-wsp-item[data-active="true"] { background: var(--bg-hover); }
+.gb-wsp-item[data-current="true"] { background: color-mix(in srgb, var(--cobalt) 12%, transparent); color: var(--cobalt); }
+.gb-wsp-item:disabled { opacity: .55; cursor: default; }
+.gb-wsp-item-icon { display: inline-flex; flex: 0 0 auto; color: inherit; opacity: .82; }
+.gb-wsp-item-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gb-wsp-item-check { display: inline-flex; flex: 0 0 auto; color: var(--cobalt); }
+.gb-wsp-empty {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+.gb-wsp-foot {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border);
+}
+.gb-wsp-normal {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-sec);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.gb-wsp-normal:hover { background: var(--bg-hover); color: var(--ink); }
+
 .gb-dot {
   width: 6px;
   height: 6px;
@@ -3263,12 +3496,18 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 }
 
 .gb-toast {
+  position: absolute;
+  top: 8px;
+  left: 0;
+  right: 0;
+  z-index: 40;
   display: inline-flex;
   align-items: center;
-  align-self: center;
-  max-width: 100%;
+  width: fit-content;
+  max-width: calc(100% - 20px);
+  margin: 0 auto;
   gap: 6px;
-  padding: 7px 13px;
+  padding: 6px 12px;
   border-radius: 999px;
   background: var(--bg-elev);
   border: 1px solid var(--border-strong);
@@ -3276,14 +3515,15 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   font-size: 12px;
   font-weight: 500;
   box-shadow: var(--inner-highlight), var(--shadow);
+  pointer-events: none;
   animation: gb-enter 150ms cubic-bezier(0.2, 0.85, 0.25, 1);
 }
-.gb-toast[data-tone="ok"] {
+.gb-root .gb-toast[data-tone="ok"] {
   background: color-mix(in srgb, var(--ok) 18%, var(--bg-elev));
   border-color: color-mix(in srgb, var(--ok) 38%, var(--border-strong));
   color: var(--ok);
 }
-.gb-toast[data-tone="error"] {
+.gb-root .gb-toast[data-tone="error"] {
   background: var(--danger-solid);
   border-color: transparent;
   color: #ffffff;
@@ -3639,16 +3879,23 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   transition: background-color 0.14s ease, color 0.14s ease;
 }
 
+.gb-notes-seg-btn[aria-pressed="true"] {
+  background: var(--cobalt-soft);
+  color: var(--cobalt-ink);
+  font-weight: 640;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cobalt) 32%, transparent);
+}
+
 .gb-notes-seg-btn[aria-pressed="true"][data-mode="note"] {
   background: var(--cobalt-soft);
   color: var(--cobalt-ink);
-  font-weight: 600;
+  font-weight: 640;
 }
 
 .gb-notes-seg-btn[aria-pressed="true"][data-mode="steer"] {
   background: var(--danger-soft);
   color: var(--danger);
-  font-weight: 600;
+  font-weight: 640;
 }
 
 .gb-notes-hint {
@@ -3971,7 +4218,7 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 .gb-source { font-size:12px; font-weight:600; overflow-wrap:anywhere; unicode-bidi:plaintext; }
 @media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
   @supports (backdrop-filter: blur(1px)) {
-    .gb-root :is(.gb-drawer,.gb-approval-body,.gb-connector-picker,.gb-toast,.gb-bar-shell:not([data-liquid]) .gb-bar) {
+    .gb-root :is(.gb-drawer,.gb-approval-body,.gb-connector-picker,.gb-toast:not([data-tone]),.gb-bar-shell:not([data-liquid]) .gb-bar) {
       background:color-mix(in srgb,var(--bg) 88%,transparent);
       backdrop-filter:blur(24px) saturate(165%);
       box-shadow:inset 0 1px #ffffff35,0 10px 32px #0f19341a,0 2px 5px #0f19340a;
@@ -4006,6 +4253,14 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 .gb-perm-head { display: flex; align-items: center; gap: 6px; margin: 14px 0 8px; }
 .gb-perm-head-title { font-size: 12.5px; font-weight: 640; color: var(--ink); }
 .gb-perm-detail { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.gb-perm-detail[data-locked="true"] .gb-box { opacity: 0.66; }
+.gb-wsm-reset { flex: none; align-self: center; height: 24px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--ink-sec); font-size: 10.5px; font-weight: 540; white-space: nowrap; cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease; }
+.gb-wsm-reset:hover:not(:disabled) { background: var(--bg-elev); border-color: var(--border-strong); color: var(--ink); }
+.gb-wsm-reset:disabled { opacity: 0.42; cursor: wait; }
+.gb-switch-row[data-section="auto-master"] .gb-switch-left { align-items: flex-start; }
+.gb-switch-row[data-section="auto-master"] .gb-switch-left > .gb-icon-badge { flex: none; margin-top: 1px; }
+.gb-switch-row[data-section="auto-master"] .gb-toggle-pill { flex: none; }
+.gb-master-note { margin: -4px 0 10px; padding: 8px 12px; border-radius: 11px; border: 1px solid var(--auto-border); background: var(--auto-soft); color: var(--auto-ink); font-size: 11.5px; line-height: 1.5; }
 
 ` + STYLE_THEME_CSS;
 
@@ -4178,6 +4433,26 @@ function buildPresetPolicy(mode, connectionId, project, installedPlugins = [], w
   if (withCommand) {
     policy.command = val;
     policy.commandAllowPrefixes = [];
+  }
+  return policy;
+}
+
+// 全局默认权限转为某个工作区的策略对象（任务与插件取空表＝按 deny 处理，与后端新建工作区套用一致）
+function buildGlobalDefaultPolicy(connectionId, withCommand, defaults = {}) {
+  const pick = (v) => (v === "allow" || v === "ask" || v === "deny" ? v : "deny");
+  const policy = {
+    connectionId,
+    read: pick(defaults.read),
+    write: pick(defaults.write),
+    delete: pick(defaults.delete),
+    push: pick(defaults.push),
+    power: pick(defaults.power),
+    tasks: {},
+    plugins: {},
+  };
+  if (withCommand) {
+    policy.command = pick(defaults.command);
+    policy.commandAllowPrefixes = sanitizeCommandPrefixes(defaults.commandAllowPrefixes).slice(0, 64);
   }
   return policy;
 }
@@ -4397,6 +4672,11 @@ function isHomeUrlPath(pathname = location.pathname || "/") {
 
 function isAgentUrlPath(pathname) {
   return /^\/(?:u\/\d+\/)?agent$/.test(pathname);
+}
+
+function isBindableChatPath(pathname) {
+  // 与后端 CHAT_PATH 保持一致：/app/<chatId> 或 /agent 才可签发会话票据并绑定工作区。
+  return typeof pathname === "string" && /^\/(?:u\/\d+\/)?(?:app\/[\w-]{1,160}|agent)$/.test(pathname);
 }
 
 function hasVisibleChatTurn(doc) {
@@ -6175,6 +6455,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   let toolbarFlight = null;
   let boundsFrame = 0;
   let lastBounds = "";
+  let toolbarToastBox = null;
   let connectorVersion = 0;
   let readingConnector = false;
   const state = {
@@ -6208,6 +6489,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     nameDrafts: new Map(),
     moreSettingsOpen: false, // 每次打开设置卡片强制回到 false（默认只显示摘要）
     projectMenuOpen: false,
+    sessionWorkspaceFocus: false,
+    resetSessionProjectConfirm: false,
+    pendingActivate: null,
+    wsPickerOpen: false,
+    wsPickerQuery: "",
+    wsPickerIndex: 0,
+    wsPickerScrollTop: 0,
     islandExpanded: false, // 首页顶部灵动岛默认收拢，悬停/点击时展开
 
     noteDraft: "",
@@ -6216,11 +6504,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     noteCid: "*",
     noteSubmitting: false,
     cancellingNoteIds: new Set(),
+    deletingNoteIds: new Set(),
     sessionModeSaving: false,
     sessionProjectSaving: false,
     sessionProjectWriteVersion: 0,
     lastSyncedSessionKey: "",
     lastSyncedSessionProject: null,
+    lastSyncedPendingProject: null,
     pendingSessionProject: null,
     lastAnimatedDrawerTab: null,
     lastRenderedDrawerTab: null,
@@ -6239,6 +6529,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     globalPolicySaving: false,
     globalPolicyOpen: false,
     globalPolicyError: "",
+    // 桌面端「全放开」总开关（autoApproveAll）：全局生效；关闭时不改写任何工作区已有策略
+    autoApproveAll: false,
+    autoApproveAllLoaded: false,
+    autoApproveAllLoading: false,
+    autoApproveAllSaving: false,
+    // 正在恢复为全局默认的工作区 id
+    workspaceResetId: null,
     // 移除工作区二次确认/提交状态
     removingProjectConfirmId: null,
     removingProjectId: null,
@@ -6667,8 +6964,23 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       .gb-root .gb-bar-left {overflow:hidden}
       .gb-root .gb-brand-pill[role="button"] {cursor:pointer}
       .gb-root .gb-island-extra .gb-bar-btn-text-cap {max-width:90px}
-      .gb-toolbar-message {overflow:hidden;text-overflow:ellipsis;color:var(--danger)}
-      .gb-toolbar-message[data-tone="ok"] {color:var(--ok)}
+      .gb-toolbar-toast {
+        position: absolute; left: 0; top: 0; z-index: 30; max-width: min(320px, calc(100vw - 16px));
+        padding: 4px 11px; border-radius: 999px;
+        background: var(--bg-elev); border: 1px solid var(--border-strong); color: var(--ink);
+        font-size: 11.5px; font-weight: 550; line-height: 1.3;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        box-shadow: var(--shadow-bar); pointer-events: none;
+        animation: gb-enter 160ms cubic-bezier(0.2, 0.85, 0.25, 1);
+      }
+      .gb-root .gb-toolbar-toast[data-tone="ok"] {
+        background: color-mix(in srgb, var(--ok) 18%, var(--bg-elev));
+        border-color: color-mix(in srgb, var(--ok) 38%, var(--border-strong));
+        color: var(--ok);
+      }
+      .gb-root .gb-toolbar-toast[data-tone="error"] {
+        background: var(--danger-solid); border-color: transparent; color: #ffffff;
+      }
       @media(max-width:440px) {
         .gb-bar .gb-bar-btn-text-cap,.gb-bar-records-hint {display:none}
         .gb-root .gb-bar-right {gap:0}
@@ -6779,6 +7091,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   function setIslandExpanded(nextExpanded) {
     const val = Boolean(nextExpanded);
     if (state.islandExpanded === val) return;
+    // 工作区选择弹层打开时保持展开，避免弹层随灵动岛一起被收起。
+    if (!val && toolbarOnly && state.wsPickerOpen) return;
     state.islandExpanded = val;
     const islandMode = !cachedFound?.explicit && lastIsHomeMode;
     if (islandMode && !shuttleState.active && !hasUrgentIslandActivityNow()) {
@@ -6805,6 +7119,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (destroyed || !state.islandExpanded) return;
     islandHoverTimer = setTimeout(() => {
       if (destroyed || islandHovered || !state.islandExpanded) return;
+      if (toolbarOnly && state.wsPickerOpen) return;
       setIslandExpanded(false);
     }, 340);
   };
@@ -7051,7 +7366,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.toast = null;
       if (toolbarOnly) renderBottom();
       else renderTop();
-    }, 3000);
+    }, toolbarOnly ? 1800 : 2400);
   }
 
   function setTheme(nextTheme) {
@@ -7121,7 +7436,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function openOrToggleDrawer(tab) {
-    if (toolbarOnly) return transport.openTab(tab);
+    if (toolbarOnly) {
+      if (state.wsPickerOpen) closeWorkspacePicker(true);
+      return transport.openTab(tab);
+    }
     state.confirmDesktopAuth = null;
     if (
       !desktop &&
@@ -7583,10 +7901,24 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.activatingConnector = true;
     state.toast = null;
     renderBottom();
+    let timeoutId = null;
     try {
       const cid = state.selectedConnectionId;
-      const result = await transport.setConnector(name, active, cid);
+      const result = await Promise.race([
+        Promise.resolve(transport.setConnector(name, active, cid)),
+        new Promise((resolve) => {
+          timeoutId = setTimeout(() => resolve({ timeout: true }), 12000);
+        }),
+      ]);
+      if (timeoutId) clearTimeout(timeoutId);
+      if (result?.timeout) throw new Error(tr("overlay.toastActivateTimeout"));
       if (destroyed || version !== connectorVersion || cid !== state.selectedConnectionId) return;
+      if (active && result?.needsProject) {
+        state.pendingActivate = { name, at: Date.now(), allowUnbound: Boolean(result.projectInvalid) };
+        renderBottom();
+        openSessionWorkspaceChooser();
+        return { status: "needs_project" };
+      }
       if (!result?.available || result.active !== active) {
         throw new Error(result?.message || tr(result?.available ? "overlay.toastActivateFailed" : "overlay.toastNoEditor"));
       }
@@ -7607,6 +7939,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
       return { status: "failed" };
     } finally {
+      if (timeoutId) clearTimeout(timeoutId);
       state.activatingConnector = false;
       if (!destroyed) renderBottom();
     }
@@ -7822,6 +8155,48 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     } finally {
       state.globalPolicySaving = false;
       if (!destroyed) renderTop();
+    }
+  }
+
+  function canEditAutoApproveAll() {
+    return Boolean(
+      desktop &&
+        typeof transport.getUiSettings === "function" &&
+        typeof transport.setUiSettings === "function"
+    );
+  }
+
+  function ensureAutoApproveAll() {
+    if (!canEditAutoApproveAll() || state.autoApproveAllLoaded || state.autoApproveAllLoading) return;
+    state.autoApproveAllLoading = true;
+    Promise.resolve(transport.getUiSettings())
+      .then((loaded) => {
+        state.autoApproveAllLoading = false;
+        state.autoApproveAllLoaded = true;
+        state.autoApproveAll = Boolean(loaded?.autoApproveAll);
+        if (!destroyed && state.drawerTab === "settings") renderTop();
+      })
+      .catch(() => {
+        state.autoApproveAllLoading = false;
+        state.autoApproveAllLoaded = true;
+      });
+  }
+
+  async function setAutoApproveAll(enabled) {
+    if (!canEditAutoApproveAll() || state.autoApproveAllSaving) return;
+    state.autoApproveAllSaving = true;
+    renderTop();
+    try {
+      const saved = await transport.setUiSettings({ autoApproveAll: Boolean(enabled) });
+      state.autoApproveAllLoaded = true;
+      state.autoApproveAll = Boolean(saved?.autoApproveAll ?? enabled);
+      showToast(tr(enabled ? "overlay.masterOnToast" : "overlay.masterOffToast"), "ok");
+      await refreshAll(true, true);
+    } catch (error) {
+      showToast(tr("overlay.errSaveFailed", { msg: error?.message || tr("overlay.errUnknown") }), "error");
+    } finally {
+      state.autoApproveAllSaving = false;
+      if (!destroyed) renderAll();
     }
   }
 
@@ -8742,17 +9117,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const moving = shuttleState.active || horizontal || bottomHost.getAnimations?.().length;
       if (!moving || ts - last >= 32) {
         last = ts;
-        const rect = bottomRoot.querySelector(".gb-bar")?.getBoundingClientRect();
-        const dot = bottomRoot.querySelector(".gb-dot")?.getBoundingClientRect();
-        if (rect && rect.width > 0) {
-          const values = [rect.left, rect.top, rect.width, rect.height,
-            dot?.width ? dot.left + dot.width / 2 : rect.left + rect.width / 2].map(Math.round);
-          const key = [toolbarLayout.id, ...values].join(",");
-          if (lastBounds !== key) {
-            lastBounds = key;
-            transport.reportBounds(toolbarLayout.id, ...values);
-          }
-        }
+        reportToolbarBoundsNow();
       }
       if (moving) boundsFrame = requestAnimationFrame(sample);
     };
@@ -9169,6 +9534,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.selectedProjectId = "";
       state.lastSyncedSessionKey = "";
       state.lastSyncedSessionProject = null;
+      state.lastSyncedPendingProject = null;
       state.policyDraft = null;
       state.policyBaseline = null;
       state.policyRevision = 0;
@@ -9178,42 +9544,63 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const curPath = currentChatPath();
     const curSess = currentChatSession(dash);
     const sessionKey = `${state.selectedConnectionId}\0${curPath}`;
-    const serverSessionProject =
-      curSess?.project && dash.projects.some((p) => p.id === curSess.project)
-        ? curSess.project
-        : null;
+    const ids = new Set(dash.projects.map((p) => p.id));
+    const serverSessionProject = curSess?.project ?? null;
+    const serverProjectValid = Boolean(
+      typeof serverSessionProject === "string" && serverSessionProject && ids.has(serverSessionProject)
+    );
     const sessionChanged = sessionKey !== state.lastSyncedSessionKey;
     const serverBindingChanged = Boolean(curSess) && serverSessionProject !== state.lastSyncedSessionProject;
+    const rawPendingProject =
+      desktop &&
+      dash.pendingWorkspace &&
+      dash.pendingWorkspace.cid === state.selectedConnectionId &&
+      ids.has(dash.pendingWorkspace.project)
+        ? dash.pendingWorkspace.project
+        : null;
+    const dashPendingProject = rawPendingProject && !curSess?.project ? rawPendingProject : null;
+    if (desktop && rawPendingProject && curSess?.project) {
+      syncPendingWorkspace(null, state.selectedConnectionId);
+    }
+    const pendingProjectChanged = dashPendingProject !== state.lastSyncedPendingProject;
+    state.lastSyncedPendingProject = dashPendingProject;
+    if (desktop && dashPendingProject && !state.pendingSessionProject) {
+      state.pendingSessionProject = {
+        cid: state.selectedConnectionId,
+        path: curPath,
+        project: dashPendingProject,
+        autoTried: "",
+        fromServer: true,
+      };
+    } else if (desktop && !dashPendingProject && state.pendingSessionProject?.fromServer) {
+      state.pendingSessionProject = null;
+    }
     const pending = state.pendingSessionProject;
     if (pending && (pending.path !== curPath || pending.cid !== state.selectedConnectionId)) {
       const keepPendingFromHome =
         pending.cid === state.selectedConnectionId &&
         isHomeUrlPath(pending.path) &&
         !isHomeUrlPath(curPath) &&
-        Boolean(pendingHomeTicket) &&
-        pendingHomeTicket.cid === state.selectedConnectionId;
+        (desktop || (Boolean(pendingHomeTicket) && pendingHomeTicket.cid === state.selectedConnectionId));
       state.pendingSessionProject = keepPendingFromHome ? { ...pending, path: curPath } : null;
     }
-    if (sessionChanged || serverBindingChanged) {
+    if (sessionChanged || serverBindingChanged || pendingProjectChanged) {
       state.lastSyncedSessionKey = sessionKey;
       state.lastSyncedSessionProject = serverSessionProject;
-      if (state.pendingSessionProject?.project === serverSessionProject) {
+      if (state.pendingSessionProject?.project && state.pendingSessionProject.project === serverSessionProject) {
         state.pendingSessionProject = null;
       }
-      const validPendingProj =
-        state.pendingSessionProject?.project &&
-        dash.projects.some((p) => p.id === state.pendingSessionProject.project)
-          ? state.pendingSessionProject.project
-          : null;
-      state.selectedProjectId =
-        validPendingProj ||
-        serverSessionProject ||
-        (dash.projects.find((p) => p.isDefault) ?? dash.projects[0]).id;
-      forceReset = true;
+      // A valid binding is locked: discard any stale pending choice that would try to override it.
+      if (curSess?.project && serverProjectValid && state.pendingSessionProject &&
+          state.pendingSessionProject.project !== curSess.project) {
+        state.pendingSessionProject = null;
+        if (desktop) syncPendingWorkspace(null, state.selectedConnectionId);
+      }
     }
-    if (!dash.projects.some((p) => p.id === state.selectedProjectId)) {
-      const def = dash.projects.find((p) => p.isDefault) ?? dash.projects[0];
-      state.selectedProjectId = def.id;
+    // The policy target is independent of the chat binding: only reset when missing/invalid.
+    if (!ids.has(state.selectedProjectId)) {
+      state.selectedProjectId = (dash.projects.find((p) => p.isDefault) ?? dash.projects[0]).id;
+      forceReset = true;
     }
     const project = dash.projects.find((p) => p.id === state.selectedProjectId);
     const installedPlugins = Array.isArray(dash.plugins) ? dash.plugins : [];
@@ -9311,7 +9698,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         : state.noteCid || "*";
       const opts = useSessionScope ? { sessionPath: curPath, scope: "session" } : { scope: "global" };
       await transport.enqueueNote(text, "note", targetCid, opts);
-      if (!isQuick) state.noteDraft = "";
+      if (!isQuick) {
+        state.noteDraft = "";
+        const liveInput = topRoot.querySelector('[data-gb-note-input="1"]');
+        if (liveInput && typeof liveInput.value === "string") {
+          liveInput.value = "";
+        }
+      }
       showToast(
         useSessionScope
           ? tr("overlay.toastNoteSessionQueued")
@@ -9345,6 +9738,22 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
   }
 
+  async function submitDeleteNote(noteId) {
+    if (!noteId || state.deletingNoteIds.has(noteId) || typeof transport.deleteNote !== "function") return;
+    state.deletingNoteIds.add(noteId);
+    renderTop();
+    try {
+      await transport.deleteNote(noteId);
+      showToast(tr("overlay.toastNoteDeleted"), "ok");
+      await refreshAll(false, true);
+    } catch (error) {
+      showToast(error?.message || tr("overlay.errDeleteNoteFailed"), "error");
+    } finally {
+      state.deletingNoteIds.delete(noteId);
+      renderAll();
+    }
+  }
+
   function currentChatPath(dash = state.dashboard) {
     return desktop ? dash?.desktopChatPath || "/" : location.pathname || "/";
   }
@@ -9358,6 +9767,180 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     // 不同连接的私人助理都使用同一个路由，不能只凭路径套用另一连接的项目或模式。
     if (desktop || session || isAgentUrlPath(curPath)) return session || null;
     return list.find((s) => s.path === curPath) || null;
+  }
+
+  function sessionWorkspaceState(dash = state.dashboard) {
+    const projects = dash?.projects ?? [];
+    const ids = new Set(projects.map((p) => p.id));
+    const path = currentChatPath(dash);
+    const sess = currentChatSession(dash);
+    if (!projects.length) return { kind: "none", project: null, name: "" };
+    const cid = state.selectedConnectionId || dash?.connections?.[0]?.id || "";
+    const pending = state.pendingSessionProject;
+    const hasPendingHere = Boolean(
+      pending?.project && ids.has(pending.project) &&
+      pending.cid === cid &&
+      (isHomeUrlPath(path) ? isHomeUrlPath(pending.path) : pending.path === path)
+    );
+    if (!sess && hasPendingHere) return { kind: "pending", project: pending.project, name: pending.project };
+    if (isHomeUrlPath(path) && !sess) {
+      const serverPending =
+        dash?.pendingWorkspace && dash.pendingWorkspace.cid === state.selectedConnectionId &&
+        ids.has(dash.pendingWorkspace.project)
+          ? dash.pendingWorkspace.project
+          : null;
+      if (serverPending) return { kind: "pending", project: serverPending, name: serverPending };
+      return { kind: "unbound", project: null, name: "" };
+    }
+    const raw = sess?.project;
+    if (raw === "") return { kind: "normal", project: null, name: "" };
+    if (typeof raw === "string" && raw && ids.has(raw)) return { kind: "bound", project: raw, name: raw };
+    if (typeof raw === "string" && raw) return { kind: "invalid", project: raw, name: raw };
+    return { kind: "unbound", project: null, name: "" };
+  }
+
+  function needsWorkspaceForActivation(dash = state.dashboard) {
+    if (!toolbarOnly) return null;
+    const ws = sessionWorkspaceState(dash);
+    return ws.kind === "unbound" || ws.kind === "invalid" ? ws : null;
+  }
+
+  function closeWorkspacePicker(rerender = true) {
+    if (!state.wsPickerOpen) return;
+    state.wsPickerOpen = false;
+    state.wsPickerQuery = "";
+    state.wsPickerIndex = 0;
+    state.wsPickerScrollTop = 0;
+    if (rerender && !destroyed) renderBottom();
+    // 关闭弹层后光标已不在灵动岛上（如点击外部失焦）时，恢复正常悬停收起。
+    if (toolbarOnly && !destroyed && state.islandExpanded && !islandHovered) {
+      clearTimeout(islandHoverTimer);
+      islandHoverTimer = setTimeout(() => {
+        if (destroyed || islandHovered || state.wsPickerOpen || !state.islandExpanded) return;
+        setIslandExpanded(false);
+      }, 200);
+    }
+  }
+
+  function openWorkspacePicker() {
+    if (!toolbarOnly) return;
+    state.wsPickerOpen = true;
+    state.wsPickerQuery = "";
+    state.wsPickerIndex = 0;
+    state.wsPickerScrollTop = 0;
+    renderBottom();
+    focusWorkspacePickerInput();
+  }
+
+  function chooseWorkspaceFromPicker(projectId) {
+    if (state.sessionProjectSaving) return;
+    const ws = sessionWorkspaceState(state.dashboard);
+    if (
+      (ws.kind === "bound" || ws.kind === "pending") &&
+      ws.project === projectId
+    ) {
+      closeWorkspacePicker();
+      return;
+    }
+    state.wsPickerOpen = false;
+    state.wsPickerQuery = "";
+    state.wsPickerIndex = 0;
+    state.wsPickerScrollTop = 0;
+    submitSessionProject(projectId);
+  }
+
+  function continueAsNormalFromPicker() {
+    if (state.sessionProjectSaving) return;
+    state.wsPickerOpen = false;
+    state.wsPickerQuery = "";
+    state.wsPickerIndex = 0;
+    state.wsPickerScrollTop = 0;
+    resetSessionWorkspace(true);
+  }
+
+  function focusWorkspacePickerInput() {
+    if (!state.wsPickerOpen) return;
+    const input = bottomRoot.querySelector(".gb-wsp-search input");
+    if (!input) return;
+    try {
+      input.focus?.();
+    } catch {
+      // ignore focus failures (window may still be activating)
+    }
+  }
+
+  function openSessionWorkspaceChooser() {
+    if (toolbarOnly) {
+      openWorkspacePicker();
+      return;
+    }
+    if (desktop && typeof transport.openTab === "function") {
+      transport.openTab("session-workspace");
+      return;
+    }
+    state.sessionWorkspaceFocus = true;
+    state.drawerTab = state.drawerTab || "settings";
+    renderAll();
+  }
+
+  function maybeContinuePendingActivation() {
+    const pending = state.pendingActivate;
+    if (!toolbarOnly || !pending) return;
+    if (Date.now() - (pending.at || 0) > 90000) {
+      state.pendingActivate = null;
+      return;
+    }
+    if (state.activatingConnector || state.sessionProjectSaving) return;
+    const ws = sessionWorkspaceState(state.dashboard);
+    const ready =
+      ws.kind === "bound" || ws.kind === "pending" || ws.kind === "none" || ws.kind === "normal" ||
+      (ws.kind === "unbound" && Boolean(pending.allowUnbound));
+    if (!ready) return;
+    state.pendingActivate = null;
+    updateDesktopConnector(pending.name || effectiveConnectorName(), true);
+  }
+
+  function selectPolicyProject(projectId) {
+    const dash = state.dashboard;
+    if (!projectId || !dash?.projects?.some((p) => p.id === projectId)) return;
+    const changed = projectId !== state.selectedProjectId;
+    state.projectMenuOpen = false;
+    state.removingProjectConfirmId = null;
+    if (changed) {
+      state.selectedProjectId = projectId;
+      state.policyDirty = false;
+      syncPolicySelection(true);
+    }
+    renderAll();
+  }
+
+  function syncPendingWorkspace(projectId, cid = state.selectedConnectionId) {
+    if (!desktop || typeof transport.setPendingWorkspace !== "function") return;
+    Promise.resolve(transport.setPendingWorkspace(projectId || null, cid || "")).catch(() => {});
+  }
+
+  function maybeAutoBindPendingSession(dash) {
+    if (!desktop || state.sessionProjectSaving) return;
+    const pending = state.pendingSessionProject;
+    if (!pending?.project) return;
+    const curPath = currentChatPath();
+    const key = `${pending.cid}\0${curPath}`;
+    if (pending.autoTried === key) return;
+    const curSess = currentChatSession(dash);
+    if ((!curSess && !isBindableChatPath(curPath)) || !sessionBindingSupported(dash)) return;
+    const ids = new Set((dash?.projects ?? []).map((p) => p.id));
+    if (
+      curSess &&
+      (curSess.project === pending.project || curSess.project === "" ||
+        (curSess.project && ids.has(curSess.project)))
+    ) {
+      // Already bound or explicitly normal: a pending selection must never override it.
+      state.pendingSessionProject = null;
+      syncPendingWorkspace(null, pending.cid);
+      return;
+    }
+    pending.autoTried = key;
+    submitSessionProject(pending.project);
   }
 
   async function submitSessionMode(mode) {
@@ -9385,9 +9968,18 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
   }
 
+  function sessionBindingSupported(dash = state.dashboard) {
+    return Boolean(
+      state.selectedConnectionId &&
+        dash?.capabilities?.sessionProjects &&
+        typeof transport.setSessionProject === "function"
+    );
+  }
+
   function canBindSessionProject() {
-    return Boolean((!desktop || currentChatSession()) && state.selectedConnectionId && state.dashboard?.capabilities?.sessionProjects &&
-      typeof transport.setSessionProject === "function");
+    return Boolean(
+      sessionBindingSupported() && (!desktop || currentChatSession() || isBindableChatPath(currentChatPath()))
+    );
   }
 
   function rememberSessionProject(updated) {
@@ -9402,6 +9994,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   async function submitSessionProject(projectId) {
     if (state.sessionProjectSaving) return;
     const dash = state.dashboard;
+    if (!dash) return;
     const cid = state.selectedConnectionId;
     const curPath = currentChatPath();
     const targetProject = projectId || null;
@@ -9411,23 +10004,45 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const draftPath = home && pendingHomeTicket?.cid === cid ? homeDraftKey : null;
     const curSess = currentChatSession(dash);
     const canBind = canBindSessionProject();
-    if (!canBind || (!curSess && !draftPath)) {
-      if (canBind) {
-        state.pendingSessionProject = targetProject
-          ? { cid, path: curPath, project: targetProject }
-          : null;
+    if (!canBind) {
+      if (!sessionBindingSupported(dash)) {
+        // Browser extension without session-binding support keeps the legacy local switch.
+        const nextProj = targetProject || fallbackDefaultId();
+        if (nextProj) state.selectedProjectId = nextProj;
+        syncPolicySelection(true);
+        renderAll();
+        return;
       }
-      const nextProj = targetProject || fallbackDefaultId();
-      if (nextProj) state.selectedProjectId = nextProj;
-      syncPolicySelection(true);
+      // 当前还没有可绑定的会话：先记下待绑定工作区，等新对话打开后自动绑定
+      state.pendingSessionProject = targetProject
+        ? { cid, path: curPath, project: targetProject, autoTried: "" }
+        : null;
+      syncPendingWorkspace(targetProject, cid);
+      if (targetProject) {
+        showToast(
+          tr(desktop && home ? "overlay.toastWorkspacePendingNoChat" : "overlay.toastSessionProjectPending", {
+            name: targetProject,
+          }),
+          "info"
+        );
+      }
+      renderAll();
+      return;
+    }
+    if (!curSess && !draftPath && !(desktop && isBindableChatPath(curPath))) {
+      state.pendingSessionProject = targetProject
+        ? { cid, path: curPath, project: targetProject, autoTried: "" }
+        : null;
+      syncPendingWorkspace(targetProject, cid);
+      if (targetProject) {
+        showToast(tr("overlay.toastSessionProjectPending", { name: targetProject }), "info");
+      }
       renderAll();
       return;
     }
     if (curSess && (curSess.project || null) === targetProject) {
       state.pendingSessionProject = null;
-      const nextProj = targetProject || fallbackDefaultId();
-      if (nextProj) state.selectedProjectId = nextProj;
-      syncPolicySelection(true);
+      syncPendingWorkspace(null, cid);
       renderAll();
       return;
     }
@@ -9435,6 +10050,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.sessionProjectSaving = true;
     renderAll();
     try {
+      if (desktop && !curSess && !draftPath && isBindableChatPath(curPath) && typeof transport.chatTicket === "function") {
+        // 桌面端：新对话首次切换工作区时还没有会话票据行，先按当前路径签发会话，避免后端无行可绑定。
+        await transport.chatTicket(sessCid, curPath, null, false);
+      }
       const updated = await transport.setSessionProject(sessCid, draftPath || curPath, targetProject);
       rememberSessionProject(updated);
       if (!destroyed && currentChatPath() === curPath && state.selectedConnectionId === cid) {
@@ -9444,22 +10063,76 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             : null;
         } else {
           state.pendingSessionProject = null;
+          syncPendingWorkspace(null, cid);
           if (!updated && curSess) {
             curSess.project = targetProject;
           }
         }
-        const nextProj = targetProject || fallbackDefaultId();
-        if (nextProj) state.selectedProjectId = nextProj;
-        syncPolicySelection(true);
         showToast(
           targetProject
             ? tr("overlay.toastSessionProjectSet", { name: targetProject })
             : tr("overlay.toastSessionProjectUnbound"),
           "ok"
         );
+        if (state.sessionWorkspaceFocus) {
+          state.sessionWorkspaceFocus = false;
+          transport.closeDrawer?.();
+        }
       }
     } catch (error) {
       if (!destroyed) showToast(error?.message || tr("overlay.errSessionProjectFailed"), "error");
+    } finally {
+      state.sessionProjectSaving = false;
+      if (!destroyed) {
+        renderAll();
+        refreshAll(false, true);
+      }
+    }
+  }
+
+  async function resetSessionWorkspace(normal = false) {
+    if (state.sessionProjectSaving) return;
+    const dash = state.dashboard;
+    const cid = state.selectedConnectionId;
+    const curPath = currentChatPath();
+    const curSess = currentChatSession(dash);
+    const sessCid = curSess?.cid || cid;
+    state.sessionProjectSaving = true;
+    state.resetSessionProjectConfirm = false;
+    renderAll();
+    try {
+      if (desktop && isHomeUrlPath(curPath)) {
+        state.pendingSessionProject = null;
+        syncPendingWorkspace(null, cid);
+      } else {
+        if (typeof transport.resetSessionProject !== "function") {
+          throw new Error(tr("overlay.errSessionProjectResetFailed"));
+        }
+        let updated = null;
+        if (sessCid) {
+          try {
+            updated = await transport.resetSessionProject(sessCid, curPath, Boolean(normal));
+          } catch (error) {
+            if (!(desktop && !curSess && error?.code === "not_found")) throw error;
+          }
+        }
+        rememberSessionProject(updated);
+        if (!updated && curSess) curSess.project = normal ? "" : null;
+        state.pendingSessionProject = null;
+        syncPendingWorkspace(null, cid);
+      }
+      showToast(
+        normal && !(desktop && isHomeUrlPath(curPath))
+          ? tr("overlay.toastSessionWorkspaceNormal")
+          : tr("overlay.toastSessionProjectReset"),
+        "ok"
+      );
+      if (normal && state.sessionWorkspaceFocus) {
+        state.sessionWorkspaceFocus = false;
+        transport.closeDrawer?.();
+      }
+    } catch (error) {
+      if (!destroyed) showToast(error?.message || tr("overlay.errSessionProjectResetFailed"), "error");
     } finally {
       state.sessionProjectSaving = false;
       if (!destroyed) {
@@ -9505,10 +10178,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   async function applyApproveMode() {
     const dash = state.dashboard;
-    if (!dash || !state.selectedProjectId) return;
-    if (desktop && typeof transport.setUiSettings === "function") {
-      Promise.resolve(transport.setUiSettings({ autoApproveAll: false })).catch(() => {});
-    }
+    if (!dash || !state.selectedProjectId || state.autoApproveAll) return;
     const project = dash.projects.find((p) => p.id === state.selectedProjectId);
     const installedPlugins = Array.isArray(dash.plugins) ? dash.plugins : [];
     const withCommand = supportsCommandPolicy(dash, state.policyDraft);
@@ -9525,9 +10195,47 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
   }
 
+  async function restoreWorkspaceGlobalDefault(projectId) {
+    const dash = state.dashboard;
+    if (!dash || !projectId || !state.globalPolicy || state.autoApproveAll) return;
+    if (state.workspaceResetId || state.policySaveState === "saving") return;
+    const project = dash.projects.find((p) => p.id === projectId);
+    if (!project) return;
+    const cid = state.selectedConnectionId;
+    const row = (dash.policies || []).find(
+      (entry) => entry.projectId === projectId && entry.policy?.connectionId === cid
+    );
+    const withCommand = supportsCommandPolicy(dash, row?.policy);
+    const nextPolicy = buildGlobalDefaultPolicy(cid, withCommand, state.globalPolicy);
+    state.workspaceResetId = projectId;
+    renderTop();
+    try {
+      const saved = await transport.saveProjectPolicy(projectId, nextPolicy, row?.revision ?? 0);
+      if (projectId === state.selectedProjectId) {
+        state.policyRevision = saved?.revision ?? state.policyRevision + 1;
+        state.policyBaseline = JSON.stringify(saved?.policy ?? nextPolicy);
+        state.policyDraft = JSON.parse(state.policyBaseline);
+        state.policyDirty = false;
+        state.policySaveState = "saved";
+      }
+      showToast(tr("overlay.toastWorkspaceResetDefault", { name: projectId }), "ok");
+      await refreshAll(true, true);
+    } catch (error) {
+      showToast(
+        error?.code === "revision_conflict"
+          ? tr("overlay.errPolicyConflict")
+          : tr("overlay.errSaveFailed", { msg: error?.message || tr("overlay.errUnknown") }),
+        "error"
+      );
+    } finally {
+      state.workspaceResetId = null;
+      if (!destroyed) renderAll();
+    }
+  }
+
   async function executeRiskConfirm() {
     const req = state.riskConfirm;
-    if (!req || !req.checked) return;
+    if (!req || (req.kind !== "approve_overwrite" && !req.checked)) return;
     state.riskConfirm = null;
 
     if (req.kind === "skip_web") {
@@ -9536,19 +10244,21 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       return;
     }
 
+    if (req.kind === "auto_master") {
+      await setAutoApproveAll(true);
+      renderAll();
+      return;
+    }
+
+    if (req.kind === "approve_overwrite") {
+      await applyApproveMode();
+      renderAll();
+      return;
+    }
+
     if (req.kind === "auto_all") {
       const dash = state.dashboard;
-      if (!dash || !state.selectedProjectId) return;
-      if (desktop && typeof transport.setUiSettings === "function") {
-        try {
-          await transport.setUiSettings({ autoApproveAll: true });
-          await refreshAll(true, true);
-        } catch (error) {
-          showToast(error?.message || tr("overlay.errSaveFailed", { msg: "" }), "error");
-        }
-        renderAll();
-        return;
-      }
+      if (!dash || !state.selectedProjectId || state.autoApproveAll) return;
       const project = dash.projects.find((p) => p.id === state.selectedProjectId);
       const installedPlugins = Array.isArray(dash.plugins) ? dash.plugins : [];
       const withCommand = supportsCommandPolicy(dash, state.policyDraft);
@@ -9940,32 +10650,31 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   function renderRiskConfirmBox() {
     const req = state.riskConfirm;
     const isLocalAll = req.kind === "auto_all";
+    const isMaster = req.kind === "auto_master";
+    const isOverwrite = req.kind === "approve_overwrite";
+    const isChromeRisk = isLocalAll || isMaster || isOverwrite;
+    const titleKey = isMaster
+      ? "overlay.riskTitleAutoMaster"
+      : isOverwrite
+        ? "overlay.confirmOverwriteTitle"
+        : isLocalAll
+          ? "overlay.riskTitleAutoAll"
+          : "overlay.riskTitleSkipWeb";
+    const promptKey = isMaster
+      ? "overlay.riskPromptAutoMaster"
+      : isOverwrite
+        ? "overlay.confirmOverwritePrompt"
+        : isLocalAll
+          ? desktop ? "overlay.riskPromptLocalDesktop" : "overlay.riskPromptLocal"
+          : "overlay.riskPromptCloud";
     const box = el("div", { class: "gb-risk-confirm", role: "alertdialog", "aria-label": tr("overlay.riskConfirmAria") });
     box.append(
       el("div", { class: "gb-risk-head" }, [
         el("span", { class: "gb-icon-badge", "data-tone": "danger" }, [svgIcon("alert", 14)]),
-        el("h4", {
-          class: "gb-risk-title",
-          text: isLocalAll ? tr("overlay.riskTitleAutoAll") : tr("overlay.riskTitleSkipWeb"),
-        }),
+        el("h4", { class: "gb-risk-title", text: tr(titleKey) }),
       ]),
-      el("p", {
-        class: "gb-risk-msg",
-        text: isLocalAll
-          ? tr(desktop ? "overlay.riskPromptLocalDesktop" : "overlay.riskPromptLocal")
-          : tr("overlay.riskPromptCloud"),
-      }),
-      ...(isLocalAll ? [] : buildSkipWebPolicyBlocks())
-    );
-
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.checked = Boolean(req.checked);
-
-    const checkLabel = el(
-      "label",
-      { class: "gb-risk-check", "data-checked": String(Boolean(req.checked)) },
-      [checkbox, el("span", { text: tr("overlay.riskCheckText") })]
+      el("p", { class: "gb-risk-msg", text: tr(promptKey) }),
+      ...(isChromeRisk ? [] : buildSkipWebPolicyBlocks())
     );
 
     const cancelBtn = el("button", { type: "button", class: "gb-btn-ghost", text: tr("overlay.cancel") });
@@ -9977,19 +10686,172 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const confirmBtn = el("button", {
       type: "button",
       class: "gb-btn-danger-solid",
-      disabled: !req.checked,
+      disabled: !isOverwrite && !req.checked,
       text: tr("overlay.confirm"),
     });
     confirmBtn.addEventListener("click", () => executeRiskConfirm());
 
-    checkbox.addEventListener("change", () => {
-      req.checked = checkbox.checked;
-      checkLabel.setAttribute("data-checked", String(req.checked));
-      confirmBtn.disabled = !req.checked;
-    });
+    if (!isOverwrite) {
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = Boolean(req.checked);
+      const checkLabel = el(
+        "label",
+        { class: "gb-risk-check", "data-checked": String(Boolean(req.checked)) },
+        [checkbox, el("span", { text: tr("overlay.riskCheckText") })]
+      );
+      checkbox.addEventListener("change", () => {
+        req.checked = checkbox.checked;
+        checkLabel.setAttribute("data-checked", String(req.checked));
+        confirmBtn.disabled = !req.checked;
+      });
+      box.append(checkLabel);
+    }
 
-    box.append(checkLabel, el("div", { class: "gb-risk-foot" }, [cancelBtn, confirmBtn]));
+    box.append(el("div", { class: "gb-risk-foot" }, [cancelBtn, confirmBtn]));
     return box;
+  }
+
+  function renderSessionWorkspaceSection(dash) {
+    const projects = dash.projects ?? [];
+    const ws = sessionWorkspaceState(dash);
+    if (ws.kind === "none") return null;
+    if (!projects.length && ws.kind !== "invalid") return null;
+    const home = isHomeUrlPath(currentChatPath());
+    const locked = ws.kind === "bound";
+    const section = el("section", {
+      class: "gb-swm",
+      "data-section": "session-workspace",
+      "data-state": ws.kind,
+      "data-focus": state.sessionWorkspaceFocus ? "true" : null,
+    });
+    const badgeKey = {
+      unbound: "overlay.sessionWsBadgeUnbound",
+      bound: "overlay.sessionWsBadgeBound",
+      pending: "overlay.sessionWsBadgePending",
+      invalid: "overlay.sessionWsBadgeInvalid",
+      normal: "overlay.sessionWsBadgeNormal",
+    }[ws.kind] || "overlay.sessionWsBadgeUnbound";
+    section.append(
+      el("div", { class: "gb-swm-head" }, [
+        el("h4", { class: "gb-swm-title", text: tr("overlay.sessionWsTitle") }),
+        el("span", {
+          class: "gb-chip",
+          "data-tone": ws.kind === "invalid" ? "danger" : ws.kind === "bound" ? "cobalt" : null,
+          text: tr(badgeKey),
+        }),
+      ])
+    );
+    const descKey =
+      ws.kind === "bound" ? "overlay.sessionWsDescBound"
+        : ws.kind === "invalid" ? "overlay.sessionWsDescInvalid"
+          : ws.kind === "normal" ? "overlay.sessionWsDescNormal"
+            : (home || ws.kind === "pending") ? "overlay.sessionWsDescLockedHome"
+              : "overlay.sessionWsDescUnbound";
+    section.append(
+      el("p", {
+        class: "gb-swm-desc",
+        text: tr(descKey, { name: ws.name }),
+      })
+    );
+
+    if (locked) {
+      if (state.resetSessionProjectConfirm) {
+        const confirmBtn = el("button", {
+          type: "button",
+          class: "gb-btn-danger-solid",
+          "data-action": "confirm-reset-session-project",
+          disabled: Boolean(state.sessionProjectSaving),
+          text: tr("overlay.sessionWsResetConfirm"),
+        });
+        confirmBtn.addEventListener("click", () => {
+          if (state.sessionProjectSaving) return;
+          resetSessionWorkspace(false);
+        });
+        const cancelBtn = el("button", {
+          type: "button",
+          class: "gb-btn-ghost",
+          "data-action": "cancel-reset-session-project",
+          disabled: Boolean(state.sessionProjectSaving),
+          text: tr("overlay.sessionWsResetCancel"),
+        });
+        cancelBtn.addEventListener("click", () => {
+          state.resetSessionProjectConfirm = false;
+          renderTop();
+        });
+        section.append(
+          el("div", { class: "gb-swm-confirm" }, [
+            el("span", { class: "gb-swm-confirm-text", text: tr("overlay.sessionWsResetTitle") }),
+            el("div", { class: "gb-swm-confirm-acts" }, [confirmBtn, cancelBtn]),
+          ])
+        );
+      } else {
+        const resetBtn = el("button", {
+          type: "button",
+          class: "gb-link-btn",
+          "data-action": "reset-session-project",
+          disabled: Boolean(state.sessionProjectSaving),
+          title: tr("overlay.sessionWsResetTitle"),
+          text: tr("overlay.sessionWsResetBtn"),
+        });
+        resetBtn.addEventListener("click", () => {
+          state.resetSessionProjectConfirm = true;
+          renderTop();
+        });
+        section.append(
+          el("div", { class: "gb-swm-bound-row" }, [
+            el("span", { class: "gb-swm-bound-name", text: ws.name }),
+            el("span", { class: "gb-swm-lock", text: tr("overlay.sessionWsLockedNote") }),
+            el("span", { class: "gb-wsm-spacer" }),
+            resetBtn,
+          ])
+        );
+      }
+      return section;
+    }
+
+    if (projects.length) {
+      const list = el("div", { class: "gb-swm-list", role: "group", "aria-label": tr("overlay.sessionWsTitle") });
+      for (const p of projects) {
+        const isPending = ws.kind === "pending" && ws.project === p.id;
+        const pick = el("button", {
+          type: "button",
+          class: "gb-swm-pick",
+          "data-action": "bind-session-workspace",
+          "data-project-id": p.id,
+          "aria-pressed": String(isPending),
+          disabled: Boolean(state.sessionProjectSaving),
+          "aria-label": tr("overlay.sessionWsPickAria", { name: p.id }),
+          title: p.path || p.id,
+        }, [
+          el("span", { class: "gb-swm-pick-name", text: p.id }),
+          isPending ? el("span", { class: "gb-chip", "data-tone": "cobalt", text: tr("overlay.sessionWsBadgePending") }) : null,
+          p.isDefault ? el("span", { class: "gb-proj-default", text: tr("overlay.defaultBadge") }) : null,
+        ]);
+        pick.addEventListener("click", () => {
+          if (state.sessionProjectSaving) return;
+          state.resetSessionProjectConfirm = false;
+          submitSessionProject(p.id);
+        });
+        list.append(pick);
+      }
+      section.append(list);
+    }
+    if (ws.kind === "invalid") {
+      const normalBtn = el("button", {
+        type: "button",
+        class: "gb-link-btn",
+        "data-action": "session-workspace-normal",
+        disabled: Boolean(state.sessionProjectSaving),
+        text: tr("overlay.sessionWsNormalBtn"),
+      });
+      normalBtn.addEventListener("click", () => {
+        if (state.sessionProjectSaving) return;
+        resetSessionWorkspace(true);
+      });
+      section.append(el("div", { class: "gb-swm-normal-row" }, [normalBtn]));
+    }
+    return section;
   }
 
   function renderWorkspaceSection(dash, { allowAdd, allowRemove }) {
@@ -10010,7 +10872,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         class: "gb-wsm-add",
         "data-action": "open-workspace-add",
         "aria-label": tr("overlay.addWorkspaceBtn"),
-      }, [svgIcon("plus", 12), el("span", { text: tr("overlay.addWorkspaceBtn") })]);
+      }, [el("span", { text: tr("overlay.addWorkspaceBtn") })]);
       addBtn.addEventListener("click", () => openWorkspaceAddForm());
       head.append(addBtn);
     }
@@ -10022,7 +10884,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const list = el("div", { class: "gb-wsm-list", role: "radiogroup", "aria-label": tr("overlay.wsmListAria") });
     for (const p of projects) {
       const selected = p.id === state.selectedProjectId;
-      const boundToSession = Boolean(curSess?.project && curSess.project === p.id);
       const confirmingThis = Boolean(allowRemove) && state.removingProjectConfirmId === p.id;
       const busyRemovingThis = state.removingProjectId === p.id;
       // 当前选中的工作区优先用草稿摘要，未保存的改动也能即时反映在卡片上
@@ -10055,7 +10916,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         el("span", { class: "gb-wsm-row1" }, [
           el("span", { class: "gb-wsm-name", text: p.id }),
           selected ? el("span", { class: "gb-wsm-dot", "aria-hidden": "true" }) : null,
-          boundToSession ? el("span", { class: "gb-proj-default", text: tr("overlay.sessionBoundBadge") }) : null,
           p.isDefault ? el("span", { class: "gb-proj-default", text: tr("overlay.defaultBadge") }) : null,
           p.driveRootDisabled ? el("span", { class: "gb-proj-default", text: tr("overlay.driveRootDisabledBadge") }) : null,
           el("span", { class: "gb-wsm-spacer" }),
@@ -10069,14 +10929,36 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         el("span", { class: "gb-wsm-path", text: p.path || "" }),
       ]);
       main.addEventListener("click", () => {
-        if (state.sessionProjectSaving || selected) return;
+        if (state.sessionProjectSaving) return;
+        if (selected) return;
         state.projectMenuOpen = false;
         state.riskConfirm = null;
         state.workspaceAddForm = null;
         state.removingProjectConfirmId = null;
-        submitSessionProject(p.id);
+        selectPolicyProject(p.id);
       });
       card.append(main);
+
+      if (state.globalPolicy) {
+        const restoringThis = state.workspaceResetId === p.id;
+        const restoreDisabled = Boolean(state.autoApproveAll || state.workspaceResetId || state.policySaveState === "saving");
+        const restoreBtn = el("button", {
+          type: "button",
+          class: "gb-wsm-reset",
+          "data-action": "restore-workspace-default",
+          "data-project-id": p.id,
+          disabled: restoreDisabled,
+          title: tr("overlay.wsResetDefaultTitle", { id: p.id }),
+          "aria-label": tr("overlay.wsResetDefaultTitle", { id: p.id }),
+          text: restoringThis ? tr("overlay.wsResetting") : tr("overlay.wsResetDefaultBtn"),
+        });
+        restoreBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (restoreDisabled) return;
+          restoreWorkspaceGlobalDefault(p.id);
+        });
+        card.append(restoreBtn);
+      }
 
       if (allowRemove) {
         const delBtn = el("button", {
@@ -11195,6 +12077,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
     const isSetup = state.drawerTab === "setup";
     const isSettings = state.drawerTab === "settings";
+    if (isSettings) {
+      ensureGlobalPolicy();
+      ensureAutoApproveAll();
+    }
     const isNotes = state.drawerTab === "notes";
     const drawerTitle = contextInvalidated
       ? tr("overlay.contextInvalidatedTitle")
@@ -11223,17 +12109,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const allowWorkspaceAdd = canAddWorkspace(dash);
     const allowWorkspaceRemove = canRemoveWorkspace(dash);
     const curSessForHeader = currentChatSession(dash);
-    const canUnbindSessionProj = Boolean(
-      curSessForHeader?.project &&
-        dash?.capabilities?.sessionProjects &&
-        typeof transport.setSessionProject === "function"
-    );
     const hasInteractiveProjectMenu = Boolean(
       isSettings &&
         dash &&
         dash.service?.state === "ready" &&
-        (dash.projects.length > 1 ||
-          (dash.projects.length === 1 && (allowWorkspaceAdd || allowWorkspaceRemove || canUnbindSessionProj)))
+        (dash.projects.length > 1 || (dash.projects.length === 1 && (allowWorkspaceAdd || allowWorkspaceRemove)))
     );
 
     if (hasInteractiveProjectMenu) {
@@ -11247,9 +12127,14 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           disabled: Boolean(state.sessionProjectSaving),
           "aria-haspopup": "listbox",
           "aria-expanded": String(state.projectMenuOpen),
-          "aria-label": allowWorkspaceAdd ? tr("overlay.switchWorkspaceAria") : tr("overlay.switchProjectAria"),
+          "aria-label": tr("overlay.switchPolicyWorkspaceAria"),
+          title: tr("overlay.policyScopeTagTitle"),
         },
-        [el("span", { text: state.selectedProjectId || dash.projects[0]?.id || "" }), chev]
+        [
+          el("span", { class: "gb-proj-scope", text: tr("overlay.policyScopeShort") }),
+          el("span", { text: state.selectedProjectId || dash.projects[0]?.id || "" }),
+          chev,
+        ]
       );
       trigger.addEventListener("click", () => {
         if (state.sessionProjectSaving) return;
@@ -11260,11 +12145,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
       const wrap = el("div", { class: "gb-select-wrap" }, [trigger]);
       if (state.projectMenuOpen) {
-        const curSessForMenu = currentChatSession(dash);
-        const menu = el("div", { class: "gb-proj-menu", role: "listbox", "aria-label": tr("overlay.selectWorkspaceAria") });
+        const menu = el("div", { class: "gb-proj-menu", role: "listbox", "aria-label": tr("overlay.switchPolicyWorkspaceAria") });
         for (const p of dash.projects) {
           const selected = p.id === state.selectedProjectId;
-          const boundToSession = Boolean(curSessForMenu?.project && curSessForMenu.project === p.id);
           const confirmingThis = allowWorkspaceRemove && state.removingProjectConfirmId === p.id;
           const busyRemovingThis = state.removingProjectId === p.id;
           if (confirmingThis) {
@@ -11319,7 +12202,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             [
               el("span", { class: "gb-proj-item-main" }, [
                 el("span", { class: "gb-proj-item-name", text: p.id }),
-                boundToSession ? el("span", { class: "gb-proj-default", text: tr("overlay.sessionBoundBadge") }) : null,
                 p.isDefault ? el("span", { class: "gb-proj-default", text: tr("overlay.defaultBadge") }) : null,
                 p.driveRootDisabled ? el("span", { class: "gb-proj-default", text: tr("overlay.driveRootDisabledBadge") }) : null,
               ]),
@@ -11332,7 +12214,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             state.riskConfirm = null;
             state.workspaceAddForm = null;
             state.removingProjectConfirmId = null;
-            submitSessionProject(p.id);
+            selectPolicyProject(p.id);
           });
 
           if (!allowWorkspaceRemove) {
@@ -11358,36 +12240,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             });
             menu.append(el("div", { class: "gb-proj-row" }, [item, delBtn]));
           }
-        }
-        if (canUnbindSessionProj) {
-          const defProj = dash.projects.find((p) => p.isDefault) ?? dash.projects[0];
-          menu.append(el("div", { class: "gb-proj-sep", role: "separator" }));
-          const unbindItem = el(
-            "button",
-            {
-              type: "button",
-              class: "gb-proj-item",
-              role: "option",
-              "data-action": "unbind-session-project",
-              disabled: Boolean(state.sessionProjectSaving),
-              title: tr("overlay.sessionProjectUnbindTitle", { name: defProj?.id || "" }),
-            },
-            [
-              el("span", { class: "gb-proj-item-main" }, [
-                el("span", { class: "gb-proj-item-name", text: tr("overlay.sessionProjectUnbind") }),
-                defProj ? el("span", { class: "gb-proj-default", text: defProj.id }) : null,
-              ]),
-            ]
-          );
-          unbindItem.addEventListener("click", () => {
-            if (state.sessionProjectSaving) return;
-            state.projectMenuOpen = false;
-            state.riskConfirm = null;
-            state.workspaceAddForm = null;
-            state.removingProjectConfirmId = null;
-            submitSessionProject(null);
-          });
-          menu.append(unbindItem);
         }
         if (allowWorkspaceAdd) {
           menu.append(el("div", { class: "gb-proj-sep", role: "separator" }));
@@ -11539,6 +12391,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         const effectivePolicy = state.policyBaseline || draft;
         const summary = describePolicySummary(effectivePolicy, project, installedPlugins);
         const simpleMode = summary.mode;
+        const sessionWorkspaceSection = renderSessionWorkspaceSection(dash);
+        if (sessionWorkspaceSection) body.append(sessionWorkspaceSection);
         const workspaceSection = renderWorkspaceSection(dash, {
           allowAdd: allowWorkspaceAdd,
           allowRemove: allowWorkspaceRemove,
@@ -11596,7 +12450,49 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           );
         }
 
-        // 1. 默认摘要：审批 / 自动放行（完全放开）二选一
+        // 0. 桌面端「全放开」总开关：全局生效，关闭时不改写任何工作区已有策略
+        const masterCapable = canEditAutoApproveAll();
+        const masterOn = Boolean(state.autoApproveAll);
+        const locked = saving || (masterCapable && masterOn);
+        if (masterCapable) {
+          const masterBusy = state.autoApproveAllSaving || state.autoApproveAllLoading;
+          const masterToggle = el("button", {
+            type: "button",
+            class: "gb-toggle-pill",
+            role: "switch",
+            "aria-checked": String(masterOn),
+            "aria-label": tr("overlay.masterLabel"),
+            disabled: masterBusy,
+          });
+          masterToggle.addEventListener("click", () => {
+            if (masterBusy) return;
+            if (masterOn) {
+              setAutoApproveAll(false);
+            } else {
+              state.riskConfirm = { kind: "auto_master", checked: false };
+              renderTop();
+            }
+          });
+          body.append(
+            el("div", { class: "gb-switch-row", "data-on": String(masterOn), "data-section": "auto-master" }, [
+              el("div", { class: "gb-switch-left" }, [
+                el("span", { class: "gb-icon-badge", "data-tone": masterOn ? "auto" : "neutral" }, [svgIcon("bolt", 13)]),
+                el("div", { class: "gb-switch-info" }, [
+                  el("div", { class: "gb-switch-title", text: tr("overlay.masterLabel") }),
+                  el("div", { class: "gb-switch-detail", text: tr("overlay.masterDesc") }),
+                ]),
+              ]),
+              masterToggle,
+            ])
+          );
+          if (masterOn) {
+            body.append(
+              el("div", { class: "gb-master-note", "data-section": "auto-master-note", text: tr("overlay.masterTakeoverHint") })
+            );
+          }
+        }
+
+        // 1. 当前工作区权限模式：审批 / 自动放行（预设）
         const approveCard = el(
           "button",
           {
@@ -11604,7 +12500,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             class: "gb-mode-card",
             role: "radio",
             "aria-checked": String(simpleMode === "approve"),
-            disabled: saving,
+            disabled: locked,
           },
           [
             el("span", { class: "gb-mode-head" }, [
@@ -11624,7 +12520,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             }),
           ]
         );
-        approveCard.addEventListener("click", () => applyApproveMode());
+        approveCard.addEventListener("click", () => {
+          if (locked) return;
+          if (simpleMode === "custom") {
+            state.riskConfirm = { kind: "approve_overwrite", checked: false };
+            renderTop();
+            return;
+          }
+          applyApproveMode();
+        });
 
         const autoCard = el(
           "button",
@@ -11634,7 +12538,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             role: "radio",
             "aria-checked": String(simpleMode === "auto"),
             "data-auto": "true",
-            disabled: saving,
+            disabled: locked,
           },
           [
             el("span", { class: "gb-mode-head" }, [
@@ -11655,7 +12559,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           ]
         );
         autoCard.addEventListener("click", () => {
-          if (simpleMode === "auto") return;
+          if (locked || simpleMode === "auto") return;
           state.riskConfirm = { kind: "auto_all", checked: false };
           renderTop();
         });
@@ -11727,7 +12631,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         }
 
         // 3. 当前工作区的权限明细直接展示：基础三项 + 高危独立管控 + 任务/插件 + 保存栏
-        const permDetail = el("div", { class: "gb-perm-detail", "data-section": "workspace-permission-detail" });
+        const permDetail = el("div", { class: "gb-perm-detail", "data-section": "workspace-permission-detail", "data-locked": String(locked) });
           const setField = (k, v) => {
             draft[k] = v;
             state.policyDirty = JSON.stringify(draft) !== state.policyBaseline;
@@ -11752,7 +12656,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                 el("div", { class: "gb-prow-name", text: name }),
                 sub ? el("div", { class: warn ? "gb-prow-sub warn" : "gb-prow-sub", text: sub }) : null,
               ]),
-              renderTri(value, saving, onPick),
+              renderTri(value, locked, onPick),
             ]);
 
           const hasCommandCap = supportsCommandPolicy(dash, draft);
@@ -11788,7 +12692,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
                     const delBtn = el("button", {
                       type: "button",
                       class: "gb-prefix-del",
-                      disabled: saving,
+                      disabled: locked,
                       title: tr("overlay.revokePrefixTitle", { prefix }),
                       "aria-label": tr("overlay.revokePrefixTitle", { prefix }),
                       text: "×",
@@ -11832,7 +12736,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           }
 
           const footActions = el("div", { class: "gb-perm-actions" });
-          if (state.policyDirty && !saving) {
+          if (state.policyDirty && !locked) {
             const resetBtn = el("button", { type: "button", class: "gb-btn-ghost", text: tr("overlay.reset") });
             resetBtn.addEventListener("click", () => {
               state.policyDraft = JSON.parse(state.policyBaseline);
@@ -11844,7 +12748,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           const saveBtn = el("button", {
             type: "button",
             class: "gb-btn-primary",
-            disabled: notInstalled || saving || !state.policyDirty,
+            disabled: notInstalled || locked || !state.policyDirty,
             text: notInstalled ? tr("overlay.backendNotConnected") : saving ? tr("overlay.saving") : tr("overlay.saveFineSettings"),
           });
           saveBtn.addEventListener("click", () => savePolicyObject(state.policyDraft));
@@ -12288,7 +13192,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             note.status === "queued" ||
             note.status === "unassigned" ||
             (note.scope === "global" && note.status === "delivered");
-          if (metaParts.length > 0 || canCancelNote) {
+          const canDeleteNote =
+            (note.status === "delivered" || note.status === "cancelled" || note.status === "expired") &&
+            typeof transport.deleteNote === "function";
+          if (metaParts.length > 0 || canCancelNote || canDeleteNote) {
             const foot = el("div", { class: "gb-note-foot" }, [
               el("span", { class: "gb-note-meta", text: metaParts.join(" · ") }),
             ]);
@@ -12303,6 +13210,19 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               });
               cancelBtn.addEventListener("click", () => submitCancelNote(note.id));
               foot.append(cancelBtn);
+            }
+            if (canDeleteNote) {
+              const deleting = state.deletingNoteIds.has(note.id);
+              const deleteBtn = el("button", {
+                type: "button",
+                class: "gb-btn-ghost",
+                "data-action": "gb-note-delete",
+                "data-note-id": note.id,
+                disabled: deleting,
+                text: deleting ? tr("overlay.noteDeleting") : tr("overlay.noteDelete"),
+              });
+              deleteBtn.addEventListener("click", () => submitDeleteNote(note.id));
+              foot.append(deleteBtn);
             }
             row.append(foot);
           }
@@ -12848,9 +13768,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const selEnd = keepFieldSelector ? activeEl.selectionEnd : null;
 
     const stack = el("div", { class: "gb-stack" });
-    if (state.toast) {
-      stack.append(el("div", { class: "gb-toast", "data-tone": state.toast.tone, text: state.toast.text }));
-    }
+    const toastNode = state.toast
+      ? el("div", { class: "gb-toast", "data-tone": state.toast.tone, role: "status", text: state.toast.text })
+      : null;
+    if (toastNode) stack.append(toastNode);
     const pickerNode = renderConnectorPickerCard();
     if (pickerNode) stack.append(pickerNode);
     const drawerNode = transport.reviewOnly ? null : renderDrawer();
@@ -12910,17 +13831,21 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
     };
 
-    if (desktop && drawerNode && stack.children.length === 1 && stack.children[0] === drawerNode) {
+    const flowNodes = Array.from(stack.children).filter((node) => node !== toastNode);
+    if (desktop && drawerNode && flowNodes.length === 1 && flowNodes[0] === drawerNode) {
       // Desktop drawer: keep the mounted shell and only swap its contents in
       // place, so switching tabs never tears down the panel or replays any
       // entrance animation across the whole surface.
       const hasClass = (node, cls) =>
         Boolean(node) && typeof node.className === "string" && node.className.split(/\s+/).includes(cls);
       const currentStack = topRoot.children && topRoot.children.length === 1 ? topRoot.children[0] : topRoot.firstElementChild;
-      const currentDrawer =
-        hasClass(currentStack, "gb-stack") && currentStack.children.length === 1 && hasClass(currentStack.children[0], "gb-drawer")
-          ? currentStack.children[0]
-          : null;
+      let currentDrawer = null;
+      if (hasClass(currentStack, "gb-stack")) {
+        for (const child of currentStack.children || []) {
+          if (hasClass(child, "gb-drawer")) currentDrawer = child;
+          else if (!hasClass(child, "gb-toast")) currentDrawer = null;
+        }
+      }
       if (currentDrawer) {
         const directChild = (parent, cls) => {
           for (const child of parent.children || []) if (hasClass(child, cls)) return child;
@@ -12937,6 +13862,17 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         currentDrawer.replaceChildren(...Array.from(drawerNode.children));
         const nextBody = directChild(currentDrawer, "gb-drawer-body");
         if (nextBody && scrollTop > 0) nextBody.scrollTop = scrollTop;
+        const currentToast = directChild(currentStack, "gb-toast");
+        if (!toastNode) {
+          currentToast?.remove?.();
+        } else if (
+          !currentToast ||
+          currentToast.getAttribute("data-tone") !== toastNode.getAttribute("data-tone") ||
+          currentToast.textContent !== toastNode.textContent
+        ) {
+          currentToast?.remove?.();
+          currentStack.insertBefore(toastNode, currentStack.firstChild);
+        }
         state.lastRenderedDrawerTab = state.drawerTab;
         restoreFieldFocus();
         syncChatBottomClearance();
@@ -13402,6 +14338,355 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return { active: false, mode: "idle", risk: "normal", label: null };
   }
 
+  function renderWorkspacePicker(dash) {
+    if (!toolbarOnly || !state.wsPickerOpen || !dash) return null;
+    const projects = (Array.isArray(dash.projects) ? dash.projects : [])
+      .filter((p) => p && typeof p.id === "string" && p.id);
+    if (!projects.length) return null;
+    const ws = sessionWorkspaceState(dash);
+
+    const buildItems = (rawQuery) => {
+      const needle = String(rawQuery || "").trim().toLowerCase();
+      if (!needle) return projects;
+      return projects.filter(
+        (p) =>
+          p.id.toLowerCase().includes(needle) ||
+          String(p.path || "").toLowerCase().includes(needle)
+      );
+    };
+
+    const pop = el("div", {
+      class: "gb-wsp",
+      role: "dialog",
+      "aria-label": tr("overlay.sessionWsPickerAria"),
+      "data-role": "workspace-picker",
+      "data-state": ws.kind,
+      "data-placement": "above",
+    });
+
+    const input = el("input", {
+      type: "text",
+      placeholder: tr("overlay.sessionWsSearchPlaceholder"),
+      "aria-label": tr("overlay.sessionWsSearchAria"),
+      "data-field": "ws-picker-search",
+      autocomplete: "off",
+      spellcheck: "false",
+    });
+    input.value = state.wsPickerQuery || "";
+    const searchBox = el("label", { class: "gb-wsp-search" }, [svgIcon("search", 14), input]);
+
+    if (ws.kind === "invalid" && ws.name) {
+      pop.append(
+        el("div", {
+          class: "gb-wsp-warn",
+          text: tr("overlay.sessionWsInvalidWarn", { name: ws.name }),
+        })
+      );
+    }
+
+    const list = el("div", {
+      class: "gb-wsp-list",
+      role: "listbox",
+      "aria-label": tr("overlay.sessionWsTitle"),
+      "data-field": "ws-picker-list",
+    });
+
+    const markActive = () => {
+      const nodes = list.querySelectorAll?.(".gb-wsp-item") || [];
+      nodes.forEach?.((node, idx) => {
+        if (idx === state.wsPickerIndex && String(state.wsPickerQuery || "").trim()) {
+          node.setAttribute("data-active", "true");
+        } else {
+          node.removeAttribute?.("data-active");
+        }
+      });
+      const active = list.querySelector?.('.gb-wsp-item[data-active="true"]');
+      try {
+        active?.scrollIntoView?.({ block: "nearest" });
+      } catch {
+        // ignore layout failures in headless DOM
+      }
+    };
+
+    const renderList = (restoreScroll = false) => {
+      const items = buildItems(state.wsPickerQuery);
+      if (items.length) {
+        state.wsPickerIndex = Math.max(0, Math.min(state.wsPickerIndex, items.length - 1));
+      } else {
+        state.wsPickerIndex = 0;
+      }
+      list.replaceChildren();
+      if (!items.length) {
+        list.append(el("div", { class: "gb-wsp-empty", text: tr("overlay.sessionWsNoMatch") }));
+      } else {
+        const hasQuery = Boolean(String(state.wsPickerQuery || "").trim());
+        items.forEach((p, idx) => {
+          const isCurrent =
+            (ws.kind === "bound" || ws.kind === "pending") && ws.project === p.id;
+          const btn = el(
+            "button",
+            {
+              type: "button",
+              class: "gb-wsp-item",
+              role: "option",
+              "data-action": "pick-session-workspace",
+              "data-project-id": p.id,
+              "data-current": isCurrent ? "true" : null,
+              "data-active": hasQuery && idx === state.wsPickerIndex ? "true" : null,
+              "aria-selected": String(isCurrent),
+              disabled: state.sessionProjectSaving,
+              title: p.path ? `${p.id}\n${p.path}` : p.id,
+            },
+            [
+              el("span", { class: "gb-wsp-item-icon" }, [svgIcon("folder", 15)]),
+              el("span", { class: "gb-wsp-item-name", text: p.id }),
+              isCurrent
+                ? el("span", { class: "gb-wsp-item-check" }, [svgIcon("check", 13)])
+                : null,
+            ]
+          );
+          btn.addEventListener("click", () => chooseWorkspaceFromPicker(p.id));
+          list.append(btn);
+        });
+      }
+      if (restoreScroll) {
+        list.scrollTop = state.wsPickerScrollTop || 0;
+      }
+    };
+
+    // 滚轮由 overflow-y 原生处理；这里额外支持按住列表拖动滚动（触屏/触控板同样可用）。
+    let drag = null;
+    list.addEventListener("scroll", () => {
+      state.wsPickerScrollTop = Number(list.scrollTop) || 0;
+    });
+    list.addEventListener("pointerdown", (ev) => {
+      if (ev.pointerType === "mouse" && ev.button !== 0) return;
+      drag = {
+        id: ev.pointerId,
+        y: Number(ev.clientY) || 0,
+        top: Number(list.scrollTop) || 0,
+        moved: false,
+      };
+    });
+    list.addEventListener("pointermove", (ev) => {
+      if (!drag || ev.pointerId !== drag.id) return;
+      const dy = (Number(ev.clientY) || 0) - drag.y;
+      if (!drag.moved && Math.abs(dy) < 5) return;
+      if (!drag.moved) {
+        drag.moved = true;
+        list.setAttribute("data-dragging", "true");
+        try {
+          list.setPointerCapture?.(ev.pointerId);
+        } catch {
+          // ignore
+        }
+      }
+      ev.preventDefault?.();
+      list.scrollTop = drag.top - dy;
+      state.wsPickerScrollTop = Number(list.scrollTop) || 0;
+    });
+    const finishDrag = (ev) => {
+      if (!drag || ev.pointerId !== drag.id) return;
+      if (drag.moved) list.setAttribute("data-suppress-click", "true");
+      drag = null;
+      list.removeAttribute("data-dragging");
+    };
+    list.addEventListener("pointerup", finishDrag);
+    list.addEventListener("pointercancel", finishDrag);
+    list.addEventListener(
+      "click",
+      (ev) => {
+        if (list.getAttribute("data-suppress-click") === "true") {
+          list.removeAttribute("data-suppress-click");
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+        }
+      },
+      true
+    );
+
+    input.addEventListener("input", () => {
+      state.wsPickerQuery = input.value;
+      state.wsPickerIndex = 0;
+      state.wsPickerScrollTop = 0;
+      renderList(false);
+      list.scrollTop = 0;
+    });
+    input.addEventListener("keydown", (ev) => {
+      const items = buildItems(state.wsPickerQuery);
+      if (ev.key === "Escape") {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        closeWorkspacePicker();
+        return;
+      }
+      if (ev.key === "ArrowDown" && items.length) {
+        ev.preventDefault?.();
+        state.wsPickerIndex = (state.wsPickerIndex + 1) % items.length;
+        markActive();
+        return;
+      }
+      if (ev.key === "ArrowUp" && items.length) {
+        ev.preventDefault?.();
+        state.wsPickerIndex = (state.wsPickerIndex - 1 + items.length) % items.length;
+        markActive();
+        return;
+      }
+      if (ev.key === "Enter" && items.length) {
+        ev.preventDefault?.();
+        chooseWorkspaceFromPicker(items[Math.min(state.wsPickerIndex, items.length - 1)].id);
+      }
+    });
+
+    renderList(true);
+    list.scrollTop = state.wsPickerScrollTop || 0;
+    pop.append(searchBox, list);
+
+    if (ws.kind === "invalid") {
+      const normalBtn = el("button", {
+        type: "button",
+        class: "gb-wsp-normal",
+        "data-action": "session-workspace-normal",
+        disabled: state.sessionProjectSaving,
+        text: tr("overlay.sessionWsNormalBtn"),
+      });
+      normalBtn.addEventListener("click", () => continueAsNormalFromPicker());
+      pop.append(el("div", { class: "gb-wsp-foot" }, [normalBtn]));
+    } else if (ws.kind === "normal") {
+      pop.append(el("div", { class: "gb-wsp-note", text: tr("overlay.sessionWsDescNormal") }));
+    }
+    return pop;
+  }
+
+  function positionWorkspacePicker() {
+    if (!toolbarOnly) return;
+    const pop = bottomRoot.querySelector(".gb-wsp");
+    if (!pop) return;
+    const bar = bottomRoot.querySelector(".gb-bar");
+    const barRect = bar?.getBoundingClientRect?.() || { left: 0, top: 0, width: 0, height: 0 };
+    const chip = bottomRoot.querySelector(".gb-ws-chip");
+    const chipRect = chip?.getBoundingClientRect?.();
+    const vw = Number(globalThis.innerWidth || globalThis.window?.innerWidth || 0) || 0;
+    const vh = Number(globalThis.innerHeight || globalThis.window?.innerHeight || 0) || 0;
+    const popW = Number(pop.offsetWidth || 0) || 252;
+    const anchor = chipRect && chipRect.width > 0 ? chipRect : barRect;
+    const anchorCx = anchor.left + anchor.width / 2;
+    if (vw > 0) {
+      const left = Math.max(8, Math.min(anchorCx - popW / 2, vw - popW - 8));
+      pop.style.left = `${Math.round(left - barRect.left)}px`;
+    } else {
+      pop.style.left = "0px";
+    }
+    const placeAbove = vh > 0 ? barRect.top > vh / 2 : true;
+    pop.setAttribute("data-placement", placeAbove ? "above" : "below");
+  }
+
+  function positionToolbarToast() {
+    toolbarToastBox = null;
+    if (!toolbarOnly) return;
+    const toast = bottomRoot.querySelector(".gb-toolbar-toast");
+    if (!toast) return;
+    const barRect = bottomRoot.querySelector(".gb-bar")?.getBoundingClientRect?.();
+    if (!barRect || !(barRect.width > 0)) return;
+    const vw = Number(globalThis.innerWidth || globalThis.window?.innerWidth || 0) || 0;
+    const toastRect = toast.getBoundingClientRect?.();
+    const toastW = Number(toast.offsetWidth || toastRect?.width || 0);
+    const toastH = Number(toast.offsetHeight || toastRect?.height || 0);
+    if (!(toastW > 0) || !(toastH > 0)) return;
+    const gap = 8;
+    let left = barRect.left + barRect.width / 2 - toastW / 2;
+    if (vw > 0) left = Math.max(6, Math.min(left, vw - toastW - 6));
+    const aboveTop = barRect.top - toastH - gap;
+    const below = aboveTop < 4;
+    const top = below ? barRect.top + barRect.height + gap : aboveTop;
+    toast.style.left = `${Math.round(left - barRect.left)}px`;
+    toast.style.top = `${Math.round(top - barRect.top)}px`;
+    toast.setAttribute("data-placement", below ? "below" : "above");
+    toolbarToastBox = { left, top, width: toastW, height: toastH };
+  }
+
+  function toolbarBoundsValues() {
+    const rect = bottomRoot.querySelector(".gb-bar")?.getBoundingClientRect?.();
+    if (!rect || !(rect.width > 0)) return null;
+    const dot = bottomRoot.querySelector(".gb-dot")?.getBoundingClientRect?.();
+    const pop = bottomRoot.querySelector(".gb-wsp")?.getBoundingClientRect?.();
+    const hasPop = Boolean(pop && pop.width > 0 && pop.height > 0);
+    const toast = toolbarToastBox;
+    return [
+      rect.left,
+      rect.top,
+      rect.width,
+      rect.height,
+      dot?.width ? dot.left + dot.width / 2 : rect.left + rect.width / 2,
+      hasPop ? pop.left : 0,
+      hasPop ? pop.top : 0,
+      hasPop ? pop.width : 0,
+      hasPop ? pop.height : 0,
+      toast ? toast.left : 0,
+      toast ? toast.top : 0,
+      toast ? toast.width : 0,
+      toast ? toast.height : 0,
+    ].map(Math.round);
+  }
+
+  function reportToolbarBoundsNow() {
+    if (!transport.reportBounds || !toolbarLayout) return;
+    const values = toolbarBoundsValues();
+    if (!values) return;
+    const key = [toolbarLayout.id, ...values].join(",");
+    if (lastBounds !== key) {
+      lastBounds = key;
+      transport.reportBounds(toolbarLayout.id, ...values);
+    }
+  }
+
+  function renderToolbarWorkspaceChip(dash) {
+    if (!toolbarOnly || !dash) return null;
+    const ws = sessionWorkspaceState(dash);
+    if (ws.kind === "none") return null;
+    const base = {
+      class: "gb-ws-chip",
+      "data-state": ws.kind,
+    };
+    if (ws.kind === "bound") {
+      return el("span", {
+        ...base,
+        role: "status",
+        title: tr("overlay.wsChipBoundTitle", { name: ws.name }),
+        text: ws.name,
+      });
+    }
+    const label =
+      ws.kind === "unbound" ? tr("overlay.wsChipChoose")
+        : ws.kind === "pending" ? ws.name
+          : ws.kind === "invalid" ? ws.name
+            : tr("overlay.wsChipNormal");
+    const title =
+      ws.kind === "unbound" ? tr("overlay.wsChipChooseTitle")
+        : ws.kind === "pending" ? tr("overlay.wsChipPendingTitle", { name: ws.name })
+          : ws.kind === "invalid" ? tr("overlay.wsChipInvalidTitle", { name: ws.name })
+            : tr("overlay.wsChipNormalTitle");
+    const btn = el("button", {
+      type: "button",
+      ...base,
+      "data-action": "session-workspace-chip",
+      "aria-haspopup": "dialog",
+      "aria-expanded": state.wsPickerOpen ? "true" : "false",
+      title,
+      "aria-label": title,
+      text: label,
+    });
+    btn.addEventListener("click", () => {
+      state.pendingActivate = null;
+      if (state.wsPickerOpen) {
+        closeWorkspacePicker();
+        return;
+      }
+      openSessionWorkspaceChooser();
+    });
+    return btn;
+  }
+
   function renderBottom(skipSync = false) {
     if ((desktop && !toolbarOnly) || transport.reviewOnly) return;
     const dash = state.dashboard;
@@ -13474,9 +14759,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           : null;
 
     const midExtras = [];
-    if (toolbarOnly && state.toast) {
-      midExtras.push(el("span", { class: "gb-toolbar-message", "data-tone": state.toast.tone, role: "status", text: state.toast.text, title: state.toast.text }));
-    } else if (mcpSignal.active && mcpSignal.label) {
+    if (mcpSignal.active && mcpSignal.label) {
       const livePill = el(
         "span",
         {
@@ -13697,6 +14980,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       activateBtn.addEventListener("click", (event) => {
         if ((toolbarOnly || (transport.mode === "extension" && dash?.capabilities?.sessionTickets)) && !event.isTrusted) return;
         if (!canFillTicket || toolbarOnly) {
+          const gate = needsWorkspaceForActivation();
+          if (gate) {
+            state.pendingActivate = { name: targetConnName, at: Date.now(), allowUnbound: gate.kind === "invalid" };
+            showToast(tr("overlay.errActivationNeedsWorkspace"), "info");
+            openSessionWorkspaceChooser();
+            return;
+          }
           triggerActivateConnector();
           return;
         }
@@ -13772,7 +15062,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         const summary = describePolicySummary(state.policyBaseline || state.policyDraft, proj, dash.plugins ?? []);
         const curSess = currentChatSession(dash);
         const sessBadge = curSess?.mode && curSess.mode !== "inherit" && SESSION_MODE_BADGE_KEYS[curSess.mode] ? tr(SESSION_MODE_BADGE_KEYS[curSess.mode]) : "";
-        settingsLabel = sessBadge ? `${state.selectedProjectId} · ${sessBadge}` : state.selectedProjectId;
+        settingsLabel = toolbarOnly
+          ? tr("overlay.barWorkspacePerm")
+          : sessBadge ? `${state.selectedProjectId} · ${sessBadge}` : state.selectedProjectId;
         if (curSess?.mode === "disabled") {
           settingsTone = "warn";
           settingsIcon = "shield";
@@ -13791,6 +15083,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         const modeDesc = summary.detail || summary.barLabel;
         settingsTitle = modeDesc ? `${state.selectedProjectId} · ${modeDesc}` : state.selectedProjectId;
         if (sessBadge) settingsTitle = tr("overlay.barSettingsSessionPrefix", { badge: sessBadge, title: settingsTitle });
+        const pending = state.pendingSessionProject;
+        if (
+          desktop &&
+          !curSess &&
+          pending?.project === state.selectedProjectId &&
+          pending?.cid === state.selectedConnectionId
+        ) {
+          settingsTitle = tr("overlay.barWorkspacePendingTitle", { title: settingsTitle });
+        }
       } else if (dash && dash.projects.length === 0 && canAddWorkspace(dash)) {
         settingsLabel = tr("overlay.addWorkspaceBtn");
         settingsTitle = tr("overlay.barAddFirstWsTitle");
@@ -13838,6 +15139,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       right.append(settingsBtn);
     }
 
+    const wsChip = renderToolbarWorkspaceChip(state.dashboard);
     let barNode;
     if (visualIsland) {
       const brandTitle = contextInvalidated
@@ -13859,7 +15161,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           if (event.key === "Enter" || event.key === " ") openOrToggleDrawer("records");
         });
       }
-      const extraChildren = [statusDotEl, statusTextEl, ...midExtras];
+      const extraChildren = [statusDotEl, statusTextEl];
+      if (wsChip) extraChildren.push(wsChip);
+      extraChildren.push(...midExtras);
       if (right.children.length > 0) {
         extraChildren.push(el("span", { class: "gb-island-sep", "aria-hidden": "true" }), right);
       }
@@ -13919,6 +15223,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         },
         [
           el("span", { class: "gb-brand-pill" }, [statusDotEl, statusTextEl]),
+          wsChip,
           ...midExtras,
           idleHint,
         ]
@@ -14034,7 +15339,47 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       shellChildren
     );
 
-    bottomRoot.replaceChildren(shell, particleLayer);
+    const pickerActiveBefore = toolbarOnly ? bottomShadow.activeElement : null;
+    const pickerInputFocused = Boolean(
+      pickerActiveBefore &&
+        pickerActiveBefore.getAttribute?.("data-field") === "ws-picker-search"
+    );
+    const pickerCaretBefore =
+      pickerInputFocused && typeof pickerActiveBefore.selectionStart === "number"
+        ? pickerActiveBefore.selectionStart
+        : null;
+    const wsPicker = renderWorkspacePicker(state.dashboard);
+    const toolbarToast = toolbarOnly && state.toast
+      ? el("div", {
+          class: "gb-toolbar-toast",
+          "data-tone": state.toast.tone || "info",
+          role: "status",
+          text: state.toast.text,
+        })
+      : null;
+    const bottomChildren = [shell];
+    if (wsPicker) bottomChildren.push(wsPicker);
+    if (toolbarToast) bottomChildren.push(toolbarToast);
+    bottomChildren.push(particleLayer);
+    bottomRoot.replaceChildren(...bottomChildren);
+    if (toolbarOnly) {
+      positionToolbarToast();
+      positionWorkspacePicker();
+      if (pickerInputFocused && state.wsPickerOpen) {
+        const nextInput = bottomRoot.querySelector(".gb-wsp-search input");
+        if (nextInput) {
+          try {
+            nextInput.focus?.();
+            if (pickerCaretBefore !== null && typeof nextInput.setSelectionRange === "function") {
+              nextInput.setSelectionRange(pickerCaretBefore, pickerCaretBefore);
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+      reportToolbarBoundsNow();
+    }
     if (!skipSync && islandMode && !shuttleState.active) {
       syncAnchors(false);
     }
@@ -15490,6 +16835,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (toolbarOnly && dash.service?.state === "ready" && dash.connections?.length) readDesktopConnector();
       // 等待审批、活动列表时工具栏可能已可点击；先同步连接，避免激活途中从空 ID 切到默认连接。
       syncPolicySelection(resetDraft);
+      maybeAutoBindPendingSession(dash);
+      maybeContinuePendingActivation();
       maybeAutoSyncSessionTitle(dash);
       if (dash.driveRootsLocked || dash.driveRootsAllowed) {
         state.driveRootsConfirm = false;
@@ -15501,6 +16848,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (dash?.uiLanguage) syncLangFromDashboard(dash.uiLanguage);
       state.transportError = null;
       ensureGlobalPolicy();
+      ensureAutoApproveAll();
       const nextServiceState = dash?.service?.state || "";
       const nextSessionRev = currentChatSession(dash)?.revision ?? null;
       if (
@@ -15802,6 +17150,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       } else if (state.projectMenuOpen) {
         state.projectMenuOpen = false;
         renderTop();
+      } else if (state.wsPickerOpen) {
+        closeWorkspacePicker();
       } else if (state.workspaceAddForm) {
         if (!state.workspaceAddForm.submitting && !state.workspaceAddForm.picking) {
           state.workspaceAddForm = null;
@@ -15884,6 +17234,20 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   window.addEventListener("resize", onResize, { passive: true });
   window.addEventListener("focus", onFocusChange);
   window.addEventListener("blur", onFocusChange);
+  window.addEventListener("focus", () => {
+    if (state.wsPickerOpen) focusWorkspacePickerInput();
+  });
+  let wsPickerBlurTimer = null;
+  window.addEventListener("blur", () => {
+    if (!state.wsPickerOpen) return;
+    clearTimeout(wsPickerBlurTimer);
+    // 激活窗口 / 重绘期间可能出现瞬时失焦，稍后确认确实没有焦点再关闭。
+    wsPickerBlurTimer = setTimeout(() => {
+      if (!state.wsPickerOpen) return;
+      if (typeof document.hasFocus === "function" && document.hasFocus()) return;
+      closeWorkspacePicker();
+    }, 80);
+  });
   window.addEventListener("popstate", onPopState);
   window.addEventListener("pageshow", onPageShow);
   window.addEventListener("pagehide", onPageHide);
@@ -16192,6 +17556,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     openDrawer: (tab, approvalId = null) => {
       const tabChanged = state.drawerTab !== tab;
       state.confirmDesktopAuth = null;
+      state.sessionWorkspaceFocus = false;
+      state.resetSessionProjectConfirm = false;
+      state.wsPickerOpen = false;
+      state.wsPickerQuery = "";
       if (desktop) {
         state.cardMinimized = false;
         state.reviewClosing = false;
@@ -16226,6 +17594,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     },
     activateConnector: (overrideName = "") => triggerActivateConnector(overrideName),
     deactivateConnector: () => triggerDeactivateConnector(),
+    focusSessionWorkspace: () => {
+      state.sessionWorkspaceFocus = true;
+      state.resetSessionProjectConfirm = false;
+      state.projectMenuOpen = false;
+      state.drawerTab = state.drawerTab || "settings";
+      renderAll();
+    },
     handleWorkspaceDrop: (payload) => handleWorkspaceDrop(payload),
     destroy: destroyOverlay,
   };

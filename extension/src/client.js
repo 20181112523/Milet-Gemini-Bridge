@@ -126,6 +126,11 @@ export async function cancelNote(id) {
   return realApi.cancelNote(id);
 }
 
+export async function deleteNote(id) {
+  if (!IS_LIVE) return (await ensureMock()).deleteNote(id);
+  return realApi.deleteNote(id);
+}
+
 export async function setSessionMode(cid, path, mode) {
   if (!IS_LIVE) return (await ensureMock()).setSessionMode(cid, path, mode);
   return realApi.setSessionMode(cid, path, mode);

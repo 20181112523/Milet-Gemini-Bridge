@@ -82,6 +82,43 @@ class ChatTicketTests(unittest.TestCase):
                 store.check_chat_ticket("other", token)
             store.check_chat_ticket("other", None)
 
+    def test_sent_draft_ticket_takes_over_row_created_by_auto_bind(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "store.db")
+            store.sync_links("local", {"link": "Gemini"})
+            draft = "draft:" + str(uuid.uuid4())
+            draft_token = store.chat_ticket("local", "link", draft)["sessionToken"]
+            chat = "/app/new-chat"
+            fresh_token = store.chat_ticket("local", "link", chat)["sessionToken"]
+            self.assertNotEqual(fresh_token, draft_token)
+            store.set_chat_project("local", "link", chat, "beta")
+
+            merged = store.chat_ticket("local", "link", chat, draft_token)
+            self.assertEqual(merged["sessionToken"], draft_token)
+            self.assertEqual(merged["project"], "beta")
+            self.assertEqual(merged["revision"], 2)
+            session = store.check_chat_ticket("link", draft_token)
+            self.assertEqual((session["path"], session["project"]), (chat, "beta"))
+            self.assertIsNone(store.chat_ticket("local", "link", draft, lookup_only=True)["sessionToken"])
+            self.assertEqual(store.chat_ticket("local", "link", chat, lookup_only=True)["sessionToken"], draft_token)
+            with self.assertRaises(PermissionError):
+                store.check_chat_ticket("link", fresh_token)
+
+    def test_draft_chat_workspace_can_change_before_sending(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "store.db")
+            store.sync_links("local", {"link": "Gemini"})
+            draft = "draft:" + str(uuid.uuid4())
+            token = store.chat_ticket("local", "link", draft)["sessionToken"]
+            self.assertEqual(store.set_chat_project("local", "link", draft, "alpha")["project"], "alpha")
+            self.assertEqual(store.set_chat_project("local", "link", draft, "beta")["project"], "beta")
+            self.assertEqual(store.check_chat_ticket("link", token)["project"], "beta")
+            chat = "/app/sent"
+            promoted = store.chat_ticket("local", "link", chat, token)
+            self.assertEqual(promoted["project"], "beta")
+            with self.assertRaises(Problem):
+                store.set_chat_project("local", "link", chat, "alpha")
+
     def test_agent_is_a_permanent_conversation_scoped_to_account_and_connection(self):
         with tempfile.TemporaryDirectory() as folder:
             db = Path(folder) / "store.db"
@@ -589,6 +626,13 @@ class ChatTicketTests(unittest.TestCase):
                     pend_b2 = await call_tool("write_file", path="stale_b.txt", content="nope", session_id=token_b)
                     aid_a = pend_a["structuredContent"]["id"]
                     aid_b2 = pend_b2["structuredContent"]["id"]
+                    # A bound workspace is locked: direct switching is rejected
+                    locked_b = native_raw("session.project", cid=cid, path="/app/tab-b", project="alpha")
+                    self.assertFalse(locked_b["ok"])
+                    self.assertEqual(locked_b["error"]["code"], "project_locked")
+                    # The explicit reset entry allows rebinding, and marks only tab-b's pending approval stale
+                    reset_b = native("session.projectReset", cid=cid, path="/app/tab-b")
+                    self.assertIsNone(reset_b["project"])
                     native("session.project", cid=cid, path="/app/tab-b", project="alpha")
                     st_a = await call_tool("approval_status", id=aid_a, session_id=token_a)
                     st_b2 = await call_tool("approval_status", id=aid_b2, session_id=token_b)
@@ -596,14 +640,19 @@ class ChatTicketTests(unittest.TestCase):
                     self.assertEqual(st_b2["structuredContent"]["status"], "stale")
                     native("approvals.decide", id=aid_a, decision="cancel")
 
-                    # Clear binding back to inherit global default (None), then re-bind to beta & remove beta
-                    cleared = native("session.project", cid=cid, path="/app/tab-b", project=None)
-                    self.assertIsNone(cleared["project"])
+                    # Reset back to unbound, re-bind to beta, then remove beta:
+                    # the binding stays recorded as invalid instead of silently falling back.
+                    native("session.projectReset", cid=cid, path="/app/tab-b")
                     native("session.project", cid=cid, path="/app/tab-b", project="beta")
                     await asyncio.to_thread(native, "projects.remove", projectId="beta")
                     dash_after_rm = native("dashboard.get")
                     sess_after_rm = {s["path"]: s for s in dash_after_rm["chatSessions"]}
-                    self.assertIsNone(sess_after_rm["/app/tab-b"]["project"])
+                    self.assertEqual(sess_after_rm["/app/tab-b"]["project"], "beta")
+                    invalid_b = await call_tool("file_access_scope", session_id=token_b)
+                    self.assertTrue(invalid_b["isError"], invalid_b)
+                    self.assertIn("beta", invalid_b["content"][0]["text"])
+                    # The invalid binding can be replaced by a valid workspace without a reset.
+                    native("session.project", cid=cid, path="/app/tab-b", project="alpha")
                     fallback_b = await call_tool("file_access_scope", session_id=token_b)
                     self.assertFalse(fallback_b["isError"], fallback_b)
                     self.assertEqual(json.loads(fallback_b["content"][0]["text"])["project"], "alpha")

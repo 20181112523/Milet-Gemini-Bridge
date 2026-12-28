@@ -50,6 +50,10 @@ export function mountToolbar() {
       reportBounds: (...args) => native.toolbar_bounds(...args),
       setConnector: (name, active, cid) => native.set_connector(name, active, cid || ""),
       getToolbarExtras: loadToolbarExtras,
+      setSessionProject: api.setSessionProject,
+      resetSessionProject: api.resetSessionProject,
+      setPendingWorkspace: api.setPendingWorkspace,
+      chatTicket: api.chatTicket,
       supportsTickets: true,
     };
     const overlay = mountGeminiBridgeOverlay({ transport, theme: theme() });
@@ -95,9 +99,13 @@ export function mountDrawer(service) {
     setSessionName: api.setSessionName,
     setSessionMode: api.setSessionMode,
     setSessionProject: api.setSessionProject,
+    resetSessionProject: api.resetSessionProject,
+    chatTicket: api.chatTicket,
+    setPendingWorkspace: api.setPendingWorkspace,
     setDesktopSecretUrl: api.setDesktopSecretUrl,
     revealPath: api.revealPath,
     cancelNote: api.cancelNote,
+    deleteNote: api.deleteNote,
     startTunnel: () => api.restartDesktopService({ mode: "tunnel" }),
     approveLink: code => api.approveLink(code),
     copyText: text => api.copyDesktopText(text),
@@ -125,6 +133,14 @@ export function mountDrawer(service) {
       subs: [
         { tab: "settings", labelKey: "drawerNav.subWorkspaces" },
         { tab: "records", labelKey: "drawerNav.subRecords" },
+      ],
+    },
+    {
+      id: "notes",
+      labelKey: "drawerNav.notes",
+      defaultTab: "notes",
+      subs: [
+        { tab: "notes", labelKey: "drawerNav.subNotes" },
       ],
     },
     {
@@ -237,6 +253,7 @@ export function mountDrawer(service) {
 
   function resolveNavRoute(tab) {
     if (tab === "records" || tab === "activity") return { primary: "permissions", sub: "records" };
+    if (tab === "notes") return { primary: "notes", sub: "notes" };
     if (tab === "service:channel") return { primary: "connect", sub: "service:channel" };
     if (tab === "service" || tab === "setup") return { primary: "connect", sub: "service" };
     if (tab === "prefs:advanced") return { primary: "prefs", sub: "prefs:advanced" };
@@ -1757,10 +1774,12 @@ export function mountDrawer(service) {
         overlayKind = kind;
       }
       overlay.setActive?.(true);
+      const focusWorkspace = tab === "session-workspace";
       overlay.openDrawer(
         tab === "setup" ? "setup" : (tab === "activity" || tab === "records") ? "records" : tab === "notes" ? "notes" : "settings",
         approval ? tab.slice("approval:".length) : null
       );
+      if (focusWorkspace) overlay.focusSessionWorkspace?.();
       ready = overlay.whenReady?.() || Promise.resolve();
       if (showNav) {
         api.getServiceCard().then(updateNavDot).catch(() => {});

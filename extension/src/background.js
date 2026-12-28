@@ -6,6 +6,7 @@ import {
   cancelNote,
   chatTicket,
   clearActivity,
+  deleteNote,
   pickWorkspaceDirectory,
   removeWorkspace,
   resolveFileCard,
@@ -343,6 +344,8 @@ async function handleOperation(message, sender) {
       });
     case "notes.cancel":
       return cancelNote(message.id);
+    case "notes.delete":
+      return deleteNote(message.id);
     case "session.ticket":
       return chatTicket(message.cid, message.path, message.draftToken, message.lookupOnly);
     case "session.mode":

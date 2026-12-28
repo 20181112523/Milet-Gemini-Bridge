@@ -149,17 +149,12 @@ def dwm_transparency_available() -> bool:
         return False
 
 
-def _clip_window_region(hwnd: int, box):
-    """Clip hwnd to a rounded capsule rect (x1, y1, x2, y2), empty rect, or None to clear."""
-    if not hwnd:
-        return False
-    gdi = ctypes.windll.gdi32
-    user = ctypes.windll.user32
-    user.SetWindowRgn.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int)
-    user.SetWindowRgn.restype = ctypes.c_int
-    if box is None:
-        return bool(user.SetWindowRgn(ctypes.c_void_p(hwnd), None, 1))
-    x1, y1, x2, y2 = box
+def _round_region(gdi, rect):
+    diameter = None
+    if len(rect) == 5:
+        x1, y1, x2, y2, diameter = rect
+    else:
+        x1, y1, x2, y2 = rect
     if x2 <= x1 or y2 <= y1:
         gdi.CreateRectRgn.argtypes = (
             ctypes.c_int,
@@ -168,23 +163,64 @@ def _clip_window_region(hwnd: int, box):
             ctypes.c_int,
         )
         gdi.CreateRectRgn.restype = ctypes.c_void_p
-        region = ctypes.c_void_p(gdi.CreateRectRgn(0, 0, 0, 0))
-    else:
+        return ctypes.c_void_p(gdi.CreateRectRgn(0, 0, 0, 0))
+    if diameter is None:
         diameter = max(2, min(x2 - x1, y2 - y1))
-        gdi.CreateRoundRectRgn.argtypes = (
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-        )
-        gdi.CreateRoundRectRgn.restype = ctypes.c_void_p
-        region = ctypes.c_void_p(
-            gdi.CreateRoundRectRgn(x1, y1, x2 + 1, y2 + 1, diameter, diameter)
-        )
-    if not region:
+    else:
+        diameter = max(2, min(diameter, x2 - x1, y2 - y1))
+    gdi.CreateRoundRectRgn.argtypes = (
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+    )
+    gdi.CreateRoundRectRgn.restype = ctypes.c_void_p
+    return ctypes.c_void_p(
+        gdi.CreateRoundRectRgn(x1, y1, x2 + 1, y2 + 1, diameter, diameter)
+    )
+
+
+def _clip_window_region(hwnd: int, box):
+    """Clip hwnd to rounded rect(s) (x1, y1, x2, y2), empty rect, or None to clear.
+
+    ``box`` may be a single rect or a tuple/list of rects whose union is used
+    (the capsule plus an open popover panel).
+    """
+    if not hwnd:
         return False
+    gdi = ctypes.windll.gdi32
+    user = ctypes.windll.user32
+    user.SetWindowRgn.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int)
+    user.SetWindowRgn.restype = ctypes.c_int
+    if box is None:
+        return bool(user.SetWindowRgn(ctypes.c_void_p(hwnd), None, 1))
+    boxes = box if box and isinstance(box[0], (tuple, list)) else (box,)
+    regions = []
+    for rect in boxes:
+        region = _round_region(gdi, rect)
+        if not region:
+            return False
+        regions.append(region)
+    region = regions[0]
+    if len(regions) > 1:
+        gdi.CombineRgn.argtypes = (
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_int,
+        )
+        gdi.CombineRgn.restype = ctypes.c_int
+        gdi.DeleteObject.argtypes = (ctypes.c_void_p,)
+        gdi.DeleteObject.restype = ctypes.c_int
+        combined = _round_region(gdi, (0, 0, 0, 0))
+        if not combined:
+            return False
+        for extra in regions:
+            gdi.CombineRgn(combined, combined, extra, 2)  # RGN_OR
+            gdi.DeleteObject(extra)
+        region = combined
     if user.SetWindowRgn(ctypes.c_void_p(hwnd), region, 1):
         return True
     gdi.DeleteObject.argtypes = (ctypes.c_void_p,)
@@ -204,23 +240,103 @@ class ToolbarHost:
         self.scene = self.viewport = self.departure_end = None
         self.window_size = None
         self.clip_box = ()
+        self.popover = None
+        self.popover_zone = None
+        self.toast = None
+        self._prev_foreground = None
         self.serial = 0
         self.interactive = False
         self.lock = threading.Lock()
         self.pending = {}
         self.sent = None
         self.chat = None
+        self._path_probe = None
+        self._path_good = None
+
+    def _probe_chat_path(self, client):
+        """读取 Gemini 当前会话路径；None 表示探测失败，"" 表示当前不在会话页。"""
+        now = time.monotonic()
+        cached = self._path_probe
+        if cached and cached[0] == client and now - cached[2] < 1.0:
+            return cached[1]
+        from .desktop_connector import chat_path_state
+
+        state = chat_path_state(client[0])
+        if state.get("available"):
+            raw = str(state.get("chatPath") or "")
+            path = raw if CHAT_PATH.fullmatch(raw) else ""
+        else:
+            path = None
+        if path is None:
+            self._path_probe = None
+        else:
+            self._path_probe = (client, path, now)
+            self._path_good = (client, path, now)
+        return path
+
+    def _last_good_path(self, client):
+        """探测短暂失败时沿用最近一次成功的路径结论，避免前端把会话页误判为无会话。"""
+        good = self._path_good
+        if good and good[0] == client and time.monotonic() - good[2] < 12.0:
+            return good[1]
+        return None
+
+    def current_chat_path(self):
+        """返回前台 Gemini 窗口的实时会话路径；探测不可用时回退到最近一次工具栏读取的路径。"""
+        island = self.island
+        client = getattr(island, "visible_client", None)
+        chat = self.chat
+        chat_path = chat[1] if chat and CHAT_PATH.fullmatch(chat[1] or "") else ""
+        if client is not None:
+            if getattr(island, "matches", False) and client == getattr(island, "checked", None):
+                probed = self._probe_chat_path(client)
+                if probed is not None:
+                    return probed or None
+                remembered = self._last_good_path(client)
+                if remembered is not None:
+                    return remembered or None
+            return chat_path if chat_path and chat[0] == client else None
+        probe_client = chat[0] if chat_path else None
+        if probe_client is None and getattr(island, "matches", False):
+            probe_client = getattr(island, "checked", None)
+        if probe_client is None:
+            probe_client = getattr(island, "gemini_client", None)
+        if not probe_client:
+            return None
+        probed = self._probe_chat_path(probe_client)
+        if probed is not None:
+            return probed or None
+        remembered = self._last_good_path(probe_client)
+        if remembered is not None:
+            return remembered or None
+        return chat_path if chat_path and chat[0] == probe_client else None
 
     def dashboard(self, request):
-        client = self.island.visible_client
-        chat = self.chat
-        path = chat[1] if client and chat and client == chat[0] else None
+        path = self.current_chat_path()
         if path:
             request = {**request, "chatPath": path}
         reply = self.api._dispatch(request)
         if reply.get("ok"):
             reply["data"]["desktopChatPath"] = path
+            pending = self._pending_workspace()
+            if pending:
+                reply["data"]["pendingWorkspace"] = pending
         return reply
+
+    def _pending_workspace(self):
+        reader = getattr(self.api, "pending_workspace", None)
+        if not callable(reader):
+            return None
+        try:
+            pending = reader()
+        except Exception:
+            return None
+        if not isinstance(pending, dict):
+            return None
+        project = pending.get("project")
+        if not isinstance(project, str) or not project:
+            return None
+        return {"cid": str(pending.get("cid") or ""), "project": project}
 
     def create(self, webview, url):
         self.window = webview.create_window(
@@ -270,6 +386,10 @@ class ToolbarHost:
         self.scene = self.viewport = self.departure_end = None
         self.window_size = None
         self.frame = self.chat = None
+        self.popover = None
+        self.popover_zone = None
+        self.toast = None
+        self._prev_foreground = None
         self.clip_box = ()
         form = getattr(self.window, "native", None)
         if form is not None:
@@ -303,6 +423,53 @@ class ToolbarHost:
                 return False
         self.clip_box = box
         return True
+
+    def _set_activation(self, allow: bool):
+        """Once a popover with a search field opens, the toolbar must accept
+        keyboard focus (the capsule itself stays non-activating)."""
+        window = self.window
+        if window is None:
+            return
+
+        def update():
+            if not self.hwnd:
+                return
+            try:
+                import win32con as c
+                import win32gui as gui
+
+                style = gui.GetWindowLong(self.hwnd, c.GWL_EXSTYLE)
+                next_style = (
+                    style & ~0x08000000 if allow else style | 0x08000000
+                )
+                if next_style != style:
+                    gui.SetWindowLong(self.hwnd, c.GWL_EXSTYLE, next_style)
+                if allow:
+                    # SetForegroundWindow activates the form and WinForms hands
+                    # focus to the WebView control itself. Calling SetFocus on
+                    # the control HWND afterwards would pull OS focus off the
+                    # Chromium child window and fire a blur in the page.
+                    fg = gui.GetForegroundWindow()
+                    if fg and fg != self.hwnd:
+                        self._prev_foreground = fg
+                    gui.SetForegroundWindow(self.hwnd)
+                else:
+                    prev = getattr(self, "_prev_foreground", None)
+                    self._prev_foreground = None
+                    if prev and gui.IsWindow(prev):
+                        try:
+                            gui.SetForegroundWindow(prev)
+                        except Exception:
+                            log.debug("Could not restore previous foreground", exc_info=True)
+            except Exception:
+                log.debug("Could not switch toolbar activation", exc_info=True)
+
+        try:
+            from System import Action
+
+            window.native.BeginInvoke(Action(update))
+        except Exception:
+            update()
 
     def initialize_window(self):
         import win32con as c
@@ -378,7 +545,17 @@ class ToolbarHost:
             return
         try:
             frame = self.frame
-            inside = bool(frame and capsule_contains(frame[0], gui.GetCursorPos()))
+            pos = gui.GetCursorPos()
+            zones = self.popover_zone or (
+                (self.popover,) if self.popover is not None else ()
+            )
+            inside = bool(
+                frame
+                and (
+                    capsule_contains(frame[0], pos)
+                    or any(rect_contains(zone, pos) for zone in zones)
+                )
+            )
             if inside == self.interactive:
                 return
             style = gui.GetWindowLong(self.hwnd, c.GWL_EXSTYLE)
@@ -407,6 +584,9 @@ class ToolbarHost:
                 if viewport is None:
                     self.pointer_timer.Stop()
                     self._restore_click_through()
+                    self.popover = None
+                    self.popover_zone = None
+                    self.toast = None
                     form.Hide()
                     if not self._apply_clip((0, 0, 0, 0)):
                         return
@@ -508,6 +688,12 @@ class ToolbarHost:
         now = time.monotonic()
         if self.departure_end and now < self.departure_end:
             return
+        had_popover = self.popover is not None
+        self.popover = None
+        self.popover_zone = None
+        self.toast = None
+        if had_popover:
+            self._set_activation(False)
         self.frame = self.chat = None
         self.serial += 1
         if minimized and dot and not self.departure_end:
@@ -539,6 +725,12 @@ def capsule_contains(rect, point):
     return (px - nearest) ** 2 + (py - y - h / 2) ** 2 <= radius**2
 
 
+def rect_contains(rect, point):
+    x, y, w, h = rect
+    px, py = point
+    return x <= px < x + w and y <= py < y + h
+
+
 class ToolbarApi:
     """Narrow IPC surface. Never accept a target window or input text from JS."""
 
@@ -554,7 +746,23 @@ class ToolbarApi:
         host = self._host
         host.window.native.BeginInvoke(Action(host.initialize_window))
 
-    def toolbar_bounds(self, generation, left, top, width, height, dot):
+    def toolbar_bounds(
+        self,
+        generation,
+        left,
+        top,
+        width,
+        height,
+        dot,
+        popLeft=0,
+        popTop=0,
+        popWidth=0,
+        popHeight=0,
+        toastLeft=0,
+        toastTop=0,
+        toastWidth=0,
+        toastHeight=0,
+    ):
         host = self._host
         scene = host.scene
         if not scene or generation != host.serial or host.departure_end:
@@ -571,13 +779,130 @@ class ToolbarApi:
         host.frame = (rect, layout["home"])
         host.island.dot_center = (x + round(scale * dot), rect[1] + rect[3] // 2)
         pad = max(2, round(4 * scale))
-        clip_box = (
+        bar_clip = (
             max(0, round(scale * left) - pad),
             max(0, round(scale * top) - pad),
             min(w, round(scale * (left + width)) + pad),
             min(h, round(scale * (top + height)) + pad),
         )
-        host.clip_capsule(generation, clip_box)
+        popup = None
+        pop_clip = None
+        pop_zone = None
+        bridge_clip = None
+        try:
+            px, py, pw, ph = (
+                float(popLeft),
+                float(popTop),
+                float(popWidth),
+                float(popHeight),
+            )
+        except (TypeError, ValueError):
+            px = py = pw = ph = 0.0
+        if (
+            pw > 0
+            and ph > 0
+            and pw <= w / scale + 48
+            and ph <= h / scale + 48
+            and px >= -pad
+            and py >= -pad
+            and px + pw <= w / scale + pad
+            and py + ph <= h / scale + pad
+        ):
+            popup = (
+                x + round(scale * px),
+                y + round(scale * py),
+                round(pw * scale),
+                round(ph * scale),
+            )
+            pop_x1, pop_y1 = round(scale * px), round(scale * py)
+            pop_x2, pop_y2 = pop_x1 + popup[2], pop_y1 + popup[3]
+            pop_radius = max(4, round(28 * scale))  # 与 .gb-wsp 的 14px 圆角一致
+            pop_clip = (
+                max(0, pop_x1 - pad),
+                max(0, pop_y1 - pad),
+                min(w, pop_x2 + pad),
+                min(h, pop_y2 + pad),
+                pop_radius,
+            )
+            bar_x1, bar_y1 = round(scale * left), round(scale * top)
+            bar_x2, bar_y2 = bar_x1 + rect[2], bar_y1 + rect[3]
+            # 弹层与胶囊之间留有视觉缝隙：补一段桥接区，避免光标跨过缝隙时
+            # 系统判定离开窗口（页面收到 mouseleave 收起灵动岛、点击穿透）。
+            bridge_x1 = max(pop_x1, bar_x1)
+            bridge_x2 = min(pop_x2, bar_x2)
+            if bridge_x2 <= bridge_x1:
+                center = (pop_x1 + pop_x2) // 2
+                half = max(10, min(popup[2] // 4, round(24 * scale)))
+                bridge_x1, bridge_x2 = center - half, center + half
+            bridge = None
+            if pop_y2 <= bar_y1:
+                bridge = (bridge_x1, pop_y2 - 1, bridge_x2, bar_y1 + 1)
+            elif pop_y1 >= bar_y2:
+                bridge = (bridge_x1, bar_y2 - 1, bridge_x2, pop_y1 + 1)
+            zones = [popup]
+            if bridge:
+                bridge_clip = (
+                    max(0, bridge[0]),
+                    max(0, bridge[1]),
+                    min(w, bridge[2]),
+                    min(h, bridge[3]),
+                    max(2, round(6 * scale)),
+                )
+                zones.append(
+                    (x + bridge[0], y + bridge[1], bridge[2] - bridge[0], bridge[3] - bridge[1])
+                )
+            pop_zone = tuple(zones)
+        had_popover = host.popover is not None
+        host.popover = popup
+        host.popover_zone = pop_zone
+        if popup and not had_popover:
+            host._set_activation(True)
+        elif not popup and had_popover:
+            host._set_activation(False)
+        toast = None
+        toast_clip = None
+        try:
+            tx, ty, tw, th = (
+                float(toastLeft),
+                float(toastTop),
+                float(toastWidth),
+                float(toastHeight),
+            )
+        except (TypeError, ValueError):
+            tx = ty = tw = th = 0.0
+        if (
+            tw > 0
+            and th > 0
+            and tw <= w / scale + 48
+            and th <= 160
+            and tx >= -pad
+            and ty >= -pad
+            and tx + tw <= w / scale + pad
+            and ty + th <= h / scale + pad
+        ):
+            toast = (
+                x + round(scale * tx),
+                y + round(scale * ty),
+                round(tw * scale),
+                round(th * scale),
+            )
+            t_x1, t_y1 = round(scale * tx), round(scale * ty)
+            toast_clip = (
+                max(0, t_x1 - pad),
+                max(0, t_y1 - pad),
+                min(w, t_x1 + toast[2] + pad),
+                min(h, t_y1 + toast[3] + pad),
+            )
+        host.toast = toast
+        parts = [bar_clip]
+        if pop_clip:
+            parts.append(pop_clip)
+        if bridge_clip:
+            parts.append(bridge_clip)
+        if toast_clip:
+            parts.append(toast_clip)
+        regions = parts[0] if len(parts) == 1 else tuple(parts)
+        host.clip_capsule(generation, regions)
 
     def dispatch(self, request):
         if request.get("op") not in {
@@ -585,6 +910,12 @@ class ToolbarApi:
             "approvals.list",
             "activity.list",
             "calls.stop",
+            "session.ticket",
+            "session.project",
+            "session.projectReset",
+            "notes.enqueue",
+            "notes.cancel",
+            "notes.delete",
         }:
             raise ValueError("Unsupported toolbar operation")
         if request["op"] == "dashboard.get":
@@ -596,6 +927,7 @@ class ToolbarApi:
         allowed = (
             "setup", "records", "settings", "notes", "memory",
             "memory:checkpoints", "memory:projects", "prefs:general", "prefs:advanced",
+            "session-workspace",
         )
         if not frame or not (tab in allowed or tab.startswith("approval:")):
             return
@@ -603,6 +935,12 @@ class ToolbarApi:
         self._host.island.show_console(
             tab="activity" if tab == "records" else tab, anchor=(x, y, x + w, y + h)
         )
+
+    def set_pending_workspace(self, project=None, cid=None):
+        setter = getattr(self._host.api, "set_pending_workspace", None)
+        if not callable(setter):
+            return {"cid": "", "project": ""}
+        return setter(project, cid)
 
     def reset_anchor(self):
         from .desktop_island import DEFAULT_ANCHOR
@@ -659,9 +997,14 @@ class ToolbarApi:
                     host.sent = None
                     token = host.pending.get(cid)
                     if token and has_ticket(hwnd, path, token):
-                        self._ticket(cid, path, token)
-                        host.pending.pop(cid, None)
-                        host.sent = key
+                        try:
+                            self._ticket(cid, path, token)
+                        except Exception:
+                            # Keep the pending ticket; the next poll retries promotion.
+                            log.debug("Could not promote draft session ticket", exc_info=True)
+                        else:
+                            host.pending.pop(cid, None)
+                            host.sent = key
                     elif not state["active"]:
                         reply = host.api.dispatch(
                             dict(
@@ -701,13 +1044,20 @@ class ToolbarApi:
             state = set_connector(hwnd, name, active)
             if not active or not state.get("active") or not cid:
                 return state
-            dash = host.api.dispatch({"v": 1, "op": "dashboard.get"}).get("data", {})
-            if not dash.get("capabilities", {}).get("sessionTickets"):
-                return state
             path = state.get("chatPath") or ""
-            home = HOME.fullmatch(path)
+            home = bool(HOME.fullmatch(path))
             if not home and not CHAT_PATH.fullmatch(path):
                 state["ticketError"] = "Cannot identify the current Gemini chat."
+                return state
+            request = {"v": 1, "op": "dashboard.get"}
+            if not home:
+                request["chatPath"] = path
+            dash = host.api.dispatch(request).get("data", {})
+            gate = self._activation_project_gate(cid, path, home, dash)
+            if gate:
+                state.update(gate)
+                return state
+            if not dash.get("capabilities", {}).get("sessionTickets"):
                 return state
             key = "draft:" + str(uuid.uuid4()) if home else path
 
@@ -715,10 +1065,48 @@ class ToolbarApi:
                 token = self._ticket(cid, key)
                 if home:
                     host.pending[cid] = token
-                return f"会话编号：{token}\n\n"
+                    pending = self._host._pending_workspace()
+                    if pending and pending.get("cid") in ("", cid) and pending.get("project"):
+                        try:
+                            host.api.dispatch(
+                                dict(
+                                    v=1,
+                                    op="session.project",
+                                    cid=cid,
+                                    path=key,
+                                    project=pending["project"],
+                                )
+                            )
+                        except Exception:
+                            log.debug("Could not bind pending workspace to draft session", exc_info=True)
+                return f"会话编号：{token}"
 
             try:
                 state["ticketFilled"] = fill_ticket(hwnd, name, path, get_text)
             except ValueError as error:
                 state["ticketError"] = str(error)
             return state
+
+    def _activation_project_gate(self, cid, path, home, dash):
+        """Activating a chat requires a workspace; without workspaces chats stay normal."""
+        projects = dash.get("projects") or []
+        if not projects:
+            return None
+        ids = {item.get("id") for item in projects if isinstance(item, dict) and item.get("id")}
+        if home:
+            pending = self._host._pending_workspace()
+            if pending and pending.get("project") in ids and pending.get("cid") in ("", cid):
+                return None
+            return {"needsProject": True}
+        rows = dash.get("chatSessions") or []
+        row = next(
+            (item for item in rows if isinstance(item, dict) and item.get("cid") == cid and item.get("path") == path),
+            None,
+        )
+        bound = row.get("project") if row else None
+        if bound == "":
+            # Explicit normal-chat sentinel: the user chose to run unbound.
+            return None
+        if bound and bound in ids:
+            return None
+        return {"needsProject": True, "projectInvalid": bool(bound)}

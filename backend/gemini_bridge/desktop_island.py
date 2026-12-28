@@ -305,6 +305,7 @@ class DesktopIsland:
         self.taskbar_dot = lambda: None
         self.visible_client = self.departure = None
         self.checked = None
+        self.gemini_client = None
         self.dot_center = None
         self.anchor = DEFAULT_ANCHOR
         self.enabled = bool(demo)
@@ -387,8 +388,19 @@ class DesktopIsland:
         import win32process
 
         hwnd = gui.GetForegroundWindow()
-        if hwnd and hwnd == self.drawer_handle() and self.checked and self.matches:
-            hwnd = self.checked[0]
+        if hwnd and self.checked and self.matches:
+            toolbar = getattr(self, "toolbar", None)
+            own = {
+                self.drawer_handle(),
+                getattr(toolbar, "hwnd", None),
+                getattr(toolbar, "webview_hwnd", None),
+            }
+            own.discard(None)
+            if hwnd in own:
+                # An open popover briefly takes the foreground so its search
+                # field can receive the keyboard; keep treating the window
+                # underneath as the active client instead of hiding.
+                hwnd = self.checked[0]
         if not hwnd or gui.IsIconic(hwnd) or not gui.IsWindowVisible(hwnd):
             return None
         pid = win32process.GetWindowThreadProcessId(hwnd)[1]
@@ -406,6 +418,8 @@ class DesktopIsland:
                     self.matches = bool(ok and Path(path.value).name.lower() == "gemini.exe")
                 finally:
                     proc.Close()
+            if self.matches:
+                self.gemini_client = self.checked
         if not self.matches:
             return None
         left, top = gui.ClientToScreen(hwnd, (0, 0))
@@ -568,7 +582,12 @@ class DesktopIsland:
         import win32gui as gui
         import win32con as c
 
-        toolbar = self.toolbar if self.toolbar and not getattr(self.toolbar, "failed", False) else None
+        host_toolbar = self.toolbar if self.toolbar and not getattr(self.toolbar, "failed", False) else None
+        toolbar = (
+            host_toolbar
+            if host_toolbar is not None and getattr(host_toolbar, "ready", False)
+            else None
+        )
         if not target:
             if toolbar:
                 client = self.visible_client
@@ -617,6 +636,9 @@ class DesktopIsland:
             return
         self.departure = None
         rect, scale = target
+        if host_toolbar is not None and toolbar is None:
+            # 唤醒主线程去创建 WebView2 工具栏；在其就绪前先由本机灵动岛绘制。
+            host_toolbar.follow(rect, scale, None, 0, self.motion)
         online, zh, item, count, connected = self.state
         needs_pair = online and not connected and not count and not self.demo
         identity = item and item["id"]
@@ -634,6 +656,10 @@ class DesktopIsland:
             # Send endpoints only. WebView2 owns all intermediate frames,
             # including the compact/expanded state and the flight silhouette.
             self.minimize_candidate = None
+            if gui.IsWindowVisible(self.hwnd):
+                gui.ShowWindow(self.hwnd, c.SW_HIDE)
+                self.geometry = None
+                self.frame = self.bar_key = None
             left, top, right, bottom = rect
             key, inset = self.sidebar
             if key == self.layout_target and inset < right - left - 160 * scale:

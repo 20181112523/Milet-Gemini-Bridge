@@ -80,8 +80,11 @@ def revoke_workspace_access(store, db, project_id):
         for row in rows:
             store.finish(db, row, "stale", reason)
     db.execute("DELETE FROM policies WHERE project=?", (project_id,))
+    # Keep each chat's bound project id so the UI can flag the binding as invalid
+    # instead of silently falling back to the default workspace. Removing a
+    # workspace is not the same as the user resetting a chat.
     db.execute(
-        "UPDATE chat_sessions SET project=NULL, revision=revision+1 WHERE project=?",
+        "UPDATE chat_sessions SET revision=revision+1 WHERE project=?",
         (project_id,),
     )
 

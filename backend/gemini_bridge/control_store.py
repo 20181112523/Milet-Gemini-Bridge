@@ -81,10 +81,13 @@ def _is_sqlite_busy(exc: sqlite3.OperationalError) -> bool:
 
 def _ensure_wal_mode(path, *, retries: int = 25) -> None:
     """Switch SQLite DB to WAL mode safely under concurrent initialization."""
+    fresh = not Path(path).is_file() or Path(path).stat().st_size == 0
     for attempt in range(retries):
         try:
             with closing(sqlite3.connect(path, timeout=5, isolation_level=None)) as db:
                 db.execute("PRAGMA busy_timeout=5000")
+                if fresh:
+                    db.execute("PRAGMA auto_vacuum=INCREMENTAL")
                 mode = db.execute("PRAGMA journal_mode").fetchone()
                 if not mode or str(mode[0]).lower() != "wal":
                     db.execute("PRAGMA journal_mode=WAL")
@@ -327,7 +330,29 @@ class Store(NoteRouting):
             ).fetchone()
             if row:
                 if draft_token and row["token"] != draft_token:
-                    raise Problem("conflict", self._text("session.draft_mismatch"))
+                    draft = self.get_chat_session(db, cid, draft_token)
+                    if not (draft and str(draft["path"]).startswith("draft:")):
+                        raise Problem("conflict", self._text("session.draft_mismatch"))
+                    # A fresh ticket was already registered for this path (auto-bind raced the
+                    # draft promotion). The sent message carries the draft ticket, so fold the
+                    # fresh row's binding into the draft row and keep the draft token.
+                    for tbl in ("approvals", "handles", "owner_notes", "reply_bindings", "progress_updates"):
+                        db.execute(
+                            f"UPDATE {tbl} SET session_token=? WHERE session_token=?",
+                            (draft_token, row["token"]),
+                        )
+                    db.execute("DELETE FROM chat_sessions WHERE cid=? AND token=?", (cid, row["token"]))
+                    db.execute("DELETE FROM session_names WHERE token=? AND name IS NULL", (row["token"],))
+                    db.execute(
+                        "UPDATE chat_sessions SET chat_path=?, mode=?, project=?, revision=? WHERE cid=? AND token=?",
+                        (path, row["mode"], row["project"], row["revision"], cid, draft_token),
+                    )
+                    return {
+                        "sessionToken": draft_token,
+                        "mode": row["mode"],
+                        "project": row["project"],
+                        "revision": row["revision"],
+                    }
                 return {
                     "sessionToken": row["token"],
                     "mode": row["mode"],
@@ -468,11 +493,30 @@ class Store(NoteRouting):
             "revision": row["revision"],
         }
 
+    @staticmethod
+    def _ticket_candidates(token):
+        """Accept a ticket with stray surrounding space or trailing typed characters."""
+        if not isinstance(token, str):
+            return []
+        raw = token.strip()
+        if not raw:
+            return []
+        out = [raw]
+        upper = raw.upper()
+        if upper not in out:
+            out.append(upper)
+        match = re.search(r"(GB-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4})", upper)
+        if match and match.group(1) not in out:
+            out.append(match.group(1))
+        return out
+
     @classmethod
     def resolve_chat_session(cls, db, cid, token):
-        if session := cls.get_chat_session(db, cid, token):
-            return session
-        if isinstance(token, str) and token:
+        candidates = cls._ticket_candidates(token)
+        for candidate in candidates:
+            if session := cls.get_chat_session(db, cid, candidate):
+                return session
+        for candidate in candidates:
             row = db.execute(
                 "SELECT cs.cid, cs.chat_path, cs.token, cs.mode, cs.project, cs.revision "
                 "FROM chat_sessions cs "
@@ -482,7 +526,7 @@ class Store(NoteRouting):
                 "JOIN connections src ON src.id=cs.cid "
                 "WHERE cs.token=? AND target.label LIKE 'Gemini%' AND src.label LIKE 'Gemini%' "
                 "LIMIT 1",
-                (cid, token),
+                (cid, candidate),
             ).fetchone()
             if row:
                 return {
@@ -539,25 +583,107 @@ class Store(NoteRouting):
                 "revision": row["revision"],
             }
 
+    @staticmethod
+    def _project_ids(projects):
+        if projects is None:
+            return None
+        if isinstance(projects, dict):
+            return set(projects)
+        ids = set()
+        for item in projects:
+            if isinstance(item, str):
+                ids.add(item)
+            elif isinstance(item, dict) and isinstance(item.get("id"), str):
+                ids.add(item["id"])
+        return ids
+
     def set_chat_project(self, instance, cid, path, project, *, projects=None):
+        """Bind a chat to a workspace once. Rebinding requires an explicit reset."""
         if not isinstance(cid, str) or not isinstance(path, str) or (project is not None and not isinstance(project, str)):
             raise Problem("invalid_request", self._text("session.invalid_project"))
         bound = project.strip() if isinstance(project, str) else None
         if not bound:
             bound = None
-        if bound is not None and projects is not None and bound not in projects:
+        project_ids = self._project_ids(projects)
+        if bound is not None and project_ids is not None and bound not in project_ids:
             raise Problem("not_found", self._text("workspace.not_found", project_id=bound))
         with self.tx() as db:
             if not db.execute("SELECT 1 FROM current_links WHERE instance=? AND cid=?", (instance, cid)).fetchone():
                 raise Problem("not_found", self._text("session.connection_unavailable"))
             row = db.execute(
+                "SELECT token, mode, project, revision FROM chat_sessions WHERE cid=? AND chat_path=?",
+                (cid, path),
+            ).fetchone()
+            if not row:
+                raise Problem("not_found", self._text("session.no_ticket"))
+            current = row["project"]
+            if bound is None:
+                # Explicit reset (or unbound already): clears the binding so a workspace may be chosen again.
+                if current is None:
+                    return {
+                        "cid": cid,
+                        "path": path,
+                        "mode": row["mode"],
+                        "project": None,
+                        "revision": row["revision"],
+                    }
+            else:
+                if current == bound:
+                    return {
+                        "cid": cid,
+                        "path": path,
+                        "mode": row["mode"],
+                        "project": current,
+                        "revision": row["revision"],
+                    }
+                current_valid = current is not None and (
+                    project_ids is None or current in project_ids
+                )
+                if current is not None and current_valid and not str(path).startswith("draft:"):
+                    raise Problem(
+                        "project_locked",
+                        self._text("session.project_locked", project=current),
+                    )
+            updated = db.execute(
                 "UPDATE chat_sessions SET project=?, revision=revision+1 WHERE cid=? AND chat_path=? "
                 "RETURNING token, mode, project, revision",
                 (bound, cid, path),
             ).fetchone()
+            self._stale_session_approvals(db, instance, updated["token"])
+            return {
+                "cid": cid,
+                "path": path,
+                "mode": updated["mode"],
+                "project": updated["project"],
+                "revision": updated["revision"],
+            }
+
+    def reset_chat_project(self, instance, cid, path, *, normal=False):
+        """Explicit exception path: clear a chat's workspace binding, including an invalid one.
+
+        With ``normal=True`` the row is marked as an explicitly unbound/normal chat
+        (empty string) so activation does not force a workspace choice again.
+        """
+        if not normal:
+            return self.set_chat_project(instance, cid, path, None)
+        if not isinstance(cid, str) or not isinstance(path, str):
+            raise Problem("invalid_request", self._text("session.invalid_project"))
+        with self.tx() as db:
+            if not db.execute("SELECT 1 FROM current_links WHERE instance=? AND cid=?", (instance, cid)).fetchone():
+                raise Problem("not_found", self._text("session.connection_unavailable"))
+            row = db.execute(
+                "SELECT token, mode, project, revision FROM chat_sessions WHERE cid=? AND chat_path=?",
+                (cid, path),
+            ).fetchone()
             if not row:
                 raise Problem("not_found", self._text("session.no_ticket"))
-            self._stale_session_approvals(db, instance, row["token"])
+            if row["project"] != "":
+                row = db.execute(
+                    "UPDATE chat_sessions SET project='', revision=revision+1 WHERE cid=? AND chat_path=? "
+                    "RETURNING token, mode, project, revision",
+                    (cid, path),
+                ).fetchone()
+                self._stale_session_approvals(db, instance, row["token"])
             return {
                 "cid": cid,
                 "path": path,

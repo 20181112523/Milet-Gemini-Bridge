@@ -401,9 +401,14 @@ class Permissions:
 
     def _bound_project(self, session):
         project = session.get("project") if isinstance(session, dict) else None
-        if isinstance(project, str) and project in self.projects.config["projects"]:
+        if not isinstance(project, str) or not project:
+            return None
+        if project in self.projects.config["projects"]:
             return project
-        return None
+        # A removed workspace must never silently fall back to the default one.
+        raise PermissionError(
+            t("permission.project_invalid", project=project, lang=self.store.language())
+        )
 
     async def call(self, cid, name, arguments):
         self.identity(cid)
@@ -1034,7 +1039,12 @@ class Permissions:
             if sess_token:
                 with self.store.read_tx() as db:
                     cur_sess = self.store.resolve_chat_session(db, row["cid"], sess_token)
-                session_project = self._bound_project(cur_sess)
+                try:
+                    session_project = self._bound_project(cur_sess)
+                except PermissionError as exc:
+                    with self.store.tx() as db:
+                        self.store.finish(db, row, "stale", str(exc)[:800])
+                    return
         sess_ctx = current_session.set(cur_sess)
         try:
             with self.projects.snapshot(default_project=session_project):
@@ -1138,6 +1148,8 @@ class Permissions:
                             (cutoff,),
                         )
                         db.execute("DELETE FROM activity WHERE created<?", (cutoff,))
+                        # Reclaim pages freed above (no-op unless auto_vacuum=INCREMENTAL).
+                        db.execute("PRAGMA incremental_vacuum(2048)").fetchall()
                         next_cleanup = now + 3600
                     row = db.execute(
                         "SELECT * FROM approvals WHERE instance=? AND status='approved' ORDER BY created LIMIT 1",

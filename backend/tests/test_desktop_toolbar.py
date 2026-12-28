@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
@@ -9,6 +10,7 @@ from gemini_bridge.desktop_toolbar import (
     ToolbarApi,
     capsule_contains,
     dwm_transparency_available,
+    rect_contains,
 )
 
 
@@ -381,12 +383,111 @@ class ToolbarTest(TestCase):
         self.host.chat = ((42, 3), "/app/chat")
         self.host.api._dispatch.side_effect = lambda request: dict(ok=True, data={})
         request = dict(v=1, op="dashboard.get")
-        self.assertEqual(
-            self.api.dispatch(request)["data"]["desktopChatPath"], "/app/chat"
-        )
+        with patch(
+            "gemini_bridge.desktop_connector.chat_path_state",
+            return_value=dict(available=False, chatPath=""),
+        ):
+            self.assertEqual(
+                self.api.dispatch(request)["data"]["desktopChatPath"], "/app/chat"
+            )
+            self.island.visible_client = (43, 4)
+            self.assertIsNone(self.api.dispatch(request)["data"]["desktopChatPath"])
+        self.host.api._dispatch.assert_called_with(request)
+
+    def test_dashboard_prefers_fresh_probe_over_stale_toolbar_chat(self):
+        self.island.matches = True
+        self.island.checked = (42, 3)
+        self.host.chat = ((42, 3), "/app/old")
+        self.host.api._dispatch.side_effect = lambda request: dict(ok=True, data={})
+        with patch(
+            "gemini_bridge.desktop_connector.chat_path_state",
+            return_value=dict(available=True, chatPath="/app/fresh"),
+        ):
+            result = self.api.dispatch(dict(v=1, op="dashboard.get"))
+        self.assertEqual(result["data"]["desktopChatPath"], "/app/fresh")
+
+    def test_dashboard_drops_stale_toolbar_chat_when_gemini_is_on_home(self):
+        self.island.matches = True
+        self.island.checked = (42, 3)
+        self.host.chat = ((42, 3), "/app/old")
+        self.host.api._dispatch.side_effect = lambda request: dict(ok=True, data={})
+        with patch(
+            "gemini_bridge.desktop_connector.chat_path_state",
+            return_value=dict(available=True, chatPath="/app"),
+        ):
+            result = self.api.dispatch(dict(v=1, op="dashboard.get"))
+        self.assertIsNone(result["data"]["desktopChatPath"])
+
+    def test_dashboard_probes_chat_path_when_toolbar_chat_is_missing(self):
+        self.host.chat = None
+        self.island.visible_client = None
+        self.island.matches = True
+        self.island.checked = (42, 3)
+        self.host.api._dispatch.side_effect = lambda request: dict(ok=True, data={})
+        request = dict(v=1, op="dashboard.get")
+        with patch(
+            "gemini_bridge.desktop_connector.chat_path_state",
+            return_value=dict(available=True, chatPath="/app/fresh"),
+        ) as read:
+            result = self.api.dispatch(request)
+            self.assertEqual(result["data"]["desktopChatPath"], "/app/fresh")
+            self.assertEqual(self.host.api._dispatch.call_args.args[0]["chatPath"], "/app/fresh")
+            self.api.dispatch(request)
+            self.assertEqual(read.call_count, 1)
         self.island.visible_client = (43, 4)
         self.assertIsNone(self.api.dispatch(request)["data"]["desktopChatPath"])
-        self.host.api._dispatch.assert_called_with(request)
+
+    def test_dashboard_probes_last_gemini_client_when_foreground_is_elsewhere(self):
+        self.host.chat = None
+        self.island.visible_client = None
+        self.island.matches = False
+        self.island.checked = (9, 9)
+        self.island.gemini_client = (42, 3)
+        self.host.api._dispatch.side_effect = lambda request: dict(ok=True, data={})
+        with patch(
+            "gemini_bridge.desktop_connector.chat_path_state",
+            return_value=dict(available=True, chatPath="/app/last"),
+        ) as read:
+            result = self.api.dispatch(dict(v=1, op="dashboard.get"))
+        read.assert_called_once_with(42)
+        self.assertEqual(result["data"]["desktopChatPath"], "/app/last")
+
+    def test_dashboard_reuses_last_good_probe_when_probe_temporarily_fails(self):
+        self.host.chat = None
+        self.island.matches = True
+        self.island.checked = (42, 3)
+        self.host.api._dispatch.side_effect = lambda request: dict(ok=True, data={})
+        request = dict(v=1, op="dashboard.get")
+        with patch(
+            "gemini_bridge.desktop_connector.chat_path_state",
+            return_value=dict(available=True, chatPath="/app/fresh"),
+        ):
+            first = self.api.dispatch(request)
+        self.assertEqual(first["data"]["desktopChatPath"], "/app/fresh")
+        self.host._path_probe = ((42, 3), "/app/fresh", time.monotonic() - 5)
+        with patch(
+            "gemini_bridge.desktop_connector.chat_path_state",
+            return_value=dict(available=False, chatPath=""),
+        ):
+            second = self.api.dispatch(request)
+        self.assertEqual(second["data"]["desktopChatPath"], "/app/fresh")
+        self.host._path_good = ((42, 3), "/app/fresh", time.monotonic() - 30)
+        with patch(
+            "gemini_bridge.desktop_connector.chat_path_state",
+            return_value=dict(available=False, chatPath=""),
+        ):
+            third = self.api.dispatch(request)
+        self.assertIsNone(third["data"]["desktopChatPath"])
+
+    def test_dashboard_includes_pending_workspace_selection(self):
+        self.host.chat = ((42, 3), "/app/pending-chat")
+        self.host.api._dispatch.side_effect = lambda request: dict(ok=True, data={})
+        self.host.api.pending_workspace = Mock(return_value=dict(cid="conn_d", project="beta"))
+        result = self.api.dispatch(dict(v=1, op="dashboard.get"))
+        self.assertEqual(result["data"]["pendingWorkspace"], dict(cid="conn_d", project="beta"))
+        self.host.api.pending_workspace = Mock(return_value=dict(cid="conn_d", project=""))
+        result = self.api.dispatch(dict(v=1, op="dashboard.get"))
+        self.assertNotIn("pendingWorkspace", result["data"])
 
     def test_hidden_or_changed_client_never_receives_activation(self):
         with patch("gemini_bridge.desktop_connector.set_connector") as change:
@@ -410,7 +511,7 @@ class ToolbarTest(TestCase):
 
             def insert(hwnd, name, path, get_text):
                 self.assertEqual((hwnd, name, path), (42, "Bridge", "/app"))
-                self.assertEqual(get_text(), "会话编号：example\n\n")
+                self.assertEqual(get_text(), "会话编号：example")
                 return True
 
             fill.side_effect = insert
@@ -432,6 +533,278 @@ class ToolbarTest(TestCase):
                 self.host.api.dispatch.call_args.args[0]["draftToken"], "example"
             )
             self.assertEqual(self.host.pending, {})
+
+    def test_sent_draft_ticket_promotion_conflict_keeps_polling_and_recovers(self):
+        self.host.pending["cid"] = "tok"
+        self.host.api.dispatch.side_effect = [
+            ValueError("conflict"),
+            dict(ok=True, data=dict(sessionToken="tok")),
+        ]
+        with (
+            patch(
+                "gemini_bridge.desktop_connector.connector_state",
+                return_value=dict(active=False, available=True, chatPath="/app/race-chat"),
+            ),
+            patch("gemini_bridge.desktop_connector.has_ticket", return_value=True),
+        ):
+            first = self.api.connector_state("Bridge", "cid")
+            self.assertFalse(first.get("sent"))
+            self.assertEqual(self.host.pending, {"cid": "tok"})
+            second = self.api.connector_state("Bridge", "cid")
+            self.assertTrue(second.get("sent"))
+            self.assertEqual(self.host.pending, {})
+
+    def test_activation_requires_bound_workspace_when_workspaces_exist(self):
+        dash = dict(
+            capabilities=dict(sessionTickets=True),
+            sessionToken="tok",
+            projects=[dict(id="alpha"), dict(id="beta")],
+            chatSessions=[dict(cid="cid", path="/app/chat", project=None)],
+        )
+        self.host.api.dispatch.return_value = dict(ok=True, data=dash)
+        with (
+            patch(
+                "gemini_bridge.desktop_connector.set_connector",
+                side_effect=lambda *a: dict(active=True, available=True, chatPath="/app/chat"),
+            ),
+            patch("gemini_bridge.desktop_connector.fill_ticket", return_value=True) as fill,
+        ):
+            unbound = self.api.set_connector("Bridge", True, "cid")
+            self.assertTrue(unbound.get("needsProject"))
+            self.assertFalse(unbound.get("projectInvalid"))
+            fill.assert_not_called()
+            dash["chatSessions"][0]["project"] = "removed"
+            invalid = self.api.set_connector("Bridge", True, "cid")
+            self.assertTrue(invalid.get("needsProject"))
+            self.assertTrue(invalid.get("projectInvalid"))
+            fill.assert_not_called()
+            dash["chatSessions"][0]["project"] = "alpha"
+            bound = self.api.set_connector("Bridge", True, "cid")
+            self.assertNotIn("needsProject", bound)
+            self.assertTrue(bound.get("ticketFilled"))
+            fill.assert_called_once()
+            # Explicit normal-chat sentinel (''): allowed without a workspace.
+            dash["chatSessions"][0]["project"] = ""
+            normal = self.api.set_connector("Bridge", True, "cid")
+            self.assertNotIn("needsProject", normal)
+            self.assertTrue(normal.get("ticketFilled"))
+            self.assertEqual(fill.call_count, 2)
+
+    def test_home_activation_binds_pending_workspace_to_draft_ticket(self):
+        calls = []
+
+        def dispatch(request):
+            calls.append(dict(request))
+            if request["op"] == "dashboard.get":
+                return dict(
+                    ok=True,
+                    data=dict(
+                        capabilities=dict(sessionTickets=True),
+                        projects=[dict(id="beta"), dict(id="gamma")],
+                        chatSessions=[],
+                    ),
+                )
+            if request["op"] == "session.ticket":
+                return dict(ok=True, data=dict(sessionToken="tok"))
+            return dict(ok=True, data=dict(
+                cid=request["cid"], path=request["path"], project=request["project"],
+            ))
+
+        self.host.api.dispatch = Mock(side_effect=dispatch)
+        self.host.api.pending_workspace = Mock(return_value=dict(cid="cid", project="beta"))
+
+        def insert(hwnd, name, path, get_text):
+            self.assertEqual(get_text(), "会话编号：tok")
+            return True
+
+        with (
+            patch(
+                "gemini_bridge.desktop_connector.set_connector",
+                side_effect=lambda *a: dict(active=True, available=True, chatPath="/app"),
+            ),
+            patch("gemini_bridge.desktop_connector.fill_ticket", side_effect=insert),
+        ):
+            result = self.api.set_connector("Bridge", True, "cid")
+        self.assertTrue(result.get("ticketFilled"))
+        ticket = next(call for call in calls if call["op"] == "session.ticket")
+        bind = next(call for call in calls if call["op"] == "session.project")
+        self.assertTrue(ticket["path"].startswith("draft:"))
+        self.assertEqual(bind["path"], ticket["path"])
+        self.assertEqual(bind["cid"], "cid")
+        self.assertEqual(bind["project"], "beta")
+
+    def test_home_activation_requires_pending_workspace_when_workspaces_exist(self):
+        dash = dict(
+            capabilities=dict(sessionTickets=True),
+            sessionToken="tok",
+            projects=[dict(id="alpha"), dict(id="beta")],
+            chatSessions=[],
+        )
+        self.host.api.dispatch.return_value = dict(ok=True, data=dash)
+        self.host.api.pending_workspace = Mock(return_value=dict(cid="", project=""))
+        with (
+            patch(
+                "gemini_bridge.desktop_connector.set_connector",
+                side_effect=lambda *a: dict(active=True, available=True, chatPath="/app"),
+            ),
+            patch("gemini_bridge.desktop_connector.fill_ticket", return_value=True) as fill,
+        ):
+            blocked = self.api.set_connector("Bridge", True, "cid")
+            self.assertTrue(blocked.get("needsProject"))
+            fill.assert_not_called()
+            self.host.api.pending_workspace = Mock(return_value=dict(cid="cid", project="beta"))
+            allowed = self.api.set_connector("Bridge", True, "cid")
+            self.assertNotIn("needsProject", allowed)
+            self.assertTrue(allowed.get("ticketFilled"))
+            fill.assert_called_once()
+
+    def test_toolbar_bounds_reports_popover_and_widens_clip(self):
+        self.host.ready = True
+        self.host._send = Mock()
+        self.host.clip_capsule = Mock()
+        self.host._set_activation = Mock()
+        self.host.window = None
+        self.island.taskbar_dot = lambda: (250, 1000)
+        self.island.anchor = (0.5, 0.055)
+        self.island.rect = (-800, 40, 800, 940)
+        self.host.follow(self.island.rect, 2, None, 0, False)
+        self.host._send.assert_called_once()
+        generation = self.host.serial
+        self.api.toolbar_bounds(generation, 300, 25, 200, 36, 317, 280, 40, 260, 240)
+        rect, home = self.host.frame
+        self.assertTrue(home)
+        self.assertEqual(rect, (-200, 90, 400, 72))
+        self.assertEqual(self.host.popover, (-240, 120, 520, 480))
+        self.host._set_activation.assert_called_once_with(True)
+        clip_args = self.host.clip_capsule.call_args.args
+        self.assertEqual(clip_args[0], generation)
+        self.assertEqual(len(clip_args[1]), 2, "胶囊与弹层应合并为双区域裁剪")
+        self.assertTrue(rect_contains(self.host.popover, (0, 300)))
+        self.assertFalse(rect_contains(self.host.popover, (0, 50)))
+        # Closing the popover restores the single capsule clip and non-activating style.
+        self.api.toolbar_bounds(generation, 300, 25, 200, 36, 317)
+        self.assertIsNone(self.host.popover)
+        self.host._set_activation.assert_called_with(False)
+        self.assertEqual(len(self.host.clip_capsule.call_args.args[1]), 4)
+
+    def test_toolbar_bounds_ignores_invalid_popover_rect(self):
+        self.host.ready = True
+        self.host._send = Mock()
+        self.host.clip_capsule = Mock()
+        self.host._set_activation = Mock()
+        self.island.taskbar_dot = lambda: (250, 1000)
+        self.island.anchor = (0.5, 0.055)
+        self.island.rect = (-800, 40, 800, 940)
+        self.host.follow(self.island.rect, 2, None, 0, False)
+        generation = self.host.serial
+        self.api.toolbar_bounds(generation, 300, 25, 200, 36, 317, 280, 40, 260, 900)
+        self.assertIsNone(self.host.popover)
+        self.host._set_activation.assert_not_called()
+        self.assertEqual(len(self.host.clip_capsule.call_args.args[1]), 4)
+
+    def test_pointer_accepts_popover_area_outside_capsule(self):
+        self.host.ready = True
+        self.host.hwnd = 123
+        self.host.frame = ((0, 0, 200, 36), True)
+        self.host.popover = (0, 120, 260, 200)
+        gui = Mock()
+        gui.GetWindowLong.return_value = 32  # currently click-through
+        gui.GetCursorPos.return_value = (100, 200)  # inside popover, outside capsule
+        with patch.dict(
+            "sys.modules", {"win32gui": gui, "win32con": self._win32_con()}
+        ):
+            self.host._pointer()
+        self.assertTrue(self.host.interactive)
+        gui.SetWindowLong.assert_called_once_with(123, -20, 0)
+        gui.GetCursorPos.return_value = (100, 80)
+        with patch.dict(
+            "sys.modules", {"win32gui": gui, "win32con": self._win32_con()}
+        ):
+            self.host._pointer()
+        self.assertFalse(self.host.interactive)
+        self.assertEqual(gui.SetWindowLong.call_args.args[2], 32)
+
+    def test_toolbar_bounds_bridges_gap_between_capsule_and_popover(self):
+        self.host.ready = True
+        self.host._send = Mock()
+        self.host.clip_capsule = Mock()
+        self.host._set_activation = Mock()
+        self.host.window = None
+        self.island.taskbar_dot = lambda: (250, 1000)
+        self.island.anchor = (0.5, 0.055)
+        self.island.rect = (-800, 40, 800, 940)
+        self.host.follow(self.island.rect, 2, None, 0, False)
+        generation = self.host.serial
+        # 胶囊在屏幕 y=90..162，弹层位于其上方并留 4px 缝隙（CSS y=5，高 20）
+        self.api.toolbar_bounds(generation, 300, 25, 200, 36, 317, 280, 5, 100, 20)
+        self.assertEqual(self.host.popover, (-240, 50, 200, 40))
+        zone = self.host.popover_zone
+        self.assertEqual(len(zone), 2)
+        self.assertEqual(zone[1], (-200, 89, 160, 2), "弹层与胶囊之间的缝隙应补桥接区")
+        regions = self.host.clip_capsule.call_args.args[1]
+        self.assertEqual(len(regions), 3)
+        pop_region, bridge_region = regions[1], regions[2]
+        self.assertEqual(len(pop_region), 5, "弹层区域应带独立圆角直径")
+        self.assertEqual(pop_region[4], 56, "14px CSS 圆角在 2x 缩放下直径为 56 物理像素")
+        self.assertEqual(len(bridge_region), 5)
+        # 光标落在胶囊与弹层之间的缝隙时仍视为位于窗口内
+        self.host.hwnd = 123
+        self.host.frame = ((-200, 90, 400, 72), True)
+        gui = Mock()
+        gui.GetWindowLong.return_value = 32
+        gui.GetCursorPos.return_value = (-120, 89)
+        with patch.dict(
+            "sys.modules", {"win32gui": gui, "win32con": self._win32_con()}
+        ):
+            self.host._pointer()
+        self.assertTrue(self.host.interactive)
+
+    def test_toolbar_bounds_reports_toast_above_capsule_and_clears_it(self):
+        self.host.ready = True
+        self.host._send = Mock()
+        self.host.clip_capsule = Mock()
+        self.host._set_activation = Mock()
+        self.host.window = None
+        self.island.taskbar_dot = lambda: (250, 1000)
+        self.island.anchor = (0.5, 0.055)
+        self.island.rect = (-800, 40, 800, 940)
+        self.host.follow(self.island.rect, 2, None, 0, False)
+        generation = self.host.serial
+        self.api.toolbar_bounds(generation, 300, 25, 200, 36, 317, 0, 0, 0, 0, 310, 2, 180, 24)
+        self.assertEqual(self.host.toast, (-180, 44, 360, 48))
+        regions = self.host.clip_capsule.call_args.args[1]
+        self.assertEqual(len(regions), 2)
+        self.assertEqual(len(regions[1]), 4, "提示区域是矩形裁剪区")
+        # 越界提示不应扩大裁剪区，也不应残留 toast 状态
+        self.api.toolbar_bounds(generation, 300, 25, 200, 36, 317, 0, 0, 0, 0, 5000, 2, 180, 24)
+        self.assertIsNone(self.host.toast)
+        self.assertEqual(len(self.host.clip_capsule.call_args.args[1]), 4)
+
+    def test_dispatch_allows_note_operations(self):
+        self.host.api.dispatch.reset_mock()
+        self.api.dispatch({"v": 1, "op": "notes.delete", "id": "n1"})
+        self.host.api.dispatch.assert_called_once_with({"v": 1, "op": "notes.delete", "id": "n1"})
+        self.host.api.dispatch.reset_mock()
+        self.api.dispatch({"v": 1, "op": "notes.enqueue", "text": "hi"})
+        self.host.api.dispatch.assert_called_once()
+        self.host.api.dispatch.reset_mock()
+        with self.assertRaises(ValueError):
+            self.api.dispatch({"v": 1, "op": "projects.remove", "projectId": "alpha"})
+        self.host.api.dispatch.assert_not_called()
+
+    def test_toolbar_api_forwards_pending_workspace(self):
+        self.host.api.set_pending_workspace = Mock(
+            return_value={"cid": "cid", "project": "beta"}
+        )
+        self.assertEqual(
+            self.api.set_pending_workspace("beta", "cid"),
+            {"cid": "cid", "project": "beta"},
+        )
+        self.host.api.set_pending_workspace.assert_called_once_with("beta", "cid")
+        self.host.api.set_pending_workspace = None
+        self.assertEqual(
+            self.api.set_pending_workspace("beta", "cid"), {"cid": "", "project": ""}
+        )
 
     def test_failed_input_check_does_not_issue_ticket(self):
         with (

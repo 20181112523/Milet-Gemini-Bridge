@@ -334,10 +334,12 @@ def dispatch(request, directory=None):
             "calls.stop": {"id"},
             "notes.enqueue": {"text"},
             "notes.cancel": {"id"},
+            "notes.delete": {"id"},
             "session.ticket": {"cid", "path"},
             "session.name": {"number", "name"},
             "session.mode": {"cid", "path", "mode"},
             "session.project": {"cid", "path", "project"},
+            "session.projectReset": {"cid", "path"},
             "prefs.setLanguage": {"lang"},
             "prefs.setDesktopSecretUrl": {"enabled"},
             "connection.save": set(),
@@ -367,6 +369,8 @@ def dispatch(request, directory=None):
             fields[op] |= set(request) & {"name", "makeDefault"}
         if op == "notes.enqueue":
             fields[op] |= set(request) & {"mode", "cid", "from", "scope", "sessionPath"}
+        if op == "session.projectReset" and "normal" in request:
+            fields[op].add("normal")
         if op == "session.ticket":
             fields[op] |= set(request) & {"draftToken", "lookupOnly"}
         if op == "approvals.list" and "cursor" in request:
@@ -522,6 +526,14 @@ def dispatch(request, directory=None):
                 instance, request["cid"], request["path"], request["project"],
                 projects=catalog.get("projects"),
             )
+        elif op == "session.projectReset":
+            catalog = store.catalog(instance)
+            if not catalog.get("capabilities", {}).get("sessionProjects"):
+                return error("unavailable", t("native.update_helper", directory=directory))
+            normal = request.get("normal", False)
+            if type(normal) is not bool:
+                return error("invalid_request", t("native.invalid_fields", directory=directory))
+            data = store.reset_chat_project(instance, request["cid"], request["path"], normal=normal)
         elif op == "notes.enqueue":
             data = {"note": store.enqueue_note(request["text"], cid=request.get("cid", "*"),
                                                mode=request.get("mode", "note"), sender=request.get("from", "owner"),
@@ -530,6 +542,10 @@ def dispatch(request, directory=None):
             if not isinstance(request["id"], str):
                 return error("invalid_request", t("native.note_id", directory=directory))
             data = {"note": store.cancel_note(request["id"])}
+        elif op == "notes.delete":
+            if not isinstance(request["id"], str):
+                return error("invalid_request", t("native.note_id", directory=directory))
+            data = {"deleted": store.delete_note(request["id"])}
         elif op in ("fileCards.resolve", "fileCards.reveal"):
             catalog = store.catalog(instance)
             if not catalog.get("fileCardsSupported"):

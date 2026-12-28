@@ -587,6 +587,20 @@ export class MockWorkbenchBackend {
     return { note: clone(found) };
   }
 
+  async deleteNote(id) {
+    await new Promise((r) => setTimeout(r, 60));
+    this._checkTransport();
+    const dash = this.state.dashboard;
+    if (!dash || dash.service?.state !== "ready") {
+      throw makeErr("unavailable", "本机权限服务未就绪。");
+    }
+    if (!Array.isArray(dash.ownerNotes)) dash.ownerNotes = [];
+    const idx = dash.ownerNotes.findIndex((n) => n.id === id);
+    if (idx < 0) return { deleted: false };
+    dash.ownerNotes.splice(idx, 1);
+    return { deleted: true };
+  }
+
   async saveProjectPolicy(projectId, policy, revision) {
     await new Promise((r) => setTimeout(r, 200));
     this._checkTransport();

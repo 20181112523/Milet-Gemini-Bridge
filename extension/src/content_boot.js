@@ -151,6 +151,7 @@
         ...(options?.from ? { from: options.from } : {}),
       }),
     cancelNote: (id) => sendOp("notes.cancel", { id }),
+    deleteNote: (id) => sendOp("notes.delete", { id }),
     chatTicket: (cid, path, draftToken, lookupOnly = false) =>
       sendOp("session.ticket", { cid, path, lookupOnly, ...(draftToken ? {draftToken} : {}) }),
     setSessionMode: (cid, path, mode) => sendOp("session.mode", { cid, path, mode }),

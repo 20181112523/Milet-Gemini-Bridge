@@ -69,6 +69,37 @@ class DesktopUiTests(unittest.TestCase):
             self.assertEqual(load_desktop_prefs(directory)["authMode"], "oauth")
             self.assertFalse((directory / "runtime.json").exists())
 
+    def test_drawer_dashboard_uses_toolbar_chat_path_for_any_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            api = DesktopBridgeApi(Path(tmp))
+            toolbar = MagicMock()
+            toolbar.dashboard.return_value = {"v": 1, "ok": True, "data": {"desktopChatPath": "/app/abc"}}
+            api._drawer = MagicMock(owner="taskbar")
+            api._island = MagicMock(toolbar=toolbar)
+            reply = api.dispatch({"v": 1, "op": "dashboard.get"})
+            self.assertEqual(reply["data"]["desktopChatPath"], "/app/abc")
+            toolbar.dashboard.assert_called_once_with({"v": 1, "op": "dashboard.get"})
+            api.dispatch({"v": 1, "op": "approvals.list"})
+            self.assertEqual(toolbar.dashboard.call_count, 1)
+
+    def test_desktop_pending_workspace_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            api = DesktopBridgeApi(Path(tmp))
+            self.assertEqual(api.pending_workspace(), {"cid": "", "project": ""})
+            self.assertEqual(
+                api.set_pending_workspace("beta", "conn_d"),
+                {"cid": "conn_d", "project": "beta"},
+            )
+            self.assertEqual(api.pending_workspace(), {"cid": "conn_d", "project": "beta"})
+            self.assertEqual(
+                api.set_pending_workspace(None, "conn_d"),
+                {"cid": "conn_d", "project": ""},
+            )
+            self.assertEqual(
+                api.set_pending_workspace(123, None),
+                {"cid": "", "project": ""},
+            )
+
     def test_desktop_dashboard_exposes_full_mcp_endpoint_only_locally(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
